@@ -92,7 +92,9 @@ Pick the lowest layer that is still simple, in this order:
 - After the driver reads the reply to command 60, the model publishes the regulatory-domain completion event.
   The driver acknowledges events through the doorbell. The model alternates the A and B mailboxes.
 - The model signals hardware available when the running chip wakes through the ELP register. It handles role
-  enable and disable and completes scans with an empty result list. Access points and data transfer are pending.
+  enable and disable and puts scan results in the RX FIFO with the QNX one-shot scan tag.
+- The Wi-Fi page writes `out/wifi-aps.json`. `wifi_ap.py` builds open and WPA2-Personal beacons from those settings
+  and derives the PMK when saving a passphrase. Association, key exchange, and data transfer are pending.
 - Use `OMAP5_WLTRACE=1 WILINK_TRACE=1 ./start.sh` to trace the SDIO commands and firmware mailbox. The logs are
   `out/qemu.out` and `out/logs/wilink.log`.
 

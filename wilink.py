@@ -19,6 +19,8 @@ import argparse, json, os, socket, struct, time
 from collections import deque
 from pathlib import Path
 
+from wifi_ap import CHANNEL, load_access_points
+
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
 HDR = struct.Struct('<BBBBII')
@@ -89,6 +91,12 @@ PART_REGS = 0x1FFC0                          # size0, start0, size1, start1, siz
 ELP_CTRL = 0x1FFFC                           # written through function 0 by the TI driver
 ELP_WAKE = 1 << 0
 ELP_WLAN_READY = 1 << 1
+RX_FIFO = 0xC00018
+RX_SLOTS = 32
+RX_BLOCK_SIZE = 256
+RX_CLASS_BEACON = 4                        # beacon or probe response
+RX_SCAN_RESULT = 4 << 3                     # one-shot scan tag in the QNX RX status byte
+RX_DESCRIPTOR = struct.Struct('<HBBBBbBIBBBB')
 
 
 class Chip:
@@ -111,6 +119,9 @@ class Chip:
         self.active_event_slot = None
         self.command_event = None
         self.roles = set()
+        self.rx_count = 0
+        self.rx_descriptors = [0] * RX_SLOTS
+        self.rx_fifo = bytearray()
         self.last_read = None
         self.last_part = None
         for a, v in TOP_DEFAULTS.items():
@@ -227,9 +238,15 @@ class Chip:
         role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
         if role_id not in self.roles:
             return self.CMD_STATUS_INVALID_PARAM
-        # There are no receive frames yet. The scan event starts with the
-        # number of received beacons and probe responses.
-        self.complete_with_event(EVENT_SCAN_COMPLETE, bytes(1))
+        access_points = []
+        if not self.event_mask & EVENT_SCAN_COMPLETE and not self.rx_fifo:
+            try:
+                access_points = load_access_points()
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                log(f'unable to load access points: {type(exc).__name__}')
+            for access_point in access_points:
+                self.queue_beacon(access_point)
+        self.complete_with_event(EVENT_SCAN_COMPLETE, bytes([len(access_points)]))
 
     def cmd_39(self):
         # The QNX driver allocates the ID before enabling its role.
@@ -258,7 +275,10 @@ class Chip:
         self.active_event_slot = slot
         self.next_event_slot = 1 - slot
         log(f'event {"AB"[slot]}: {vector:#010x}')
-        self.raise_intr((INTR_EVENT_A, INTR_EVENT_B)[slot])
+        interrupt = (INTR_EVENT_A, INTR_EVENT_B)[slot]
+        if vector == EVENT_SCAN_COMPLETE and payload[0]:
+            interrupt |= INTR_DATA
+        self.raise_intr(interrupt)
 
     def event_ack(self):
         slot = self.active_event_slot
@@ -271,7 +291,18 @@ class Chip:
 
     def fw_status(self, n):
         """The part of the firmware status block after the interrupt word (counters, RX descriptors)."""
-        return self.mem_read(INTR_CLEAR + 4, n)
+        status = struct.pack('<B3x32I', self.rx_count, *self.rx_descriptors)
+        return status.ljust(n, b'\0')[:n]
+
+    def queue_beacon(self, access_point):
+        now = time.monotonic_ns() // 1000
+        frame = access_point.beacon(now, self.rx_count)
+        length = RX_DESCRIPTOR.size + len(frame)
+        descriptor = RX_DESCRIPTOR.pack(length, RX_SCAN_RESULT, 0, 14, CHANNEL, -42, 70,
+                                        now & 0xffffffff, RX_CLASS_BEACON, 0, 0, 0)
+        self.rx_fifo.extend(descriptor + frame + bytes(-length % RX_BLOCK_SIZE))
+        self.rx_descriptors[self.rx_count % RX_SLOTS] = length << 8
+        self.rx_count = (self.rx_count + 1) & 0xff
 
     def raise_intr(self, bits):
         self.pending |= bits
@@ -290,7 +321,10 @@ class Chip:
             out = b''.join(struct.pack('<I', self.part[(addr - PART_REGS) // 4 + i]) for i in range((n + 3) // 4))[:n]
         else:
             a = self.translate(addr)
-            if a == INTR_CLEAR and n > 4:     # firmware status block: interrupt cause, then counters
+            if a == RX_FIFO:
+                out = bytes(self.rx_fifo[:n]).ljust(n, b'\0')
+                del self.rx_fifo[:n]
+            elif a == INTR_CLEAR and n > 4:   # firmware status block: interrupt cause, then counters
                 out = struct.pack('<I', self.reg_read(a)) + self.fw_status(n - 4)
             elif n == 4 and a >= REGS:
                 v = self.reg_read(a)

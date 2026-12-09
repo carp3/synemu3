@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Wi-Fi</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #73adf2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 16px; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 700px; margin: auto; padding: 24px 20px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p { color: var(--dim); }
+  form, ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  form { padding: 16px; display: grid; gap: 12px; }
+  label { display: grid; gap: 5px; }
+  input, button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; color: var(--fg); background: var(--bg); }
+  button { cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  button[type=submit] { justify-self: start; color: #101923; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  ul { padding: 0; list-style: none; margin: 0 0 20px; }
+  li { padding: 10px 16px; display: flex; align-items: center; gap: 12px; }
+  li + li { border-top: 1px solid var(--line); }
+  li span:first-child { flex: 1; overflow-wrap: anywhere; }
+  small, .security, .empty { color: var(--dim); }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← Unit</a>
+  <h1>Wi-Fi</h1>
+</header>
+<main>
+  <h2>Virtual access points</h2>
+  <p>Access points appear on the next SYNC scan. Connections are in development.</p>
+  <ul id="access-points" aria-label="Configured access points"></ul>
+  <form id="access-point-form">
+    <label>SSID <input name="ssid" autocomplete="off" required></label>
+    <div>
+      <label>WPA2 passphrase
+        <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="63" aria-describedby="password-help">
+      </label>
+      <small id="password-help">Leave blank for an open network.</small>
+    </div>
+    <button type="submit">Save access point</button>
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script>
+const list = document.querySelector('#access-points');
+const form = document.querySelector('#access-point-form');
+const status = document.querySelector('#status');
+
+function render(points) {
+  list.replaceChildren();
+  if (!points.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'No access points configured.';
+    list.append(empty);
+  }
+  for (const point of points) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = point.ssid;
+    const security = document.createElement('span');
+    security.className = 'security';
+    security.textContent = point.security;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove ${point.ssid}`);
+    remove.addEventListener('click', () => update({action: 'remove', ssid: point.ssid}, 'Access point removed.'));
+    row.append(name, security, remove);
+    list.append(row);
+  }
+}
+
+async function update(change, message = '') {
+  const buttons = [...document.querySelectorAll('button')];
+  buttons.forEach(button => { button.disabled = true; });
+  status.dataset.error = 'false';
+  try {
+    const response = await fetch('/api/wifi', change && {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(change)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Unable to update access points.');
+    render(data);
+    status.textContent = message;
+    return true;
+  } catch (error) {
+    status.dataset.error = 'true';
+    status.textContent = error.message;
+    return false;
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(form));
+  if (await update({action: 'save', ...values}, 'Access point saved.')) form.reset();
+});
+
+update();
+</script>
+</body>
+</html>

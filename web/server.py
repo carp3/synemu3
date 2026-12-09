@@ -21,10 +21,14 @@ from urllib.parse import urlparse, parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+from wifi_ap import AccessPoint, load_access_points, save_access_points
+
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
 FRAME = os.path.join(CTL, 'frame.bin')
 MAGIC = 0x52464449
+WIFI_LOCK = threading.Lock()
 
 # Hardware keys of the unit in bezel.webp -> codes queued as glhost input type 1 (key) / 2 (rotary).
 # NOTE: nothing in the guest consumes these yet (the real path is the faceplate/VMCU key messages).
@@ -142,6 +146,23 @@ CL_LOCK = threading.Lock()
 CL = {'off': 0, 'ino': None, 'latest': {}, 'recent': [], 'open': False}
 def _locked(lk, fn):
     with lk: return fn()
+
+def wifi_access_points(change=None):
+    with WIFI_LOCK:
+        points = {point.ssid: point for point in load_access_points()}
+        if change is not None:
+            if not isinstance(change, dict) or not isinstance(change.get('ssid'), str):
+                raise ValueError('Enter an SSID.')
+            if change.get('action') == 'save':
+                point = AccessPoint.create(change['ssid'], change.get('password', ''))
+                points[point.ssid] = point
+            elif change.get('action') == 'remove':
+                points.pop(change['ssid'], None)
+            else:
+                raise ValueError('Choose an access point action.')
+            save_access_points(list(points.values()))
+        return [{'ssid': point.ssid, 'security': 'WPA2' if point.pmk else 'Open'}
+                for point in points.values()]
 
 def cluster_state():
     """Reads out/cluster.jsonl incrementally. A street name is sent once, at route start, while keep-alives
@@ -287,6 +308,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(HERE, 'asbuilt.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/can', '/can.html'):
             return self.send(200, open(os.path.join(HERE, 'can.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path in ('/wifi', '/wifi.html'):
+            return self.send(200, open(os.path.join(HERE, 'wifi.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/wifi':
+            try: return self.send(200, json.dumps(wifi_access_points()).encode())
+            except (OSError, ValueError, TypeError, KeyError):
+                return self.send(500, b'{"error":"Unable to read the access point settings."}')
         if u.path == '/api/gps':                          # custom GPS position (out/glctl/gps.json)
             return self.send(200, json.dumps(gps_get()).encode())
         if u.path == '/api/cluster':                      # what SYNC sends to the (missing) instrument cluster
@@ -320,6 +347,14 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
+        if u.path == '/api/wifi':
+            if not isinstance(req, dict):
+                return self.send(400, b'{"error":"Enter an SSID."}')
+            try: return self.send(200, json.dumps(wifi_access_points(req)).encode())
+            except ValueError as exc:
+                return self.send(400, json.dumps({'error': str(exc)}).encode())
+            except (OSError, TypeError, KeyError):
+                return self.send(500, b'{"error":"Unable to save the access point settings."}')
         if u.path == '/touch':
             ph = {'down': 110, 'move': 111, 'up': 112}.get(req.get('p'))
             if ph: glinput('%d %d %d' % (ph, int(req['x']), int(req['y'])))

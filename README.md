@@ -111,6 +111,8 @@ it immediately, but loses whatever was changed since the last boot.
     it, edit the raw lines.
 - **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
   cluster.
+- **Wi-Fi** (link at the top): configure virtual access points by SSID and optional WPA2 passphrase. The
+  networks appear in SYNC scans on 2.4 GHz channel 1. Association and internet access are in development.
 
 ### Resetting the unit
 
@@ -162,7 +164,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
 | Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
-| Wi-Fi | In development | The stock QNX driver initializes over the emulated SDIO link. Scans report an empty network list. |
+| Wi-Fi | Scanning | The stock QNX driver finds configured access points over the emulated SDIO link. |
 | Bluetooth and phone | Missing | |
 | USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
 | Rear camera | Missing | |
