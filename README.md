@@ -1,0 +1,162 @@
+# synemu3
+
+synemu3 runs the original software of a Ford SYNC 3 head unit on your computer. It emulates the unit's board
+(TI OMAP5432) in QEMU, draws the unit's screen with your computer's GPU, and stands in for the car around it:
+ignition, doors, gear and speed, the faceplate buttons, GPS, and the unit's configuration (AsBuilt).
+You use it from your browser.
+
+You supply the firmware: synemu3 contains no Ford software. The installer reads the official SYNC 3 update
+package you downloaded, builds the emulator's disk and boot images from it on your computer, and patches what an
+emulated unit needs. The package itself is never changed.
+
+> synemu3 is an independent hobby and research project. It is not affiliated with or endorsed by Ford Motor
+> Company. Ford and SYNC are trademarks of Ford Motor Company.
+
+## Supported firmware
+
+synemu3 was developed and tested with exactly one firmware version:
+
+| | |
+|---|---|
+| SYNC version | **SYNC 3.4.23188** |
+| APIM software | **NU5T-14G381-AD** (Europe, with navigation) |
+| Package file | `NU5T-14G381-AD.tar.gz` |
+| SHA-256 | `e80fdbd52eb199be57e2a8155d5244c23831852f32e650dd288d291806d753de` |
+| Display | 8" (800 × 480), as in the Ford Fiesta |
+
+The patches are made for this build: other versions are refused by the installer (`--force` lets you try one
+anyway, but expect it to fail). Other display sizes and vehicle models are not supported yet.
+
+### Getting the firmware
+
+Download the SYNC 3.4.23188 update package for a vehicle you own, for example the USB update Ford offers for
+SYNC 3 units, or a tool that fetches the official packages. You need the file `NU5T-14G381-AD.tar.gz`; it is
+usually inside `SyncMyRide/` on the prepared USB stick. Only use firmware you have the right to use.
+
+## Requirements
+
+- macOS 13 or newer, Apple silicon or Intel (Linux support is planned)
+- 8 GB of memory, about 12 GB of free disk space
+- Xcode command line tools (`xcode-select --install`), Python 3.8 or newer, [Homebrew](https://brew.sh)
+- Homebrew packages `glib pixman dtc pkgconf ninja lld`. The installer checks for them and offers to install
+  any that are missing.
+
+## Installing
+
+```bash
+git clone <this repository> synemu3
+cd synemu3
+./install.sh ~/Downloads/NU5T-14G381-AD.tar.gz
+```
+
+You can also pass the folder that contains the package (for example the copy of your USB stick). The installer:
+
+1. checks the build tools,
+2. downloads the QEMU 11.1.2 source (about 140 MB, checksum-verified; QEMU's build also fetches a few small
+   Python build packages from PyPI), applies `qemu/synemu3-qemu-11.1.2.patch`
+   and builds it into `bin/`,
+3. builds the display renderer (`bin/glhost`),
+4. builds the unit's images from your firmware into `out/` (`prepare.py`): a 4 GiB eMMC image (sparse, so it
+   takes less space on disk), a patched boot image and the emulator's own graphics and video libraries,
+5. writes two generated demo tunes for the radio into `media/`.
+
+Running it again skips what is already built. After updating synemu3, run `./install.sh <firmware>` again to
+rebuild the images.
+
+## Running
+
+```bash
+./start.sh
+./web.sh
+```
+
+`start.sh` starts the emulated unit (QEMU), the display renderer and the stand-in for the car's vehicle micro
+(VMCU). `web.sh` opens the interface at <http://127.0.0.1:8333/>. Booting takes about two minutes, like a real
+unit.
+
+**First start:** a new unit sets itself up on its first boot and stays on a black screen. Run `./start.sh`
+again once (it shuts the unit down properly and boots it again). From then on it starts normally.
+
+To stop:
+
+```bash
+./stop.sh
+```
+
+This shuts the unit down the way the car does, so it saves its settings (1–3 minutes). `./stop.sh --hard` stops
+it immediately, but loses whatever was changed since the last boot.
+
+### The web interface
+
+- **Screen:** click and drag on the display to use the touch screen. Faceplate buttons and knobs on the drawing
+  of the unit work like the real ones.
+- **Car:** ignition (off / accessory / run / start), doors, gear and speed. With the ignition off, opening the
+  driver's door shuts SYNC down, and unlocking the car wakes it up again.
+- **Location (GPS):** set the position the unit's navigation sees, or use your browser's location. It stays on
+  your computer (`out/glctl/gps.json`).
+- **Radio:** the car's radio is a separate module, so the emulator plays the "broadcast" in your browser. It plays
+  a track from `media/` while SYNC has the Demo FM or Demo DAB station on. Click "Speaker" to allow sound. Put
+  your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/`: a name containing `fm` or `dab` is picked for that
+  station.
+- **AsBuilt** (link at the top of the side panel): the unit's configuration blocks (APIM 7D0). Import a
+  Forscan/UCDS `.ab` file, edit lines, export, and apply (SYNC restarts twice to store it). Your configuration
+  is kept in `config/asbuilt.json`. The first install starts from `config/asbuilt.example.json` (a Fiesta with
+  an 8" screen and navigation).
+  - Optional field descriptions: put a field database as `config/apim_db.json` (format: `{"items": [...]}`,
+    as in the CyanLabs SYNC 3 APIM AsBuilt database) to get a searchable editor with named options. Without
+    it, edit the raw lines.
+- **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
+  cluster.
+
+### Resetting the unit
+
+The unit's own storage (settings, paired data, logs) is `out/state.qcow2`. Stop the emulator and delete that file
+for a factory-fresh unit. Remember the extra first start afterwards.
+
+## What works
+
+- Full boot of the original QNX system and the SYNC 3 user interface (Qt Quick, OpenGL ES 2.0), drawn on your
+  GPU
+- Touch, faceplate keys and knobs
+- Welcome animation (hardware H.264 decoding on the host)
+- Power modes, ignition, doors, wake-up and shutdown via the VMCU stand-in
+- Navigation app with GPS position (maps: see below)
+- AsBuilt configuration, radio source switching with demo audio, instrument cluster messages
+
+## Limitations
+
+- Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
+- No phone, Bluetooth, USB media, Wi-Fi, CarPlay/Android Auto, camera or sound output from the unit itself yet.
+- Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
+  matching map update) to the virtual eMMC, but the map licence is not set up automatically.
+- The emulated unit is slower than a real one while it boots.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `install.sh`, `prepare.py` | installer; builds `out/` from your firmware |
+| `start.sh`, `stop.sh`, `web.sh` | run, stop, web interface |
+| `run.py` | starts QEMU with the emulated board (`out/logs/console.log` = the unit's console) |
+| `vmcu.py`, `vmcu_oidmap.json` | stand-in for the vehicle micro (power, CAN signals, AsBuilt) |
+| `src/shim/` | libraries the emulator adds to the unit: graphics (Screen, EGL, OpenGL ES), video decode, GPS |
+| `src/glhost/` | the host renderer that draws the unit's screen |
+| `qemu/` | the QEMU patch (board model) and its build script |
+| `tools/` | image tools: QNX6 filesystem, boot image unpacking and patching, eMMC overlay |
+| `web/` | the web interface |
+| `sh.py`, `mon.py`, `door.py` | developer helpers: a root shell on the unit, the QEMU monitor, the door switch |
+| `out/` | everything built from your firmware (never commit or share it) |
+
+## Troubleshooting
+
+- **Black screen after the first install:** run `./start.sh` once more (see "First start").
+- **Nothing happens / the screen stays black later:** look at `out/logs/console.log` (unit), `out/logs/glhost.log`
+  (graphics) and `out/logs/vmcu.log` (car link). `./stop.sh --hard && ./start.sh` restarts everything.
+- **"checksum does not match":** the package is not `NU5T-14G381-AD` or the download is damaged.
+- **`ld.lld` not found:** `brew install lld`.
+
+## License
+
+GPL-2.0-or-later, see `LICENSE` and `NOTICE`. The board model is based on the omap5-uevm board of
+[IDEmu](https://github.com/herrbimmer/IDEmu) (GPL-2.0-or-later part of that project); QEMU is GPL-2.0-or-later.
+The firmware you supply stays under Ford's terms: do not share the contents of `out/`.

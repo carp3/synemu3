@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · CAN</title>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --acc: #3b8eea; --chg: #ffd479; --bad: #ff8a80; --ok: #81c995; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  a { color: var(--acc); text-decoration: none; }
+  .sp { flex: 1; }
+  .meta { color: var(--dim); font-size: 12px; }
+  .meta b { color: var(--fg); font-weight: 500; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 4px; }
+  .dot.on { background: var(--ok); }
+  button, select, input { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+  button { cursor: pointer; }
+  button.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; background: none; padding: 5px 12px; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--acc); color: #fff; }
+  main { padding: 16px 20px 60px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  section { min-width: 0; }
+  .car { grid-column: 1 / -1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; gap: 22px; flex-wrap: wrap; align-items: center; }
+  .car label { color: var(--dim); font-size: 12px; display: block; margin-bottom: 4px; }
+  .car input[type=range] { width: 180px; padding: 0; vertical-align: middle; }
+  h2 { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; margin: 4px 0 8px; font-weight: 600; display: flex; gap: 10px; align-items: center; }
+  h2 .meta { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  table { border-collapse: collapse; width: 100%; font: 13px ui-monospace, Menlo, monospace; }
+  th { text-align: left; color: var(--dim); font: 12px -apple-system, system-ui, sans-serif; padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); }
+  td { padding: 3px 8px; border-bottom: 1px solid #25282c; white-space: nowrap; }
+  td.nm { font: 12px -apple-system, system-ui, sans-serif; color: var(--dim); white-space: normal; }
+  tr.sel td { background: #233042; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td { background: #1d2530; }
+  .b { display: inline-block; width: 2.4ch; text-align: center; transition: color 1.2s; }
+  .b.hot { color: var(--chg); transition: none; }
+  .ovr { color: var(--chg); font-size: 11px; }
+  .scroll { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  #trace { grid-column: 1 / -1; }
+  #trace .scroll { max-height: 30vh; }
+  .rx { color: var(--ok); } .tx { color: #8ab4f8; }
+  #edit { grid-column: 1 / -1; display: none; background: var(--panel); border: 1px solid var(--acc); border-radius: 10px; padding: 12px 14px; }
+  #edit.show { display: block; }
+  #edit .bytes { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+  #edit .bytes input { width: 4.2ch; font: 14px ui-monospace, Menlo, monospace; text-align: center; padding: 4px; }
+  .bits { font: 12px ui-monospace, Menlo, monospace; display: grid; grid-template-columns: repeat(8, auto); gap: 2px 14px; margin: 6px 0 10px; width: max-content; }
+  .bits span { cursor: pointer; user-select: none; }
+  .bits span.one { color: var(--chg); }
+  .note { color: var(--dim); font-size: 12px; }
+  .empty { color: var(--dim); padding: 10px; font: 12px -apple-system, system-ui, sans-serif; }
+  details summary { cursor: pointer; color: var(--dim); font-size: 12px; margin: 8px 0; }
+  .chips span { display: inline-block; font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; margin: 2px 4px 0 0; cursor: pointer; }
+  .chips span:hover { border-color: var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← Unit</a>
+  <h1>CAN · vehicle MCU</h1>
+  <span class="meta"><span id="dot" class="dot"></span><b id="link">no link</b> · power <b id="power">–</b> · VMCU clock <b id="rtc">–</b></span>
+  <span class="sp"></span>
+  <a href="/asbuilt">AsBuilt →</a>
+</header>
+<main>
+  <div class="car">
+    <div><label>Ignition</label><div class="seg" id="ign"><button data-v="off">Off</button><button data-v="acc">Acc</button><button data-v="run">Run</button><button data-v="start">Start</button></div></div>
+    <div><label>Driver door</label><div class="seg" id="door"><button data-v="closed">Closed</button><button data-v="open">Open</button></div></div>
+    <div><label>Gear</label><div class="seg" id="gear"><button data-v="P">P</button><button data-v="R">R</button><button data-v="N">N</button><button data-v="D">D</button></div></div>
+    <div><label>Speed <b id="spv">0</b> km/h</label><input id="speed" type="range" min="0" max="200" step="1" value="0"></div>
+    <div><label>Clock (VMCU RTC)</label><input id="clk" type="datetime-local" step="1"> <button id="clkset">Set</button> <button id="clkhost">Host time</button></div>
+  </div>
+  <div id="edit">
+    <h2>Edit frame <span id="eid"></span> <span class="meta" id="ename"></span></h2>
+    <div class="bytes" id="ebytes"></div>
+    <div class="bits" id="ebits"></div>
+    <button class="pri" id="eapply">Apply override</button> <button id="eclear">Clear override</button> <button id="eclose">Close</button>
+    <span class="note">The override replaces what the emulated car sends for this id until cleared (or vmcu.py restarts).</span>
+  </div>
+  <section>
+    <h2>To head unit (RX) <span class="meta" id="rxn"></span></h2>
+    <div class="scroll"><table><thead><tr><th>ID</th><th>Data</th><th>Count</th><th>Period</th><th>Name</th></tr></thead><tbody id="rx"></tbody></table></div>
+    <details><summary>Subscribed by the head unit but not simulated (<span id="nsn">0</span>) — click to send a frame</summary><div class="chips" id="ns"></div></details>
+    <div class="note" style="margin-top:6px">New id: <input id="newid" placeholder="3B3" size="5"> <button id="newgo">Edit</button></div>
+  </section>
+  <section>
+    <h2>From head unit (TX) <span class="meta" id="txn"></span></h2>
+    <div class="scroll"><table><thead><tr><th>ID</th><th>Data</th><th>Count</th><th>Period</th><th>Name</th></tr></thead><tbody id="tx"></tbody></table></div>
+    <div class="note" style="margin-top:6px">TX ids below 0x3F0 with 8 bytes are whole frames; others are single signals as the CCPU sends them over CAN IL (length inferred).</div>
+  </section>
+  <section id="trace">
+    <h2>Trace <span class="meta">changes only (RX) · every send (TX)</span> <button id="pause">Pause</button> <input id="flt" placeholder="filter id" size="8"></h2>
+    <div class="scroll"><table><thead><tr><th>Time</th><th>Dir</th><th>ID</th><th>Data</th></tr></thead><tbody id="tr"></tbody></table></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+// Names we know (from the firmware and public Ford references). Unknown ids show blank.
+const NAMES = {
+  '048': 'Wake-up / network management', '109': 'Powertrain: RPM, gear, speed, ignition (gear codes unverified)',
+  '3B3': 'BodyInfo_3: ignition status, key, doors, accessory delay', '084': 'Cluster date/time (HEC)',
+  '3E3': 'APIM → network (multiplexed by byte 0)', '3E8': 'APIM signal', '3FC': 'APIM signal', '40A': 'VIN (never simulated)',
+};
+let st = null, prev = {}, sel = null, paused = false;
+const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+const car = body => post('/api/car', body).then(poll);
+function seg(id, key) {
+  $('#' + id).addEventListener('click', e => { const v = e.target.dataset.v; if (v) car({[key]: v}); });
+}
+seg('ign', 'ign'); seg('door', 'door'); seg('gear', 'gear');
+$('#speed').addEventListener('input', e => $('#spv').textContent = e.target.value);
+$('#speed').addEventListener('change', e => car({speed: +e.target.value}));
+$('#clkhost').onclick = () => car({clock: 'host'});
+$('#clkset').onclick = () => { const v = $('#clk').value; if (v) car({clock: Math.floor(new Date(v).getTime() / 1000)}); };
+$('#pause').onclick = () => { paused = !paused; $('#pause').textContent = paused ? 'Resume' : 'Pause'; };
+
+function bytesHtml(hex, old) {
+  let h = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    const b = hex.substr(i, 2), hot = old && old.substr(i, 2) !== b;
+    h += `<span class="b${hot ? ' hot' : ''}">${b}</span>`;
+  }
+  return h;
+}
+function rows(tb, map, dir) {
+  const ids = Object.keys(map).sort();
+  const now = st.t;
+  tb.innerHTML = ids.map(id => {
+    const e = map[id], key = dir + id, old = prev[key]; prev[key] = e.d;
+    const ovr = dir === 'rx' && st.ovr && st.ovr[id] ? ' <span class="ovr">override</span>' : '';
+    const age = now - e.t > 5 ? ' style="opacity:.5"' : '';
+    return `<tr data-id="${id}" data-dir="${dir}" class="${sel === id && dir === 'rx' ? 'sel' : ''}"${age}><td>${id}</td><td>${bytesHtml(e.d, old)}</td><td>${e.n}</td><td>${e.dt ? Math.round(e.dt * 1000) + ' ms' : ''}</td><td class="nm">${NAMES[id] || ''}${ovr}</td></tr>`;
+  }).join('') || `<tr><td colspan="5" class="empty">nothing yet</td></tr>`;
+  setTimeout(() => tb.querySelectorAll('.hot').forEach(x => x.classList.remove('hot')), 50);
+}
+function render() {
+  $('#dot').className = 'dot' + (st.link ? ' on' : '');
+  $('#link').textContent = st.link ? 'link up' : 'no link';
+  $('#power').textContent = st.power || '–';
+  if (st.rtc) $('#rtc').textContent = new Date(st.rtc * 1000).toLocaleString();
+  const c = st.car || {};
+  for (const [id, v] of [['ign', c.ign], ['door', c.door], ['gear', c.gear]])
+    document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  if (document.activeElement !== $('#speed') && c.speed !== undefined) { $('#speed').value = c.speed; $('#spv').textContent = c.speed; }
+  rows($('#rx'), st.rx, 'rx'); rows($('#tx'), st.tx, 'tx');
+  $('#rxn').textContent = Object.keys(st.rx).length + ' ids'; $('#txn').textContent = Object.keys(st.tx).length + ' ids';
+  const want = new Set([...(st.subscribed || []), ...(st.polled || [])]);
+  const ns = [...want].filter(id => !st.rx[id] && id !== '40A').sort();
+  $('#nsn').textContent = ns.length;
+  $('#ns').innerHTML = ns.map(id => `<span data-id="${id}">${id}</span>`).join('');
+  if (!paused) {
+    const f = $('#flt').value.trim().toUpperCase();
+    $('#tr').innerHTML = (st.trace || []).filter(t => !f || t[2].includes(f)).slice(-120).reverse().map(t =>
+      `<tr><td>${new Date(t[0] * 1000).toLocaleTimeString()}.${String(Math.floor(t[0] * 1000) % 1000).padStart(3, '0')}</td><td class="${t[1]}">${t[1].toUpperCase()}</td><td>${t[2]}</td><td>${t[3].match(/../g).join(' ')}</td></tr>`).join('');
+  }
+}
+function openEdit(id) {
+  sel = id; const cur = (st.ovr && st.ovr[id]) || (st.rx[id] && st.rx[id].d) || '0000000000000000';
+  $('#eid').textContent = '0x' + id; $('#ename').textContent = NAMES[id] || '';
+  $('#ebytes').innerHTML = cur.match(/../g).map((b, i) => `<input maxlength="2" value="${b}" data-i="${i}" title="byte ${i}">`).join('');
+  $('#edit').classList.add('show'); bits();
+}
+function cur() { return [...$('#ebytes').querySelectorAll('input')].map(x => (x.value.padStart(2, '0') || '00').toUpperCase()); }
+function bits() {
+  const b = cur();
+  $('#ebits').innerHTML = b.map((x, i) => {
+    const v = parseInt(x, 16) || 0;
+    return [...Array(8)].map((_, k) => `<span class="${v >> (7 - k) & 1 ? 'one' : ''}" data-i="${i}" data-k="${7 - k}" title="byte ${i} bit ${7 - k}">${v >> (7 - k) & 1}</span>`).join('');
+  }).map((s, i) => `<span style="color:var(--dim)">b${i}</span>`.repeat(0) + s).join('');
+  $('#ebits').style.gridTemplateColumns = 'repeat(8, auto)';
+}
+$('#ebytes').addEventListener('input', bits);
+$('#ebits').addEventListener('click', e => {
+  const s = e.target; if (s.dataset.i === undefined) return;
+  const inp = $('#ebytes').querySelectorAll('input')[+s.dataset.i];
+  inp.value = ((parseInt(inp.value, 16) || 0) ^ (1 << +s.dataset.k)).toString(16).padStart(2, '0').toUpperCase(); bits();
+});
+$('#eapply').onclick = () => { const d = cur().join(''); if (/^[0-9A-F]{16}$/.test(d)) car({can: {id: sel, data: d}}); };
+$('#eclear').onclick = () => car({can: {id: sel, data: '-'}});
+$('#eclose').onclick = () => { $('#edit').classList.remove('show'); sel = null; };
+$('#rx').addEventListener('click', e => { const tr = e.target.closest('tr'); if (tr && tr.dataset.id) openEdit(tr.dataset.id); });
+$('#ns').addEventListener('click', e => { if (e.target.dataset.id) openEdit(e.target.dataset.id); });
+$('#newgo').onclick = () => { const v = $('#newid').value.trim().toUpperCase().replace(/^0X/, ''); if (/^[0-7]?[0-9A-F]{1,2}$/.test(v)) openEdit(v.padStart(3, '0')); };
+async function poll() {
+  try { st = await (await fetch('/api/can')).json(); render(); } catch (e) {}
+}
+poll(); setInterval(poll, 500);
+</script>
+</body>
+</html>

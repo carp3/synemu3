@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Boot the SYNC 3 firmware on the emulated OMAP5432 board (QEMU). Normally started by ./start.sh.
+serial0 (0x48020000, kernel log + /dev/ser1 root shell) -> unix socket out/shell.sock
+serial1 (0x4806c000, /dev/ser3 Ford console)            -> out/logs/console.log
+"""
+import argparse, os, struct, subprocess, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+IMAGE = 0x80100000
+# Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
+# and maps 1:1. Keep in sync with OMAP5_STUB_VBAR in qemu/omap5-uevm.c.
+STUB = 0xBFF00000
+SETBITS = {0x4A096804: 2, 0x4809A130: 0x26, 0x4A008F00: 0x100, 0x4A004400: 0x100,
+           0x4A084C04: 2, 0x48070090: 1, 0x48072090: 1, 0x48060090: 1, 0x4807A090: 1, 0x4807C090: 1,
+           0x4A00232C: 0x400,  # dvfsmgr-omap5 polls this (ABB/LDO ready)
+           0x48066014: 0x60,   # UART5 (BT HCI, not emulated) LSR: THRE+TEMT
+           0x4A009500: 0x700,  # CM_GFX_CLKSTCTRL clock activity (pvrsrv waits for 0x702)
+}
+# Read-as-zero bits: self-clearing soft-reset bits of GP timers (TIOCP_CFG bit 0)
+CLRBITS = {a + 0x10: 1 for a in (0x48032000, 0x48034000, 0x48036000, 0x4803E000, 0x48086000, 0x48088000)}
+ap = argparse.ArgumentParser()
+ap.add_argument('--ifs', default=str(here / 'out' / 'QNX-IFS-emu'))
+ap.add_argument('--disk', default=str(here / 'out' / 'emmc.qcow2'))   # overlay from tools/emmc_patch.py; --disk out/ford-emmc.raw for stock
+ap.add_argument('--qemu', default=str(here / 'bin' / 'qemu-system-arm'))
+ap.add_argument('--mem', default='2048')
+ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
+ap.add_argument('--trace', action='store_true')
+ap.add_argument('--fresh', action='store_true')    # throw guest writes away at exit (old behaviour: snapshot=on)
+ap.add_argument('extra', nargs='*')
+a = ap.parse_args()
+if a.disk.endswith('emmc.qcow2') and not os.path.exists(a.disk):
+    subprocess.run([sys.executable, str(here / 'tools' / 'emmc_patch.py')], check=True)
+out = here / 'out'; logs = out / 'logs'; logs.mkdir(parents=True, exist_ok=True)
+# Persistent unit state: guest writes (DPS / AsBuilt copy, settings, pairings, /fs/rwdata) go to out/state.qcow2 on
+# top of the patched eMMC, like a real unit keeps them across ignition cycles. Without it every boot started blank and
+# the VMCU's AsBuilt answer (~45 s in) reconfigured the running HMI -> fordhmi ViewManager::widgetLoaded race/crash.
+# Delete out/state.qcow2 (web UI: factory reset) to start clean; it is rebuilt when emmc.qcow2 changes.
+disk, snap = a.disk, ',snapshot=on'
+# Nav: emmc_grow.py adds out/maps.qcow2 (64 GiB eMMC with map images) between emmc.qcow2 and the state overlay.
+if a.disk.endswith('emmc.qcow2') and (out / 'maps.qcow2').exists(): a.disk = str(out / 'maps.qcow2')
+if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
+    state = out / 'state.qcow2'; qimg = str(here / 'bin' / 'qemu-img') if (here / 'bin' / 'qemu-img').exists() else 'qemu-img'
+    if state.exists() and (state.stat().st_mtime < os.path.getmtime(a.disk) or
+                           os.path.abspath(a.disk) not in subprocess.run([qimg, 'info', str(state)], capture_output=True, text=True).stdout):
+        state.unlink()                                  # base changed (rebuilt, or maps layer added) -> start clean
+    if not state.exists():
+        subprocess.run([qimg, 'create', '-q', '-f', 'qcow2', '-b', os.path.abspath(a.disk), '-F', 'qcow2', str(state)], check=True)
+    else:
+        subprocess.run([qimg, 'check', '-q', '-r', 'leaks', str(state)])   # QEMU is killed, not shut down
+    disk, snap = str(state), ''
+def boot_stub(base, entry):
+    """First code the CPU runs (loaded at STUB). The board has no secure monitor (EL3), so the SMC calls of the
+    firmware's startup code trap as undefined instructions; the stub's vector table answers them with r0 = 0.
+    It sets VBAR to its vectors and jumps to the boot image. QNX installs its own vectors later."""
+    ret0 = [0xe3a00000, 0xe1b0f00e]                       # mov r0,#0 ; movs pc,lr (resume after the trapped insn)
+    code = [0xe59f0008,                                    # 0x00 ldr r0, [pc, #8]   -> VBAR value at 0x10
+            0xee0c0f10,                                    # 0x04 mcr p15, 0, r0, c12, c0, 0 (VBAR)
+            0xe59ff004,                                    # 0x08 ldr pc, [pc, #4]   -> entry at 0x14
+            0xe320f000,                                    # 0x0c nop
+            base + 0x100, entry]                           # 0x10 VBAR, 0x14 entry
+    vec = 0x100                                            # = OMAP5_STUB_VBAR in qemu/omap5-uevm.c (core 1)
+    code += [0] * (vec // 4 - len(code))
+    handler = vec + 0x20
+    def b(at, to): return 0xea000000 | (((to - at - 8) >> 2) & 0xffffff)
+    code += [0xeafffffe,                                   # reset: b .
+             b(vec + 4, handler), b(vec + 8, handler),     # undefined (SMC), SVC
+             0xe1b0f00e, 0xe1b0f00e, 0xe1b0f00e,           # prefetch / data abort, reserved: return
+             0xe1b0f00e, 0xe1b0f00e]                       # IRQ, FIQ: return
+    code += ret0
+    return struct.pack('<%dI' % len(code), *code).ljust(512, b'\0')
+(out / 'stub.bin').write_bytes(boot_stub(STUB, IMAGE))
+sock = out / 'shell.sock'
+if sock.exists(): sock.unlink()
+if (out / 'vmcu.sock').exists(): (out / 'vmcu.sock').unlink()
+env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBITS.items()),
+           OMAP5_CLRBITS=','.join(f'{k:#x}={v:#x}' for k, v in CLRBITS.items()),
+           OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', str(out / 'glbridge.sock')),
+           # I2C slave presets (bus:addr:reg=val): DS90UB925 SERDES on I2C3 @0x15, reg 0x0C General Status:
+           # bit0 link detect, bit2 PCLK detect -> display link up
+           OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))
+if a.trace: env['OMAP5_TRACE'] = '1'
+cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,thread=multi',
+       '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
+       '-display', 'none', '-monitor', f'unix:{out/"monitor.sock"},server=on,wait=off', '-nic', 'none', '-no-reboot',
+       '-chardev', f'socket,id=s0,path={sock},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
+       '-serial', f'file:{logs/"console.log"}',
+       '-chardev', f'socket,id=vmcu,path={out/"vmcu.sock"},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,path={out/"shell2.sock"},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
+       '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
+       '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
+       '-device', f'loader,addr={STUB:#x},cpu-num=0',
+       '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + a.extra
+print(' '.join(cmd), flush=True)
+os.execvpe(cmd[0], cmd, env)

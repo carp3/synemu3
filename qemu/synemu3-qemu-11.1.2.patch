@@ -1,0 +1,837 @@
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -727,3 +727,11 @@
+     select UNIMP
+     select SSE_COUNTER
+     select SSE_TIMER
++
++config OMAP5_UEVM
++    bool
++    default y
++    depends on TCG && ARM
++    select A15MPCORE
++    select SERIAL_MM
++    select SDHCI
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -108,6 +108,7 @@
+ arm_common_ss.add(when: 'CONFIG_STRONGARM', if_true: files('strongarm.c'))
+ arm_common_ss.add(when: 'CONFIG_SX1', if_true: files('omap_sx1.c'))
+ arm_common_ss.add(when: 'CONFIG_VERSATILE', if_true: files('versatilepb.c'))
++arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c'))
+ arm_common_ss.add(when: 'CONFIG_VEXPRESS', if_true: files('vexpress.c'))
+ 
+ arm_common_ss.add(files('boot.c'))
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -359,6 +359,7 @@
+     case sd_receivingdata_state:
+     case sd_programming_state:
+     case sd_disconnect_state:
++    case sd_sleep_state:
+         return sd_data_transfer_mode;
+     default:
+         g_assert_not_reached();
+@@ -420,6 +421,9 @@
+ {
+     /* All voltages OK */
+     sd->ocr = R_OCR_VDD_VOLTAGE_WIN_HI_MASK;
++    if (sd_is_emmc(sd)) {
++        sd->ocr |= R_OCR_DUAL_VOLTAGE_CARD_MASK;
++    }
+ 
+     if (sd_is_spi(sd)) {
+         /*
+@@ -830,7 +834,12 @@
+         sd_response_r1_make(sd, response);
+         response++;
+     }
+-    stl_be_p(response, sd->ocr & ACMD41_R3_MASK);
++    uint32_t mask = ACMD41_R3_MASK;
++
++    if (sd_is_emmc(sd)) {
++        mask |= R_OCR_DUAL_VOLTAGE_CARD_MASK;
++    }
++    stl_be_p(response, sd->ocr & mask);
+ }
+ 
+ static void sd_response_r6_make(SDState *sd, uint8_t *response)
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -355,11 +355,18 @@
+             s->rspreg[1] = s->rspreg[2] = s->rspreg[3] = 0;
+             trace_sdhci_response4(s->rspreg[0]);
+         } else if (rlen == 16) {
+-            s->rspreg[0] = ldl_be_p(&response[11]);
+-            s->rspreg[1] = ldl_be_p(&response[7]);
+-            s->rspreg[2] = ldl_be_p(&response[3]);
+-            s->rspreg[3] = (response[0] << 16) | (response[1] << 8) |
+-                            response[2];
++            if (s->omap_response_alignment) {
++                /* OMAP HSMMC exposes all 128 bits of the R2 payload. */
++                for (int i = 0; i < 4; i++) {
++                    s->rspreg[i] = ldl_be_p(&response[12 - i * 4]);
++                }
++            } else {
++                s->rspreg[0] = ldl_be_p(&response[11]);
++                s->rspreg[1] = ldl_be_p(&response[7]);
++                s->rspreg[2] = ldl_be_p(&response[3]);
++                s->rspreg[3] = (response[0] << 16) | (response[1] << 8) |
++                               response[2];
++            }
+             trace_sdhci_response16(s->rspreg[3], s->rspreg[2],
+                                    s->rspreg[1], s->rspreg[0]);
+         } else {
+@@ -1543,6 +1550,8 @@
+ 
+ static const Property sdhci_sysbus_properties[] = {
+     DEFINE_SDHCI_COMMON_PROPERTIES(SDHCIState),
++    DEFINE_PROP_BOOL("omap-response-alignment", SDHCIState,
++                     omap_response_alignment, false),
+     DEFINE_PROP_BOOL("pending-insert-quirk", SDHCIState, pending_insert_quirk,
+                      false),
+     DEFINE_PROP_LINK("dma", SDHCIState,
+--- a/include/hw/sd/sdhci.h
++++ b/include/hw/sd/sdhci.h
+@@ -94,7 +94,8 @@
+     /* RO Host Controller Version Register always reads as 0x2401 */
+ 
+     /* Configurable properties */
+-    bool pending_insert_quirk; /* Quirk for Raspberry Pi card insert int */
++    bool pending_insert_quirk;
++    bool omap_response_alignment; /* Quirk for Raspberry Pi card insert int */
+     uint32_t quirks;
+     uint8_t sd_spec_version;
+     uint8_t uhs_mode;
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -839,7 +839,13 @@
+ {
+     if (use_rt_clock) {
+         struct timespec ts;
++#ifdef __APPLE__
++        /* synemu3: macOS CLOCK_MONOTONIC keeps running while the host sleeps; after wake the guest saw minutes
++         * pass at once and its eMMC/IPC timeouts fired (dead filesystems). CLOCK_UPTIME_RAW stops during sleep. */
++        clock_gettime(CLOCK_UPTIME_RAW, &ts);
++#else
+         clock_gettime(CLOCK_MONOTONIC, &ts);
++#endif
+         return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+     } else {
+         /* XXX: using gettimeofday leads to problems if the date
+--- /dev/null
++++ b/hw/arm/omap5-uevm.c
+@@ -0,0 +1,713 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * Based on the omap5-uevm board of IDEmu (Copyright 2026 IDEmu contributors, https://github.com/herrbimmer/IDEmu),
++ * distributed by IDEmu under GPL-2.0-or-later as a derived work of QEMU. Extended for synemu3 (GPIO, I2C sensors,
++ * DMM PAT, second core, GL bridge memory).
++ *
++ * Minimal OMAP5432 uEVM-like board, just enough to run QNX startup-omap5432uevm.
++ * Not a faithful model: most of the L4 peripheral space is a write-through
++ * register file with a few lock/idle-status tricks.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/log.h"
++#include "hw/core/sysbus.h"
++#include "hw/core/irq.h"
++#include "hw/arm/boot.h"
++#include "hw/arm/machines-qom.h"
++#include "hw/core/boards.h"
++#include "hw/char/serial-mm.h"
++#include "hw/sd/sdhci.h"
++#include "hw/sd/sd.h"
++#include "hw/core/qdev-properties-system.h"
++#include "system/blockdev.h"
++#include "hw/cpu/a15mpcore.h"
++#include "system/system.h"
++#include "system/address-spaces.h"
++#include "hw/core/qdev-properties.h"
++#include "qemu/units.h"
++#include "qom/object.h"
++#include "target/arm/cpu-qom.h"
++#include "target/arm/cpu.h"
++#include "target/arm/arm-powerctl.h"
++#include "hw/core/cpu.h"
++#ifdef _WIN32
++/* Windows nativo: o glhost escuta em TCP 127.0.0.1 (OMAP5_GLSOCK = "127.0.0.1:porta"); o osdep.h do QEMU já traz o winsock2 */
++#include <ws2tcpip.h>
++#define GLB_CLOSE(fd) closesocket(fd)
++#else
++#include <sys/socket.h>
++#include <sys/un.h>
++#define GLB_CLOSE(fd) close(fd)
++#endif
++
++#define TYPE_OMAP5_UEVM MACHINE_TYPE_NAME("omap5-uevm")
++
++#define OMAP5_RAM_BASE   0x80000000ULL
++#define OMAP5_PERIPHBASE 0x48240000ULL   /* A15 MPCore private: GIC at +0x1000/+0x2000 */
++#define OMAP5_L4_BASE    0x40000000ULL
++#define OMAP5_L4_SIZE    0x20000000ULL
++#define OMAP5_NUM_IRQ    192
++
++typedef struct Omap5Regs {
++    MemoryRegion iomem;
++    uint8_t *store;
++    uint8_t *seen;
++    bool trace;
++    bool dmm_acked;     /* synemu3: DMM PAT refill handshake state */
++} Omap5Regs;
++
++/* OMAP5_SETBITS="addr=mask,addr=mask" / OMAP5_CLRBITS: force bits in reads */
++static uint32_t omap5_env_mask(const char *var, hwaddr a)
++{
++    const char *e = getenv(var);
++    uint32_t m = 0;
++    while (e && *e) {
++        char *end;
++        unsigned long long ea = strtoull(e, &end, 0);
++        if (*end != '=') break;
++        unsigned long long em = strtoull(end + 1, &end, 0);
++        if (ea == a) m |= (uint32_t)em;
++        e = (*end == ',') ? end + 1 : end;
++        if (*end != ',' && *end) break;
++    }
++    return m;
++}
++
++static uint32_t omap5_get32(Omap5Regs *r, hwaddr a)
++{
++    uint32_t v;
++    memcpy(&v, r->store + (a & ~3ULL), 4);
++    return v;
++}
++
++static uint64_t omap5_regs_read(void *opaque, hwaddr off, unsigned size)
++{
++    Omap5Regs *r = opaque;
++    hwaddr a = OMAP5_L4_BASE + off;
++    uint32_t w = omap5_get32(r, off);
++
++    /* DPLL: CM_CLKMODE_DPLL_x at N (PRCM windows), CM_IDLEST_DPLL_x at N+4 */
++    if (a >= 0x4a004000 && a < 0x4a00a000 && (off & 4)) {
++        uint32_t prev = omap5_get32(r, off - 4);
++        if ((prev & 7) == 7) {
++            w = (w & ~0x101u) | 1;         /* locked */
++        } else if ((prev & 7) == 5 || (prev & 7) == 6) {
++            w = (w & ~0x101u) | 0x100;     /* bypass */
++        }
++    }
++    /* OMAP IP convention: SYSCONFIG@0x10 (SOFTRESET=bit1 self-clears),
++     * SYSSTATUS@0x14 (RESETDONE=bit0) */
++    if (a >= 0x48000000 && a < 0x4b000000) {
++        if ((a & 0xff) == 0x10) {
++            w &= ~2u;
++        } else if ((a & 0xff) == 0x14) {
++            w |= 1;
++        }
++    }
++    /* PRM_VC_VAL_BYPASS: VALID bit (24) self-clears when the command is done */
++    if (a == 0x4ae07ca0) {
++        w &= ~(1u << 24);
++    }
++    /* synemu3: DMM PAT_IRQSTATUS_RAW. tiler_pat.so programs a refill, waits
++     * for FILL_DSC|FILL_LST (bits 0-1), acks via PAT_IRQSTATUS (0x490), then
++     * waits for RAW to clear. Refills complete instantly. */
++    if ((a & ~3ULL) == 0x4e000480) {
++        w = r->dmm_acked ? 0 : 3;
++    }
++    w |= omap5_env_mask("OMAP5_SETBITS", a & ~3ULL);
++    w &= ~omap5_env_mask("OMAP5_CLRBITS", a & ~3ULL);
++    if (r->trace && !r->seen[(off & ~3ULL) >> 2]) {
++        r->seen[(off & ~3ULL) >> 2] = 1;
++        fprintf(stderr, "OMAP5 R%u 0x%08" PRIx64 " -> 0x%08x\n", size, a, w);
++    }
++    return (w >> ((off & 3) * 8)) & ((size == 4) ? 0xffffffffu : ((1u << (size * 8)) - 1));
++}
++
++/*
++ * Segundo núcleo (-smp 2): o startup do QNX (board_smp_start) grava em AUX_CORE_BOOT_0 o bit 4+cpu, em AUX_CORE_BOOT_1 o endereço de entrada
++ * e dá SEV. A ROM do OMAP5 então solta o núcleo nesse endereço com a MMU desligada; aqui o vCPU começa desligado e é ligado nessa hora.
++ */
++#define OMAP5_AUX_CORE_BOOT0 0x48281800ULL
++#define OMAP5_AUX_CORE_BOOT1 0x48281804ULL
++/* vetores do stub de boot (run.py) (o guest roda sem EL3: o `smc` da inicialização vira UNDEF e o stub o responde com r0 = 0). O stub só ajusta o VBAR
++   do CPU0; o núcleo secundário precisa do mesmo, senão o primeiro `smc` cai no vetor 0x4 (sem memória) e ele fica preso em aborts. */
++#define OMAP5_STUB_VBAR 0xbff00100ULL
++
++static void omap5_secondary_vbar(CPUState *cs, run_on_cpu_data d)
++{
++    CPUARMState *env = &ARM_CPU(cs)->env;
++    env->cp15.vbar_ns = d.host_ulong;
++    env->cp15.vbar_s = d.host_ulong;
++}
++
++static void omap5_aux_core_boot(Omap5Regs *r)
++{
++    uint32_t mask = omap5_get32(r, OMAP5_AUX_CORE_BOOT0 - OMAP5_L4_BASE);
++    uint32_t entry = omap5_get32(r, OMAP5_AUX_CORE_BOOT1 - OMAP5_L4_BASE);
++    int n;
++
++    if (!entry) {
++        return;
++    }
++    for (n = 1; n < 4; n++) {
++        CPUState *cs = qemu_get_cpu(n);
++        if (cs && (mask & (0x10u << n)) && ARM_CPU(cs)->power_state == PSCI_OFF) {
++            int ret = arm_set_cpu_on(arm_cpu_mp_affinity(ARM_CPU(cs)), entry, 0, 1, false);
++            if (ret == QEMU_ARM_POWERCTL_RET_SUCCESS) {     /* roda depois do reset que o arm_set_cpu_on enfileirou */
++                async_run_on_cpu(cs, omap5_secondary_vbar, RUN_ON_CPU_HOST_ULONG(OMAP5_STUB_VBAR));
++            }
++            if (r->trace || ret != QEMU_ARM_POWERCTL_RET_SUCCESS) {
++                fprintf(stderr, "OMAP5: cpu%d on @0x%08x -> %d\n", n, entry, ret);
++            }
++        }
++    }
++}
++
++static void omap5_regs_write(void *opaque, hwaddr off, uint64_t val,
++                             unsigned size)
++{
++    Omap5Regs *r = opaque;
++    if (r->trace) {
++        fprintf(stderr, "OMAP5 W%u 0x%08" PRIx64 " <- 0x%08" PRIx64 "\n", size,
++                OMAP5_L4_BASE + off, val);
++    }
++    memcpy(r->store + off, &val, size);
++    if (OMAP5_L4_BASE + off >= 0x4e000400 && OMAP5_L4_BASE + off < 0x4e000800) {
++        r->dmm_acked = ((OMAP5_L4_BASE + off) & ~3ULL) == 0x4e000490;
++    }
++    if (OMAP5_L4_BASE + off == OMAP5_AUX_CORE_BOOT1 && val) {
++        omap5_aux_core_boot(r);
++    }
++}
++
++static const MemoryRegionOps omap5_regs_ops = {
++    .read = omap5_regs_read,
++    .write = omap5_regs_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 1,
++    .valid.max_access_size = 4,
++};
++
++/* ---- GL bridge: guest GLES stub <-> host renderer over a unix socket ---- */
++#define GLB_REGS   0x7ff00000ULL
++#define GLB_BUF    0x7e000000ULL
++#define GLB_BUFSZ  0x01000000
++#define GLB_HALF   0x00800000
++typedef struct GlBridge {
++    MemoryRegion mmio, buf;
++    uint8_t *ptr;
++    int fd;
++    uint32_t replylen;
++} GlBridge;
++
++static int glb_rw(int fd, void *b, size_t n, bool wr)
++{
++    uint8_t *p = b;
++    while (n) {
++        ssize_t r = wr ? send(fd, p, n, 0) : recv(fd, p, n, 0);
++        if (r <= 0) {
++            return -1;
++        }
++        p += r;
++        n -= r;
++    }
++    return 0;
++}
++
++static int glb_connect(void)
++{
++    const char *path = getenv("OMAP5_GLSOCK");
++#ifdef _WIN32
++    struct sockaddr_in sa = { .sin_family = AF_INET };
++    const char *colon = path ? strrchr(path, ':') : NULL;
++    int on = 1;
++    int fd;
++    if (!colon) {
++        return -1;
++    }
++    sa.sin_port = htons((unsigned short)atoi(colon + 1));
++    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++    fd = (int)socket(AF_INET, SOCK_STREAM, 0);
++    if (fd < 0) {
++        return -1;
++    }
++    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
++#else
++    struct sockaddr_un sa = { .sun_family = AF_UNIX };
++    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++    if (fd < 0) {
++        return -1;
++    }
++    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path ? path : "/tmp/glbridge.sock");
++#endif
++    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
++        GLB_CLOSE(fd);
++        return -1;
++    }
++    return fd;
++}
++
++static void glb_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    GlBridge *g = opaque;
++    uint32_t len = val, rl = 0;
++    if (off != 0) {
++        return;
++    }
++    g->replylen = 0;
++    if (g->fd < 0) {
++        g->fd = glb_connect();
++    }
++    if (g->fd < 0 || len > GLB_HALF) {
++        return;
++    }
++    if (glb_rw(g->fd, &len, 4, true) || glb_rw(g->fd, g->ptr, len, true) ||
++        glb_rw(g->fd, &rl, 4, false) || rl > GLB_HALF ||
++        glb_rw(g->fd, g->ptr + GLB_HALF, rl, false)) {
++        GLB_CLOSE(g->fd);
++        g->fd = -1;
++        return;
++    }
++    g->replylen = rl;
++}
++
++static uint64_t glb_read(void *opaque, hwaddr off, unsigned size)
++{
++    GlBridge *g = opaque;
++    switch (off) {
++    case 8: return g->replylen;
++    case 12: return g->fd >= 0;
++    }
++    return 0;
++}
++
++static const MemoryRegionOps glb_ops = {
++    .read = glb_read, .write = glb_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4, .valid.max_access_size = 4,
++};
++
++static void glb_init(MemoryRegion *sysmem)
++{
++    GlBridge *g = g_new0(GlBridge, 1);
++    g->fd = -1;
++    memory_region_init_io(&g->mmio, NULL, &glb_ops, g, "omap5.glb.regs", 0x1000);
++    memory_region_add_subregion(sysmem, GLB_REGS, &g->mmio);
++    memory_region_init_ram(&g->buf, NULL, "omap5.glb.buf", GLB_BUFSZ, &error_fatal);
++    memory_region_add_subregion(sysmem, GLB_BUF, &g->buf);
++    g->ptr = memory_region_get_ram_ptr(&g->buf);
++}
++
++/* synemu3: minimal OMAP4/5 I2C controller (master mode). Every slave ACKs (unless listed in
++ * OMAP5_I2C_NACK="bus:addr,..."); each slave is a 256-byte register file: a write sets the
++ * register pointer from its first byte and stores the rest, a read returns bytes from the pointer.
++ * OMAP5_I2C_TRACE=1 logs transfers to stderr. */
++enum { I2C_RAW = 0x24, I2C_STATUS = 0x28, I2C_IE_SET = 0x2c, I2C_IE_CLR = 0x30, I2C_IE_LEG = 0x84,
++       I2C_STAT_LEG = 0x88, I2C_SYSS = 0x90, I2C_CNT = 0x98, I2C_DATA = 0x9c, I2C_CON = 0xa4,
++       I2C_SA = 0xac, I2C_BUFSTAT = 0xc0, I2C_SYSC = 0x10 };
++enum { IS_NACK = 1 << 1, IS_ARDY = 1 << 2, IS_RRDY = 1 << 3, IS_XRDY = 1 << 4, IS_BF = 1 << 8,
++       IS_BB = 1 << 12, IS_RDR = 1 << 13, IS_XDR = 1 << 14 };
++
++typedef struct OmapI2C {
++    MemoryRegion mmio;
++    qemu_irq irq;
++    int bus;
++    uint32_t reg[0x100 / 4];
++    uint32_t raw, ie;
++    bool active, rx, nacked;
++    uint32_t left, done;
++    uint8_t ptr[128];
++    uint8_t ptrmask[128];                       /* register pointer bits (0x7f: bit 7 = auto-increment flag) */
++    uint8_t mem[128][256];
++    bool trace;
++} OmapI2C;
++
++static bool i2c_nack(OmapI2C *s, int addr)
++{
++    const char *e = getenv("OMAP5_I2C_NACK");
++    char key[16];
++    snprintf(key, sizeof key, "%d:%x", s->bus, addr);
++    for (; e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
++        size_t n = strcspn(e, ",");
++        if (n == strlen(key) && !strncasecmp(e, key, n)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++static void i2c_update(OmapI2C *s)
++{
++    if (s->active && !s->nacked) {
++        if (s->left) {
++            s->raw |= s->rx ? IS_RRDY : IS_XRDY;
++        } else {
++            s->raw &= ~(IS_RRDY | IS_XRDY | IS_RDR | IS_XDR);
++            s->raw |= IS_ARDY;
++            s->active = false;
++            s->reg[I2C_CON / 4] &= ~3u;          /* STT/STP self-clear */
++        }
++    }
++    if (!s->active) {
++        s->raw &= ~IS_BB;
++    }
++    qemu_set_irq(s->irq, (s->raw & s->ie) != 0);
++}
++
++static uint64_t i2c_read(void *opaque, hwaddr off, unsigned size)
++{
++    OmapI2C *s = opaque;
++    uint32_t v;
++    off &= ~3;
++    switch (off) {
++    case I2C_RAW: return s->raw;
++    case I2C_STATUS: case I2C_STAT_LEG: return s->raw & (off == I2C_STAT_LEG ? ~0u : s->ie);
++    case I2C_IE_SET: case I2C_IE_LEG: return s->ie;
++    case I2C_SYSS: return 1;                        /* RDONE */
++    case I2C_BUFSTAT:
++        return (s->rx ? MIN(s->left, 63u) << 8 : 0) | (s->rx ? 0 : 63);
++    case I2C_DATA: {
++        int a = s->reg[I2C_SA / 4] & 0x7f;
++        v = 0;
++        if (s->active && s->rx && s->left) {
++            v = s->mem[a][s->ptr[a]++];
++            s->left--; s->done++;
++            if (s->trace) fprintf(stderr, "[i2c%d] %02x rd %02x\n", s->bus, a, v);
++            i2c_update(s);
++        }
++        return v;
++    }
++    default: return s->reg[off / 4];
++    }
++}
++
++static void i2c_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    OmapI2C *s = opaque;
++    off &= ~3;
++    switch (off) {
++    case I2C_RAW: s->raw |= val; break;
++    case I2C_STATUS: case I2C_STAT_LEG: s->raw &= ~(uint32_t)val; break;
++    case I2C_IE_SET: s->ie |= val; break;
++    case I2C_IE_LEG: s->ie = val; break;
++    case I2C_IE_CLR: s->ie &= ~(uint32_t)val; break;
++    case I2C_SYSC:
++        if (val & 2) { s->raw = 0; s->ie = 0; s->active = false; memset(s->reg, 0, sizeof s->reg); }
++        s->reg[off / 4] = val & ~2u; break;
++    case I2C_DATA: {
++        int a = s->reg[I2C_SA / 4] & 0x7f;
++        if (s->active && !s->rx && s->left) {
++            if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else s->mem[a][s->ptr[a]++] = val;
++            s->left--; s->done++;
++            if (s->trace) fprintf(stderr, "[i2c%d] %02x wr %02x\n", s->bus, a, (unsigned)val & 0xff);
++        }
++        break;
++    }
++    case I2C_CON:
++        s->reg[off / 4] = val;
++        if ((val & 1) && (val & (1 << 10))) {         /* STT in master mode: start a transfer */
++            int a = s->reg[I2C_SA / 4] & 0x7f;
++            s->rx = !(val & (1 << 9));
++            s->left = s->reg[I2C_CNT / 4] & 0xffff;
++            s->done = 0;
++            s->active = true;
++            s->nacked = i2c_nack(s, a);
++            s->raw |= IS_BB;
++            if (s->nacked) {
++                s->raw |= IS_NACK;
++                s->active = false;
++            }
++            if (s->trace) fprintf(stderr, "[i2c%d] start %02x %s cnt %u%s\n", s->bus, a,
++                                  s->rx ? "read" : "write", s->left, s->nacked ? " NACK" : "");
++        }
++        break;
++    default: s->reg[off / 4] = val;
++    }
++    i2c_update(s);
++}
++
++static const MemoryRegionOps i2c_ops = {
++    .read = i2c_read, .write = i2c_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 1, .valid.max_access_size = 4,
++    .impl.min_access_size = 4, .impl.max_access_size = 4,
++};
++
++static void omap5_i2c_init(MemoryRegion *sysmem, qemu_irq *pic)
++{
++    static const struct { hwaddr base; int spi; } bus[] = {
++        { 0x48070000, 56 }, { 0x48072000, 57 }, { 0x48060000, 61 }, { 0x4807a000, 62 }, { 0x4807c000, 60 },
++    };
++    for (int i = 0; i < ARRAY_SIZE(bus); i++) {
++        OmapI2C *s = g_new0(OmapI2C, 1);
++        s->bus = i + 1;
++        s->irq = pic[bus[i].spi];
++        s->trace = getenv("OMAP5_I2C_TRACE") != NULL;
++        memset(s->ptrmask, 0xff, sizeof s->ptrmask);
++        /* Navigation dead-reckoning sensors (NAV_Manager Gyro_Thrd / Accelometer_Thrd), car at rest:
++         * QNX numbers the controllers from 0: /dev/i2cN = I2C(N+1) = bus N+1 here.
++         * /dev/i2c1 0x68: ST L3G-type gyro. NAV polls STATUS (0x27) for ZYXDA (bit 3), then burst-reads 0x26..0x2d
++         *                 with the auto-increment flag (0xa6). Rates read as 0 dps; WHO_AM_I (0x0f) = 0xd3.
++         * /dev/i2c4 0x53: ADXL345-type accelerometer, reads 0x32..0x37; Z = 256 LSB = 1 g (full resolution). */
++        if (s->bus == 2) {
++            s->ptrmask[0x68] = 0x7f; s->mem[0x68][0x0f] = 0xd3; s->mem[0x68][0x27] = 0x0f;
++        }
++        if (s->bus == 5) {
++            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x37] = 0x01;
++        }
++        /* OMAP5_I2C_PRESET="bus:addr:reg=val,...": initial slave register contents (hex) */
++        for (const char *e = getenv("OMAP5_I2C_PRESET"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
++            unsigned b, a, r, v;
++            if (sscanf(e, "%u:%x:%x=%x", &b, &a, &r, &v) == 4 && b == (unsigned)s->bus && a < 128 && r < 256) {
++                s->mem[a][r] = v;
++            }
++        }
++        memory_region_init_io(&s->mmio, NULL, &i2c_ops, s, "omap5.i2c", 0x100);
++        memory_region_add_subregion(sysmem, bus[i].base, &s->mmio);
++    }
++}
++
++
++/* synemu3: OMAP4/5 GPIO banks (32 lines each, interrupt line 0 to the GIC). Inputs come from
++ * the host: OMAP5_GPIO_PRESET="bank:bit=level,..." at start, omap5_gpio_set() at run time
++ * (e.g. the "door-open" machine property = GPIO6 bit 30, ANI_QuickAnimationPlayer's door pin). */
++enum { G_SYSCONFIG = 0x10, G_EOI = 0x20, G_RAW0 = 0x24, G_RAW1 = 0x28, G_ST0 = 0x2c, G_ST1 = 0x30,
++       G_SET0 = 0x34, G_SET1 = 0x38, G_CLR0 = 0x3c, G_CLR1 = 0x40, G_SYSSTATUS = 0x114, G_CTRL = 0x130,
++       G_OE = 0x134, G_DATAIN = 0x138, G_DATAOUT = 0x13c, G_LVL0 = 0x140, G_LVL1 = 0x144,
++       G_RISE = 0x148, G_FALL = 0x14c, G_CLRDOUT = 0x190, G_SETDOUT = 0x194 };
++typedef struct OmapGpio {
++    MemoryRegion mmio; qemu_irq irq; int bank;
++    uint32_t in, raw, en0, en1, oe, dout, lvl0, lvl1, rise, fall, reg[0x200 / 4];
++} OmapGpio;
++static OmapGpio *omap5_gpio[9];
++static int gpio_trace = -1;
++static uint32_t gpio_level(OmapGpio *s) { return (s->in & s->oe) | (s->dout & ~s->oe); }
++static void gpio_update(OmapGpio *s)
++{
++    uint32_t v = gpio_level(s);
++    s->raw |= (v & s->lvl1) | (~v & s->lvl0);
++    if (gpio_trace < 0) gpio_trace = getenv("OMAP5_GPIO_TRACE") != NULL;
++    if (gpio_trace > 0 && (s->raw & s->en0)) fprintf(stderr, "[gpio%d] irq raw %08x en %08x in %08x\n", s->bank, s->raw, s->en0, s->in);
++    qemu_set_irq(s->irq, (s->raw & s->en0) != 0);
++}
++void omap5_gpio_set(int bank, int bit, int level);
++void omap5_gpio_set(int bank, int bit, int level)
++{
++    OmapGpio *s; uint32_t old, now;
++    if (bank < 1 || bank > 8 || bit < 0 || bit > 31 || !(s = omap5_gpio[bank])) return;
++    old = gpio_level(s);
++    s->in = level ? s->in | (1u << bit) : s->in & ~(1u << bit);
++    now = gpio_level(s);
++    s->raw |= (now & ~old & s->rise) | (~now & old & s->fall);
++    gpio_update(s);
++}
++static uint64_t gpio_read(void *opaque, hwaddr off, unsigned size)
++{
++    OmapGpio *s = opaque;
++    switch (off) {
++    case 0: return 0x50600801;
++    case G_RAW0: case G_RAW1: return s->raw;
++    case G_ST0: return s->raw & s->en0;
++    case G_ST1: return s->raw & s->en1;
++    case G_SET0: case G_CLR0: return s->en0;
++    case G_SET1: case G_CLR1: return s->en1;
++    case G_SYSSTATUS: return 1;                      /* RESETDONE */
++    case G_OE: return s->oe;
++    case G_DATAIN: return gpio_level(s);
++    case G_DATAOUT: return s->dout;
++    case G_LVL0: return s->lvl0;
++    case G_LVL1: return s->lvl1;
++    case G_RISE: return s->rise;
++    case G_FALL: return s->fall;
++    default: return off < 0x200 ? s->reg[off / 4] : 0;
++    }
++}
++static void gpio_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    OmapGpio *s = opaque; uint32_t v = val;
++    if (gpio_trace < 0) gpio_trace = getenv("OMAP5_GPIO_TRACE") != NULL;
++    if (gpio_trace && off != G_ST0 && off != G_ST1) fprintf(stderr, "[gpio%d] wr %03x = %08x\n", s->bank, (unsigned)off, v);
++    switch (off) {
++    case G_RAW0: case G_RAW1: s->raw |= v; break;
++    case G_ST0: case G_ST1: s->raw &= ~v; break;
++    case G_SET0: s->en0 |= v; break;
++    case G_SET1: s->en1 |= v; break;
++    case G_CLR0: s->en0 &= ~v; break;
++    case G_CLR1: s->en1 &= ~v; break;
++    case G_OE: s->oe = v; break;
++    case G_DATAOUT: s->dout = v; break;
++    case G_SETDOUT: s->dout |= v; break;
++    case G_CLRDOUT: s->dout &= ~v; break;
++    case G_LVL0: s->lvl0 = v; break;
++    case G_LVL1: s->lvl1 = v; break;
++    case G_RISE: s->rise = v; break;
++    case G_FALL: s->fall = v; break;
++    default: if (off < 0x200) s->reg[off / 4] = v; break;
++    }
++    gpio_update(s);
++}
++static const MemoryRegionOps gpio_ops = {
++    .read = gpio_read, .write = gpio_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 1, .valid.max_access_size = 4,
++};
++static void omap5_gpio_init(MemoryRegion *sysmem, qemu_irq *pic)
++{
++    static const struct { hwaddr base; int irq; } b[9] = { {0, 0},
++        { 0x4ae10000, 29 }, { 0x48055000, 30 }, { 0x48057000, 31 }, { 0x48059000, 32 },
++        { 0x4805b000, 33 }, { 0x4805d000, 34 }, { 0x48051000, 35 }, { 0x48053000, 121 } };
++    for (int i = 1; i <= 8; i++) {
++        OmapGpio *s = omap5_gpio[i] = g_new0(OmapGpio, 1);
++        s->bank = i; s->irq = pic[b[i].irq]; s->oe = 0xffffffff;
++        memory_region_init_io(&s->mmio, NULL, &gpio_ops, s, "omap5.gpio", 0x1000);
++        memory_region_add_subregion(sysmem, b[i].base, &s->mmio);
++    }
++    for (const char *e = getenv("OMAP5_GPIO_PRESET"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
++        int bank, bit, lv;
++        if (sscanf(e, "%d:%d=%d", &bank, &bit, &lv) == 3) omap5_gpio_set(bank, bit, lv);
++    }
++}
++static bool door_get(Object *o, Error **errp) { return omap5_gpio[6] && (omap5_gpio[6]->in >> 30) & 1; }
++static void door_set(Object *o, bool v, Error **errp) { omap5_gpio_set(6, 30, v); }
++
++static void omap5_uevm_init(MachineState *machine)
++{
++    MemoryRegion *sysmem = get_system_memory();
++    MemoryRegion *ram = g_new(MemoryRegion, 1);
++    Omap5Regs *regs = g_new0(Omap5Regs, 1);
++    DeviceState *gic;
++    SysBusDevice *gicbus;
++    qemu_irq pic[OMAP5_NUM_IRQ];
++    int n, ncpu = machine->smp.cpus;
++
++    for (n = 0; n < ncpu; n++) {
++        Object *cpuobj = object_new(machine->cpu_type);
++        object_property_set_int(cpuobj, "reset-cbar", OMAP5_PERIPHBASE,
++                                &error_abort);
++        if (n > 0) {        /* núcleos secundários esperam o AUX_CORE_BOOT (ver omap5_aux_core_boot) */
++            object_property_set_bool(cpuobj, "start-powered-off", true, &error_abort);
++        }
++        qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
++    }
++
++    gic = qdev_new(TYPE_A15MPCORE_PRIV);
++    qdev_prop_set_uint32(gic, "num-cpu", ncpu);
++    qdev_prop_set_uint32(gic, "num-irq", OMAP5_NUM_IRQ + 32);
++    gicbus = SYS_BUS_DEVICE(gic);
++    sysbus_realize_and_unref(gicbus, &error_fatal);
++    sysbus_mmio_map(gicbus, 0, OMAP5_PERIPHBASE);
++    for (n = 0; n < OMAP5_NUM_IRQ; n++) {
++        pic[n] = qdev_get_gpio_in(gic, n);
++    }
++    for (n = 0; n < ncpu; n++) {
++        DeviceState *cpudev = DEVICE(qemu_get_cpu(n));
++        sysbus_connect_irq(gicbus, n, qdev_get_gpio_in(cpudev, ARM_CPU_IRQ));
++        sysbus_connect_irq(gicbus, n + ncpu, qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));
++        sysbus_connect_irq(gicbus, n + 2 * ncpu, qdev_get_gpio_in(cpudev, ARM_CPU_VIRQ));
++        sysbus_connect_irq(gicbus, n + 3 * ncpu, qdev_get_gpio_in(cpudev, ARM_CPU_VFIQ));
++    }
++
++    memory_region_add_subregion(sysmem, OMAP5_RAM_BASE, machine->ram);
++    (void)ram;
++
++    /* catch-all register file over the L4 space */
++    regs->store = g_malloc0(OMAP5_L4_SIZE);
++    regs->seen = g_malloc0(OMAP5_L4_SIZE >> 2);
++    {   /* register reset values the startup insists on */
++        static const struct { hwaddr a; uint32_t v; } rst[] = {
++            { 0x4ae06110, 4 },   /* CM_SYS_CLKSEL: 19.2 MHz */
++            { 0x4a00416c, 0x3200 }, /* DPLL_USB CLKSEL: M=50 N=0 */
++            { 0x4a004170, 1 },      /* DPLL_USB DIV_M2 */
++        };
++        for (n = 0; n < ARRAY_SIZE(rst); n++) {
++            memcpy(regs->store + (rst[n].a - OMAP5_L4_BASE), &rst[n].v, 4);
++        }
++    }
++    regs->trace = getenv("OMAP5_TRACE") != NULL;
++    memory_region_init_io(&regs->iomem, NULL, &omap5_regs_ops, regs,
++                          "omap5.l4", OMAP5_L4_SIZE);
++    memory_region_add_subregion_overlap(sysmem, OMAP5_L4_BASE, &regs->iomem, -1);
++
++    /* "eMMC" RAM disk window: host-prepared disk images get loaded here */
++    {
++        /* sda (OS, QNX4): 0x60000000-0x7e000000; sdb (HMI data, QNX6): 0x01000000-0x40000000 */
++        MemoryRegion *disk = g_new(MemoryRegion, 1);
++        memory_region_init_ram(disk, NULL, "omap5.sda", 0x1e000000, &error_fatal);
++        memory_region_add_subregion(sysmem, 0x60000000, disk);
++        MemoryRegion *disk2 = g_new(MemoryRegion, 1);
++        memory_region_init_ram(disk2, NULL, "omap5.sdb", 0x3f000000, &error_fatal);
++        memory_region_add_subregion(sysmem, 0x01000000, disk2);
++        /* shim disk window 0x7e000000-0x80000000. glb_init() maps the GL bridge buffer over the first 16 MB and its registers at 0x7ff00000,
++         * so the runtime loads the shim (15 MB) at 0x7f000000-0x7ff00000; older 32 MB shims at 0x7e000000 got overwritten by GL traffic. */
++        MemoryRegion *disk3 = g_new(MemoryRegion, 1);
++        memory_region_init_ram(disk3, NULL, "omap5.shim", 0x02000000, &error_fatal);
++        memory_region_add_subregion(sysmem, 0x7e000000, disk3);
++    }
++
++    glb_init(sysmem);
++    omap5_i2c_init(sysmem, pic);
++    omap5_gpio_init(sysmem, pic);
++
++    /* MMC2 on the Ford APIM exposes an SDHCI register bank at +0x200. */
++    DriveInfo *drive = drive_get(IF_SD, 0, 0);
++    if (drive) {
++        DeviceState *host = qdev_new(TYPE_SYSBUS_SDHCI);
++        DeviceState *card = qdev_new(TYPE_EMMC);
++        SysBusDevice *host_bus = SYS_BUS_DEVICE(host);
++
++        qdev_prop_set_uint8(host, "sd-spec-version", 3);
++        qdev_prop_set_bit(host, "omap-response-alignment", true);
++        qdev_prop_set_uint64(host, "capareg", 0x04283280);
++        sysbus_realize_and_unref(host_bus, &error_fatal);
++        sysbus_mmio_map(host_bus, 0, 0x480b4200);
++        sysbus_connect_irq(host_bus, 0, pic[86]);
++        qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(drive),
++                                &error_fatal);
++        qdev_realize_and_unref(card, qdev_get_child_bus(host, "sd-bus"),
++                               &error_fatal);
++    }
++
++    /* UART3 (console) 16550, regshift 2, SPI 106 */
++    serial_mm_init(sysmem, 0x48020000, 2, pic[74], 48000000 / 16,
++                   serial_hd(0), DEVICE_LITTLE_ENDIAN);
++    serial_mm_init(sysmem, 0x4806c000, 2, pic[73], 48000000 / 16,
++                   serial_hd(1), DEVICE_LITTLE_ENDIAN);
++    /* UART1 (SPI 72) and UART4 (SPI 70): root shell / VMCU data channels */
++    serial_mm_init(sysmem, 0x4806a000, 2, pic[72], 48000000 / 16,
++                   serial_hd(2), DEVICE_LITTLE_ENDIAN);
++    serial_mm_init(sysmem, 0x4806e000, 2, pic[70], 48000000 / 16,
++                   serial_hd(3), DEVICE_LITTLE_ENDIAN);
++}
++
++static void omap5_uevm_class_init(ObjectClass *oc, const void *data)
++{
++    static const char * const valid_cpu_types[] = {
++        ARM_CPU_TYPE_NAME("cortex-a15"), NULL
++    };
++    MachineClass *mc = MACHINE_CLASS(oc);
++
++    mc->desc = "TI OMAP5432 uEVM stub (for QNX startup experiments)";
++    mc->init = omap5_uevm_init;
++    mc->valid_cpu_types = valid_cpu_types;
++    mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a15");
++    mc->default_ram_size = 1 * GiB;
++    mc->default_ram_id = "omap5.ram";
++    mc->max_cpus = 2;
++    object_class_property_add_bool(oc, "door-open", door_get, door_set);
++    mc->default_cpus = 1;
++}
++
++static const TypeInfo omap5_uevm_info = {
++    .name = TYPE_OMAP5_UEVM,
++    .parent = TYPE_MACHINE,
++    .class_init = omap5_uevm_class_init,
++    .interfaces = arm_machine_interfaces,
++};
++
++static void omap5_uevm_register(void)
++{
++    type_register_static(&omap5_uevm_info);
++}
++type_init(omap5_uevm_register)

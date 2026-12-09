@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Download QEMU 11.1.2, apply the synemu3 patch (OMAP5432 board, SD/eMMC fixes, host-sleep clock) and build
+# qemu-system-arm, qemu-img and qemu-io into ../bin. Called by install.sh.
+# QEMU's configure sets up a Python environment for its build and may fetch small packages it needs
+# (setuptools, wheel) from PyPI.
+set -euo pipefail
+cd "$(dirname "$0")"
+ROOT=$(cd .. && pwd)
+VER=11.1.2
+TARBALL=qemu-$VER.tar.xz
+SHA256=731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016
+URL=https://download.qemu.org/$TARBALL
+WORK=$ROOT/build/qemu
+mkdir -p "$WORK" "$ROOT/bin"
+
+if [[ ! -f $WORK/$TARBALL ]]; then
+  echo "Downloading $URL"
+  curl -fL --retry 3 -o "$WORK/$TARBALL.part" "$URL"
+  mv "$WORK/$TARBALL.part" "$WORK/$TARBALL"
+fi
+echo "$SHA256  $WORK/$TARBALL" | shasum -a 256 -c - >/dev/null || { echo "QEMU tarball checksum mismatch: delete $WORK/$TARBALL and retry" >&2; exit 1; }
+
+SRC=$WORK/qemu-$VER
+if [[ ! -f $SRC/.synemu3-patched ]] || [[ synemu3-qemu-$VER.patch -nt $SRC/.synemu3-patched ]]; then
+  rm -rf "$SRC"
+  echo "Unpacking QEMU $VER"
+  tar -xf "$WORK/$TARBALL" -C "$WORK"
+  patch -d "$SRC" -p1 --quiet < "synemu3-qemu-$VER.patch"
+  touch "$SRC/.synemu3-patched"
+  rm -rf "$WORK/build-$VER"
+fi
+
+EXTRA_CFLAGS=() EXTRA_LDFLAGS=()
+if command -v brew >/dev/null; then
+  DTC=$(brew --prefix dtc)
+  EXTRA_CFLAGS=(--extra-cflags="-I$DTC/include")
+  EXTRA_LDFLAGS=(--extra-ldflags="-L$DTC/lib")
+fi
+B=$WORK/build-$VER
+mkdir -p "$B"
+if [[ ! -f $B/build.ninja ]]; then
+  (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt \
+     --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
+     --disable-guest-agent --disable-rust)
+fi
+JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+ninja -C "$B" -j "$JOBS" qemu-system-arm qemu-img qemu-io
+# Replace (rm + cp), never overwrite in place: macOS kills a signed binary whose file was modified.
+for t in qemu-system-arm qemu-img qemu-io; do
+  rm -f "$ROOT/bin/$t"; cp "$B/$t" "$ROOT/bin/$t"
+done
+echo "QEMU built: $ROOT/bin/qemu-system-arm"

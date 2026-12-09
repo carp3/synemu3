@@ -1,0 +1,26 @@
+synemu3
+Copyright 2026 synemu3 contributors
+
+Licensed under the GNU General Public License, version 2 or (at your option) any later version (see LICENSE).
+
+Third-party parts
+-----------------
+* qemu/synemu3-qemu-11.1.2.patch changes QEMU 11.1.2 (https://www.qemu.org, GPL-2.0-or-later) and adds the
+  omap5-uevm board. The board is based on the one in IDEmu (https://github.com/herrbimmer/IDEmu), which IDEmu
+  distributes under GPL-2.0-or-later as a derived work of QEMU. Nothing else from IDEmu is included.
+  qemu/build.sh downloads the QEMU source from download.qemu.org and checks its SHA-256. A QEMU binary built
+  from it is GPL software: if you pass it on, offer the corresponding source.
+* The guest libraries (src/shim) are linked against the C library of your own firmware at build time; that
+  library is not part of this repository.
+* The optional AsBuilt field descriptions (config/apim_db.json) are not included; see README.md.
+
+Not included, not affiliated
+----------------------------
+* This repository contains no Ford software, firmware, system images, map data, decompiled code or vehicle data.
+  synemu3 reads a firmware update package that you supply, builds its own images from it on your computer
+  (in out/), and never changes the package itself.
+* vmcu_oidmap.json and the message layouts in vmcu.py describe interfaces (names, ids, numbers) worked out by
+  observing how the firmware behaves; they contain no program code.
+* synemu3 is an independent research, education and hobby project. It is not affiliated with, endorsed by or
+  sponsored by Ford Motor Company or any other company named in the documentation. Ford and SYNC are trademarks
+  of Ford Motor Company; they are used only to say which system the emulator runs.

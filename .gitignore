@@ -1,0 +1,13 @@
+# built or generated locally (never commit: out/ holds images made from the firmware)
+/out/
+/build/
+/bin/
+/src/shim/lib/
+/src/shim/out/
+/config/asbuilt.json
+/config/apim_db.json
+/media/*
+!/media/README.md
+__pycache__/
+*.pyc
+.DS_Store

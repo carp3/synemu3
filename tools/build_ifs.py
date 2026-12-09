@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build the emulator boot image out/QNX-IFS-emu from the firmware's QNX-IFS (out/fw/QNX-IFS).
+
+The firmware boot image is UCL-compressed. It is unpacked, then files are added or replaced and a few
+instructions are changed in place (each change below says why). Nothing of the firmware is stored in this repo.
+"""
+import struct, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+import ifs_patch
+here = Path(__file__).resolve().parent.parent
+src = here / 'out' / 'fw' / 'QNX-IFS'
+dst = here / 'out' / 'QNX-IFS-emu'
+
+
+buf = ifs_patch.unpack(src.read_bytes())
+# mount_ifs: the call at +0x176c picks how a secondary IFS (renderer, NAV, quickapps ...) is brought into memory.
+# Its normal answer maps the file in place, which assumes the eMMC driver's page-aligned buffers and ends in a
+# kernel page-alignment assertion (mm_pte) here. Answer 5 instead (load the image into RAM).
+buf = ifs_patch.poke(buf, 'usr/bin/mount_ifs', 0x176c, bytes.fromhex('0500a0e3'),   # mov r0, #5
+                     expect=bytes.fromhex('ebfdffeb'))
+cc = ifs_patch.read_file(buf, 'etc/configure_console.sh')
+cc += b'''
+#### synemu3: root shell on /dev/ser1 (QEMU serial0)
+waitfor /dev/ser1
+on -t /dev/ser1 /bin/ksh -l &
+#### synemu3: dedicated root shell on UART4 (QEMU serial3 -> out/shell2.sock, SPI 70 = vector 102).
+#### Nothing in the firmware uses UART4, so unlike /dev/ser1 (= /dev/console) no other reader steals input.
+devc-seromap -e -F -b115200 -u4 -c48000000/16 0x4806e000^2,102 &
+waitfor /dev/ser4 10
+on -t /dev/ser4 /bin/ksh -l &
+
+#### synemu3: fake display detection (I2C display probing is not emulated).
+#### 9 = SDM10_JDI (10" landscape) -> what disp_rsrmgr reports to clients;
+#### graphics.conf symlink + DM_detection_ntfy -> what screen and the boot script wait for.
+ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap5430ES2_0/graphics.conf
+(
+  waitfor /dev/disp_rm 120
+  echo > /tmp/DM_detection_ntfy
+) &
+(
+  waitfor /fs/rwdata 120
+  mkdir -p /fs/rwdata/.flags
+  print -n "\\011" > /fs/rwdata/.flags/DRM_displaytype_persistence
+  #### fordhmi keeps its settings (incl. GlobalSource region) in ALPersistence/SourceSettings.ini, but this
+  #### directory is missing on the dumped image -> every boot was a "first boot": the HMI started as NA and
+  #### rebuilt its views when the AL reported Europe ~30 s in, racing async widget loads -> fordhmi SIGSEGV
+  #### (ViewManager::widgetLoaded). With the directory the HMI saves the region at shutdown; on a fresh state
+  #### seed the EU region from SS_SetRegion's export so even the first boot starts as EU.
+  #### /fs/rwdata exists as an empty dir before hd0t181 is mounted over it: wait for the real mount
+  n=0; while [ $n -lt 180 ] && ! mount | grep -q ' on /fs/rwdata '; do sleep 1; n=$((n+1)); done
+  mkdir -p /fs/rwdata/ALPersistence
+  S=/fs/rwdata/ALPersistence/SourceSettings.ini
+  waitfor /tmp/ExportRegion.txt 60
+  if [ ! -s $S ] && [ ! -s /fs/rwdata/ALPersistence/SourceSettings_tmp.ini ]; then
+    . /tmp/ExportRegion.txt
+    if [ "$REGION" = "EU" ] && [ -n "$COUNTRY" ]; then
+      print "[GlobalSource]\\ndestinationCountry=$((16#$COUNTRY))\\nregionalVariant=3" > $S
+    fi
+  fi
+) &
+'''
+profile = b'''export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/apps:/fs/mp/bin:/fs/mp/usr/bin:/fs/mp/sbin:/fs/mp/usr/sbin
+export LD_LIBRARY_PATH=/proc/boot:/lib:/lib/dll:/usr/lib:/apps/lib:/fs/mp/lib:/fs/mp/usr/lib
+export TERM=dumb PS1='SYNC3# '
+'''
+shim = here / 'src' / 'shim' / 'out'
+adds = {}
+if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
+    # HLE graphics: these shadow the PowerVR libscreen/libEGL/libGLESv2 in /usr/lib
+    # because /proc/boot comes first in every LD_LIBRARY_PATH the boot script sets.
+    for n in ('libscreen.so.1', 'libEGL.so.1', 'libGLESv2.so.1'):
+        adds['proc/boot/' + n] = (shim / n).read_bytes()
+    # HLE video decode: libdce (IVA-HD over rpmsg) -> host decoder; libmemmgr (TILER) -> plain memory
+    # GNSS: libagnss.so.1 stand-in feeds NAV_Manager the web UI position; libagnsT.so.1 = TI original (renamed)
+    for n in ('libdce.so.1', 'libmemmgr.so.1', 'libtracelog.so', 'libagnss.so.1', 'libagnsT.so.1'):
+        if (shim / n).exists():
+            adds['proc/boot/' + n] = (shim / n).read_bytes()
+# Nav: emmc_grow.py puts every map / nav-voice image (QNX6 fs) in its own logical partition, type 183 = map
+# (stock: /fs/images/map_*.img on /fs/sd/MAP), 184 = nav voice (voice_nav_*.img on /fs/Nuance). Same mount options.
+mai = ifs_patch.read_file(buf, 'etc/mount_all_images.sh') + b'''
+#### synemu3: map / nav voice partitions (emmc_grow.py)
+for p in /dev/hd0t183 /dev/hd0t183.*; do
+	[ -b $p ] && mount -b -r -t qnx6 -o snapshot=0,noatime $p /fs/sd/MAP
+done
+for p in /dev/hd0t184 /dev/hd0t184.*; do
+	[ -b $p ] && mount -b -r -t qnx6 -o snapshot=0,noatime $p /fs/Nuance
+done
+'''
+out = ifs_patch.patch(buf, {'etc/configure_console.sh': cc, 'root/.profile': profile,
+                            'etc/mount_all_images.sh': mai}, adds)
+# disp_rsrmgr probes the display over I2C (slaves 0x14/0x15, CPLD 0x18), which is not emulated, and
+# then loops in DISPLAY_DISCONNECTED forever. Make the probe call (bl detect) report 9 = SDM10_JDI so it
+# goes straight to DISPLAY_CONNECTED. main() state machine, NU5T-14G381-AD disp_rsrmgr.
+out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', 0x107ed8, bytes.fromhex('0900a0e3'),   # mov r0, #9
+                     expect=bytes.fromhex('b6faffeb'), vbase=0x100000)
+# RAM size: startup-pasa-ford-sync3 init_raminfo() registers 0x80000000 + 1008 MB (or + 2032 MB when a bootloader tag
+# says 2 GB). The emulated stack (GL/video HLE copies, Nav) does not fit in 1 GB: fordhmi ran out of memory
+# (qBadAlloc -> abort) when the keyboard loaded all layouts. The single 2 GB range is not usable either: the boot
+# stub (run.py) sits at 0xBFF00000 (the unused top of the first GB, inside startup's 1:1 map), and anything above 0xC0000000
+# is not mapped 1:1 when startup's later SMCs vector there. So register two ranges and keep 0xBF000000-0xC0000000
+# out of the system: 0x80000000 + 1008 MB and 0xC0000000 + 1008 MB (QEMU -m 2048).
+#   init_raminfo after its printf:  mov r0,#0x80000000; mov r1,#0x3f000000; bl add_ram;
+#                                   mov r0,#0xc0000000; mov r1,#0x3f000000; pop {r4,lr}; b add_ram
+def arm_b(at, to, link): return (0xeb000000 if link else 0xea000000) | (((to - at - 8) >> 2) & 0xffffff)
+ADD_RAM, RI = 0x801095c0, 0x80102840          # vaddr = file offset + 0x80100000 (startup header at 8 = paddr 0x80100008)
+old_ri = b''.join(w.to_bytes(4, 'little') for w in (0xe5943000, 0xe3530001, 0x0a000003, 0xe3a00102, 0xe3a0147f,
+                                                       0xe8bd4010, 0xea001b58))
+new_ri = b''.join(w.to_bytes(4, 'little') for w in (
+    0xe3a00102, 0xe3a0143f, arm_b(RI + 8, ADD_RAM, True),
+    0xe3a00103, 0xe3a0143f, 0xe8bd4010, arm_b(RI + 24, ADD_RAM, False)))
+o = RI - 0x80100000
+assert out[o:o + 28] == old_ri, 'startup init_raminfo moved'
+out = out[:o] + new_ri + out[o + 28:]
+dst.parent.mkdir(exist_ok=True); dst.write_bytes(out)
+print(dst, len(out))

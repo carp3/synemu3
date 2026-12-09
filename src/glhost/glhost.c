@@ -1,0 +1,1115 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * glhost: the host side of the synemu3 GL bridge (protocol: src/shim/gbproto.h).
+ *
+ * QEMU connects to a Unix stream socket and forwards the guest's batches; each batch is executed here with the
+ * host's OpenGL and one reply goes back. Guest processes that use GL (the HMI, the navigation map) each get
+ * their own object name tables, their own GL context (macOS: CGL contexts sharing objects with the window's
+ * context) and an off-screen surface standing for their Screen window. On every swap the surfaces and the
+ * CPU-drawn windows (GB_RASTER) are composed into the display image, which is shown in a window (GLHOST_SHOW)
+ * and copied to a shared file for the web UI (GLHOST_FRAME).
+ *
+ * Environment: GLHOST_SOCK (socket path), GLHOST_CTL (control directory: input.sock, glinput.cmd, gps.json,
+ * glshot.req -> glshot.ppm), GLHOST_FRAME, GLHOST_SHOW, GLHOST_W / GLHOST_H (window size).
+ */
+#ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION 1
+#include <GLUT/glut.h>
+#include <OpenGL/gl.h>
+#include <OpenGL/glext.h>
+#include <OpenGL/OpenGL.h>
+#else
+#define GL_GLEXT_PROTOTYPES 1
+#include <GL/glut.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+#include "../shim/gbproto.h"
+#include "vdec.h"
+
+typedef uint32_t u32;
+
+static const char *sock_path = "/tmp/glbridge.sock", *ctl_dir = "/tmp";
+static int disp_w = 800, disp_h = 480;          /* display size (set by the guest's swaps) */
+static int win_w = 800, win_h = 480, window_visible;
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static const char *ctl(const char *name)
+{
+    static char buf[4][1024];
+    static int k;
+    k = (k + 1) & 3;
+    snprintf(buf[k], sizeof buf[k], "%s/%s", ctl_dir, name);
+    return buf[k];
+}
+
+static float as_float(u32 v)
+{
+    union { u32 u; float f; } c;
+    c.u = v;
+    return c.f;
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Guest clients
+ * ------------------------------------------------------------------------------------------------------------ */
+typedef struct {
+    int used, pid;
+    void *ctx;                                   /* CGLContextObj on macOS */
+    GLuint *names[GB_K_COUNT];
+    u32 ncap[GB_K_COUNT];
+    GLuint array_buf, element_buf, attr_vbo[16], index_vbo;
+    GLuint fbo, color, depth;                    /* window surface */
+    int fw, fh;
+    int shown, visible, x, y, w, h, z, alpha;
+    int logged;
+} Client;
+
+#define MAX_CLIENTS 16
+static Client clients[MAX_CLIENTS], *cl = &clients[0];   /* clients[0]: batches without GB_CLIENT */
+
+#ifdef __APPLE__
+static CGLContextObj main_ctx, active_ctx;
+static void make_current(CGLContextObj c)
+{
+    if (!c) c = main_ctx;
+    if (c && c != active_ctx) {
+        glFlush();
+        CGLSetCurrentContext(c);
+        active_ctx = c;
+    }
+}
+#endif
+
+static void surface_size(Client *c, int w, int h)
+{
+    if (c->fbo && c->fw == w && c->fh == h) return;
+    if (!c->fbo) {
+        glGenFramebuffersEXT(1, &c->fbo);
+        glGenTextures(1, &c->color);
+        glGenRenderbuffersEXT(1, &c->depth);
+    }
+    c->fw = w; c->fh = h;
+    glBindTexture(GL_TEXTURE_2D, c->color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, c->depth);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_DEPTH24_STENCIL8_EXT, w, h);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, c->fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, c->color, 0);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, c->depth);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_STENCIL_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, c->depth);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    fprintf(stderr, "[glhost] pid %d: surface %dx%d\n", c->pid, w, h);
+}
+
+/* make the client's GL context current (created on first use) */
+static void enter_client(void)
+{
+#ifdef __APPLE__
+    if (cl != &clients[0] && !cl->ctx && main_ctx) {
+        CGLContextObj c = NULL;
+        GLint zero = 0;
+        if (CGLCreateContext(CGLGetPixelFormat(main_ctx), main_ctx, &c) != kCGLNoError || !c) {
+            fprintf(stderr, "[glhost] pid %d: no own GL context, sharing the main one\n", cl->pid);
+            cl->ctx = main_ctx;
+        } else {
+            cl->ctx = c;
+            CGLSetParameter(c, kCGLCPSwapInterval, &zero);
+        }
+        make_current(cl->ctx);
+        surface_size(cl, disp_w, disp_h);
+        return;
+    }
+    make_current(cl->ctx);
+#endif
+    if (!cl->fbo) surface_size(cl, disp_w, disp_h);
+}
+
+static void enter_main(void)
+{
+#ifdef __APPLE__
+    make_current(main_ctx);
+#endif
+}
+
+static void select_client(int pid)
+{
+    int i, free_slot = -1;
+    for (i = 1; i < MAX_CLIENTS; i++) {
+        if (clients[i].used && clients[i].pid == pid) { cl = &clients[i]; return; }
+        if (free_slot < 0 && !clients[i].used) free_slot = i;
+    }
+    if (free_slot < 0) {
+        fprintf(stderr, "[glhost] too many GL processes (pid %d)\n", pid);
+        cl = &clients[0];
+        return;
+    }
+    cl = &clients[free_slot];
+    memset(cl, 0, sizeof *cl);
+    cl->used = 1; cl->pid = pid; cl->visible = 1; cl->alpha = 255;
+    fprintf(stderr, "[glhost] new GL process %d\n", pid);
+}
+
+/* guest name -> host name */
+static void name_set(int kind, u32 guest, GLuint host)
+{
+    u32 cap;
+    if (kind < 0 || kind >= GB_K_COUNT || guest >= (1u << 22)) return;
+    cap = cl->ncap[kind];
+    if (guest >= cap) {
+        u32 n = cap ? cap : 1024;
+        while (n <= guest) n *= 2;
+        cl->names[kind] = realloc(cl->names[kind], n * sizeof(GLuint));
+        memset(cl->names[kind] + cap, 0, (n - cap) * sizeof(GLuint));
+        cl->ncap[kind] = n;
+    }
+    cl->names[kind][guest] = host;
+}
+static GLuint name_get(int kind, u32 guest)
+{
+    if (kind == GB_K_FRAMEBUFFER && guest == 0) return cl->fbo;    /* the default framebuffer = window surface */
+    if (!guest || kind < 0 || kind >= GB_K_COUNT || guest >= cl->ncap[kind]) return 0;
+    return cl->names[kind][guest];
+}
+#define TEX(g) name_get(GB_K_TEXTURE, g)
+#define BUF(g) name_get(GB_K_BUFFER, g)
+#define FBO(g) name_get(GB_K_FRAMEBUFFER, g)
+#define RBO(g) name_get(GB_K_RENDERBUFFER, g)
+#define OBJ(g) name_get(GB_K_PROGRAM, g)
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Reply buffer
+ * ------------------------------------------------------------------------------------------------------------ */
+static u32 reply[(GB_HALF) / 4];
+static u32 reply_len;
+static void reply_word(u32 v) { reply[0] = v; reply_len = 4; }
+static void reply_data(const void *d, u32 n)
+{
+    if (n > sizeof reply) n = sizeof reply;
+    memmove(reply, d, n);
+    reply_len = n;
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * GLSL ES 1.00 -> desktop GLSL 1.20 (macOS legacy contexts)
+ * ------------------------------------------------------------------------------------------------------------ */
+static int starts(const char *line, const char *end, const char *word)
+{
+    size_t n = strlen(word);
+    return (size_t)(end - line) >= n && !memcmp(line, word, n);
+}
+static const char *skip_blank(const char *p, const char *end)
+{
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+    return p;
+}
+static char *translate_shader(const char *src, u32 n, GLint *out_len)
+{
+    static const char prologue[] = "#version 120\n#define highp\n#define mediump\n#define lowp\n"
+                                   "#define samplerExternalOES sampler2D\n";
+    char *out = malloc(n + sizeof prologue + 64), *o = out;
+    const char *p = src, *end = src + n;
+    memcpy(o, prologue, sizeof prologue - 1);
+    o += sizeof prologue - 1;
+    while (p < end) {
+        const char *eol = memchr(p, '\n', end - p), *s;
+        if (!eol) eol = end;
+        s = skip_blank(p, eol);
+        if (starts(s, eol, "#version") || starts(s, eol, "#extension")) {
+            /* dropped: the prologue sets the version; ES extensions do not exist here */
+        } else if (starts(s, eol, "precision") && (s + 9 < eol) && (s[9] == ' ' || s[9] == '\t')) {
+            /* precision statements are ES only */
+        } else if (starts(s, eol, "#ifdef GL_FRAGMENT_PRECISION_HIGH")) {
+            o += sprintf(o, "#if 1");               /* highp exists in every stage here */
+        } else if (starts(s, eol, "#ifndef GL_FRAGMENT_PRECISION_HIGH")) {
+            o += sprintf(o, "#if 0");
+        } else {
+            int drop = 0;
+            if (starts(s, eol, "#define")) {         /* "#define highp" etc. would clash with the prologue */
+                const char *q = skip_blank(s + 7, eol), *r = q;
+                while (r < eol && *r != ' ' && *r != '\t' && *r != '\r') r++;
+                if ((starts(q, r, "highp") && r - q == 5) || (starts(q, r, "mediump") && r - q == 7) ||
+                    (starts(q, r, "lowp") && r - q == 4))
+                    drop = skip_blank(r, eol) == eol;
+            }
+            if (!drop) { memcpy(o, p, eol - p); o += eol - p; }
+        }
+        *o++ = '\n';
+        p = eol + 1;
+    }
+    *o = 0;
+    *out_len = (GLint)(o - out);
+    return out;
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * CPU-drawn windows (GB_RASTER)
+ * ------------------------------------------------------------------------------------------------------------ */
+typedef struct { u32 id; GLuint tex; int x, y, w, h, z, visible, alpha, opaque, ready; } Raster;
+static Raster rasters[16];
+static int need_present;
+
+static Raster *raster_slot(u32 id)
+{
+    int i, free_slot = -1;
+    for (i = 0; i < 16; i++) {
+        if (rasters[i].id == id) return &rasters[i];
+        if (free_slot < 0 && !rasters[i].id) free_slot = i;
+    }
+    if (free_slot < 0) return NULL;
+    memset(&rasters[free_slot], 0, sizeof(Raster));
+    rasters[free_slot].id = id;
+    return &rasters[free_slot];
+}
+static unsigned char clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
+static void yuv_to_rgba(unsigned char *o, int y, int u, int v)     /* BT.601, limited range */
+{
+    int c = 298 * (y - 16), d = u - 128, e = v - 128;
+    o[0] = clamp255((c + 409 * e + 128) >> 8);
+    o[1] = clamp255((c - 100 * d - 208 * e + 128) >> 8);
+    o[2] = clamp255((c + 516 * d + 128) >> 8);
+    o[3] = 255;
+}
+/* args: id x y dw dh w h stride format z visible alpha nbytes, pixels (Screen formats) */
+static void raster(const u32 *a, u32 n)
+{
+    Raster *r = raster_slot(a[0]);
+    u32 w = a[5], h = a[6], stride = a[7], fmt = a[8], bytes = a[12];
+    const unsigned char *px = (const unsigned char *)(a + 13);
+    unsigned char *rgba = NULL;
+    GLenum ifmt = GL_RGBA8, efmt = GL_RGBA, etype = GL_UNSIGNED_BYTE;
+    const void *data = px;
+    int row_len = 0, opaque = 1;
+    if (!r) return;
+    r->x = a[1]; r->y = a[2]; r->w = a[3]; r->h = a[4]; r->z = (int)a[9]; r->visible = a[10]; r->alpha = a[11];
+    need_present = 1;
+    if (!bytes || !w || !h || bytes > (n - 13) * 4) return;
+    switch (fmt) {
+    case 8: case 9:                              /* RGBA8888 / RGBX8888: stored B,G,R,A */
+        efmt = GL_BGRA; row_len = stride / 4; opaque = fmt == 9; break;
+    case 6:                                      /* RGB565 */
+        ifmt = GL_RGB8; efmt = GL_RGB; etype = GL_UNSIGNED_SHORT_5_6_5; row_len = stride / 2; break;
+    case 7: {                                    /* RGB888: B,G,R */
+        u32 x, y;
+        rgba = malloc((size_t)w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                const unsigned char *s = px + y * stride + x * 3;
+                unsigned char *o = rgba + ((size_t)y * w + x) * 4;
+                o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
+            }
+        break; }
+    case 14: case 15: {                          /* UYVY / YUY2 (4:2:2) */
+        u32 x, y;
+        rgba = malloc((size_t)w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x + 1 < w; x += 2) {
+                const unsigned char *s = px + y * stride + x * 2;
+                unsigned char *o = rgba + ((size_t)y * w + x) * 4;
+                if (fmt == 14) { yuv_to_rgba(o, s[1], s[0], s[2]); yuv_to_rgba(o + 4, s[3], s[0], s[2]); }
+                else { yuv_to_rgba(o, s[0], s[1], s[3]); yuv_to_rgba(o + 4, s[2], s[1], s[3]); }
+            }
+        break; }
+    case 12: {                                   /* NV12: h luma rows, then (h+1)/2 rows of interleaved Cb,Cr */
+        u32 x, y;
+        if (bytes < stride * h + stride * ((h + 1) / 2)) return;
+        rgba = malloc((size_t)w * h * 4);
+        for (y = 0; y < h; y++) {
+            const unsigned char *Y = px + (size_t)y * stride, *C = px + (size_t)stride * h + (size_t)(y / 2) * stride;
+            for (x = 0; x < w; x++) yuv_to_rgba(rgba + ((size_t)y * w + x) * 4, Y[x], C[x & ~1u], C[x | 1u]);
+        }
+        break; }
+    default: {
+        static int warned;
+        if (warned++ < 4) fprintf(stderr, "[glhost] window pixel format %u not supported\n", fmt);
+        return; }
+    }
+    if (fmt == 7 || fmt == 12 || fmt == 14 || fmt == 15) data = rgba;
+    if (!r->tex) glGenTextures(1, &r->tex);
+    glBindTexture(GL_TEXTURE_2D, r->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, rgba ? 4 : 2);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, rgba ? 0 : row_len);
+    glTexImage2D(GL_TEXTURE_2D, 0, ifmt, w, h, 0, efmt, etype, data);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    free(rgba);
+    r->opaque = opaque || fmt != 8;
+    r->ready = 1;
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Composition, window, web frame
+ * ------------------------------------------------------------------------------------------------------------ */
+static GLuint comp_fbo, comp_tex;
+static int comp_w, comp_h;
+static unsigned char *frame_map;
+static size_t frame_len;
+static double frame_time;
+static int frame_pending;
+
+static void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(u0, v0); glVertex2f(x0, y0);
+    glTexCoord2f(u1, v0); glVertex2f(x1, y0);
+    glTexCoord2f(u1, v1); glVertex2f(x1, y1);
+    glTexCoord2f(u0, v1); glVertex2f(x0, y1);
+    glEnd();
+}
+static float nx(int x) { return x * 2.0f / disp_w - 1; }
+static float ny(int y) { return 1 - y * 2.0f / disp_h; }
+
+static void compose(void)
+{
+    int order[MAX_CLIENTS + 16], n = 0, i, j;
+    enter_main();
+    if (!comp_fbo || comp_w != disp_w || comp_h != disp_h) {
+        if (!comp_fbo) { glGenFramebuffersEXT(1, &comp_fbo); glGenTextures(1, &comp_tex); }
+        glBindTexture(GL_TEXTURE_2D, comp_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, disp_w, disp_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, comp_fbo);
+        glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, comp_tex, 0);
+        comp_w = disp_w; comp_h = disp_h;
+    }
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, comp_fbo);
+    glViewport(0, 0, disp_w, disp_h);
+    glUseProgram(0);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE);
+    glColorMask(1, 1, 1, 1);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+
+    /* GL windows by z order: the lowest one opaque, the others blended (premultiplied alpha, like Screen) */
+    for (i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].shown && clients[i].visible && clients[i].color) order[n++] = i;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && clients[order[j]].z < clients[order[j - 1]].z; j--) {
+            int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
+        }
+    for (i = 0; i < n; i++) {
+        Client *c = &clients[order[i]];
+        float a = (c->alpha < 0 ? 0 : c->alpha > 255 ? 255 : c->alpha) / 255.0f;
+        glBindTexture(GL_TEXTURE_2D, c->color);
+        if (i == 0) glBlendFunc(GL_ONE, GL_ZERO);
+        else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glColor4f(i ? a : 1, i ? a : 1, i ? a : 1, i ? a : 1);
+        quad(nx(c->x), ny(c->y + c->h), nx(c->x + c->w), ny(c->y),
+             0, 0, c->fw ? (float)c->w / c->fw : 1, c->fh ? (float)c->h / c->fh : 1);
+    }
+
+    /* CPU-drawn windows on top, by z order (rows are stored top-down) */
+    n = 0;
+    for (i = 0; i < 16; i++)
+        if (rasters[i].id && rasters[i].ready && rasters[i].visible) order[n++] = i;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && rasters[order[j]].z < rasters[order[j - 1]].z; j--) {
+            int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
+        }
+    for (i = 0; i < n; i++) {
+        Raster *r = &rasters[order[i]];
+        float a = r->alpha / 255.0f;
+        glBindTexture(GL_TEXTURE_2D, r->tex);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, r->opaque && a >= 1 ? GL_REPLACE : GL_MODULATE);
+        if (r->opaque) glColor4f(1, 1, 1, a);
+        else glColor4f(1, 1, 1, a);
+        quad(nx(r->x), ny(r->y), nx(r->x + r->w), ny(r->y + r->h), 0, 0, 1, 1);
+    }
+    glDisable(GL_BLEND);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(1, 1, 1, 1);
+    glDisable(GL_TEXTURE_2D);
+}
+
+static void read_display(unsigned char *rgb)
+{
+    GLint pbo = 0;
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, comp_fbo);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, disp_w, disp_h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+}
+
+/* Web frame file: u32 header[8] = {'IDFR' magic, sequence (complete), width, height, sequence being written},
+ * then RGB rows top-down. The reader drops copies whose two sequence numbers differ. */
+static void export_frame(void)
+{
+    static unsigned char *rgb;
+    static size_t cap;
+    size_t row = (size_t)disp_w * 3, need = row * disp_h;
+    u32 *h = (u32 *)frame_map;
+    double t = now();
+    int y;
+    if (!frame_map || !comp_fbo) return;
+    frame_pending = 1;
+    if (t - frame_time < 0.015) return;          /* merges swaps of several processes; 33 ms would halve 30 fps */
+    if (32 + need > frame_len) return;
+    frame_time = t; frame_pending = 0;
+    if (cap < need) { cap = need; rgb = realloc(rgb, cap); }
+    enter_main();
+    read_display(rgb);
+    h[4] = h[1] + 1;
+    __sync_synchronize();
+    for (y = 0; y < disp_h; y++) memcpy(frame_map + 32 + y * row, rgb + (size_t)(disp_h - 1 - y) * row, row);
+    h[0] = 0x52464449; h[2] = disp_w; h[3] = disp_h;
+    __sync_synchronize();
+    h[1]++;
+}
+
+static void screenshot(void)
+{
+    unsigned char *rgb;
+    FILE *f;
+    int y;
+    if (access(ctl("glshot.req"), F_OK) || !comp_fbo) return;
+    unlink(ctl("glshot.req"));
+    rgb = malloc((size_t)disp_w * disp_h * 3);
+    enter_main();
+    read_display(rgb);
+    f = fopen(ctl("glshot.ppm"), "wb");
+    if (f) {
+        fprintf(f, "P6\n%d %d\n255\n", disp_w, disp_h);
+        for (y = disp_h - 1; y >= 0; y--) fwrite(rgb + (size_t)y * disp_w * 3, 1, (size_t)disp_w * 3, f);
+        fclose(f);
+    }
+    free(rgb);
+}
+
+static void present(void)
+{
+    int shown_h;
+    need_present = 0;
+    compose();
+    screenshot();
+    export_frame();
+    if (!window_visible) return;
+    win_w = glutGet(GLUT_WINDOW_WIDTH); win_h = glutGet(GLUT_WINDOW_HEIGHT);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    glViewport(0, 0, win_w, win_h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    shown_h = (int)((float)win_w * disp_h / disp_w);
+    glViewport(0, win_h - shown_h, win_w, shown_h);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, comp_tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    quad(-1, -1, 1, 1, 0, 0, 1, 1);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_2D);
+    glutSwapBuffers();
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Input (touch from the web UI or the window) and GPS
+ * ------------------------------------------------------------------------------------------------------------ */
+static u32 events[1024 * 4], nevents;
+static int input_fd = -1;
+
+static void push_event(u32 type, u32 code, u32 value, u32 unit)
+{
+    u32 *e;
+    if (nevents >= 1024) return;
+    e = events + nevents * 4;
+    e[0] = type; e[1] = code; e[2] = value; e[3] = unit;
+    nevents++;
+}
+/* "TYPE A B [UNIT]": 110/111/112 = touch down/up/move at display pixel A,B; other types are passed through */
+static void input_line(const char *line)
+{
+    u32 type, a, b, unit = 0xffff;
+    if (sscanf(line, "%u %u %u %u", &type, &a, &b, &unit) < 3) return;
+    if (type >= 110 && type <= 112) {
+        static const u32 map[] = {GB_EV_TOUCH_DOWN, GB_EV_TOUCH_UP, GB_EV_TOUCH_MOVE};
+        push_event(map[type - 110], a, b, 0);
+    } else {
+        push_event(type, a, b, unit);
+    }
+}
+static void poll_input(void)
+{
+    char line[256];
+    ssize_t n;
+    FILE *f;
+    if (input_fd >= 0)
+        while ((n = recv(input_fd, line, sizeof line - 1, MSG_DONTWAIT)) > 0) { line[n] = 0; input_line(line); }
+    if (access(ctl("glinput.cmd"), F_OK)) return;
+    f = fopen(ctl("glinput.cmd"), "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) input_line(line);
+    fclose(f);
+    unlink(ctl("glinput.cmd"));
+}
+static int window_to_display(int x, int y, u32 *dx, u32 *dy)
+{
+    int shown_h = (int)((float)win_w * disp_h / disp_w);
+    if (x < 0 || y < 0 || x >= win_w || y >= shown_h) return 0;
+    *dx = (u32)(x * disp_w / win_w);
+    *dy = (u32)(y * disp_h / shown_h);
+    return 1;
+}
+static int mouse_down;
+static void on_mouse(int button, int state, int x, int y)
+{
+    u32 dx, dy;
+    if (button != GLUT_LEFT_BUTTON || !window_to_display(x, y, &dx, &dy)) return;
+    mouse_down = state == GLUT_DOWN;
+    push_event(mouse_down ? GB_EV_TOUCH_DOWN : GB_EV_TOUCH_UP, dx, dy, 0);
+}
+static void on_drag(int x, int y)
+{
+    u32 dx, dy;
+    if (mouse_down && window_to_display(x, y, &dx, &dy)) push_event(GB_EV_TOUCH_MOVE, dx, dy, 0);
+}
+
+static double json_number(const char *json, const char *key, int *found)
+{
+    const char *p = strstr(json, key);
+    char *end;
+    double v;
+    if (!p || !(p = strchr(p + strlen(key), ':'))) return 0;
+    v = strtod(p + 1, &end);
+    if (end != p + 1) (*found)++;
+    return v;
+}
+/* position from <ctl>/gps.json {"lat": .., "lon": ..} (web UI): valid, lat*1e7, lon*1e7, UTC s, ms */
+static void gps(void)
+{
+    u32 r[5] = {0};
+    char buf[512];
+    struct timespec ts;
+    FILE *f = fopen(ctl("gps.json"), "rb");
+    if (f) {
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        int found = 0;
+        double lat, lon;
+        fclose(f);
+        buf[n] = 0;
+        lat = json_number(buf, "\"lat\"", &found);
+        lon = json_number(buf, "\"lon\"", &found);
+        if (found == 2 && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+            r[0] = 1; r[1] = (u32)(int32_t)(lat * 1e7); r[2] = (u32)(int32_t)(lon * 1e7);
+        }
+    }
+    timespec_get(&ts, TIME_UTC);
+    r[3] = (u32)ts.tv_sec; r[4] = (u32)(ts.tv_nsec / 1000000);
+    reply_data(r, sizeof r);
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * GL execution
+ * ------------------------------------------------------------------------------------------------------------ */
+static unsigned char *rb_is_ds;                 /* host renderbuffer name -> has depth+stencil format */
+static u32 rb_cap;
+
+static GLenum tex_target(u32 t) { return t == 0x8D65 ? GL_TEXTURE_2D : t; }   /* TEXTURE_EXTERNAL_OES */
+
+static void bind_buffer(u32 target, u32 guest)
+{
+    GLuint b = BUF(guest);
+    if (target == GL_ARRAY_BUFFER) cl->array_buf = b;
+    else if (target == GL_ELEMENT_ARRAY_BUFFER) cl->element_buf = b;
+    glBindBuffer(target, b);
+}
+static void renderbuffer_storage(u32 target, u32 fmt, u32 w, u32 h)
+{
+    GLint rb = 0;
+    GLenum f = fmt;
+    switch (fmt) {
+    case 0x81A5: case 0x81A6: case 0x8D48: case 0x88F0: f = GL_DEPTH24_STENCIL8_EXT; break;  /* DEPTH16/24, STENCIL8 */
+    case 0x8056: case 0x8057: f = GL_RGBA8; break;                                           /* RGBA4, RGB5_A1 */
+    case 0x8D62: f = GL_RGB8; break;                                                         /* RGB565 */
+    }
+    glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &rb);
+    if ((u32)rb >= rb_cap) {
+        u32 n = rb_cap ? rb_cap : 4096;
+        while (n <= (u32)rb) n *= 2;
+        rb_is_ds = realloc(rb_is_ds, n);
+        memset(rb_is_ds + rb_cap, 0, n - rb_cap);
+        rb_cap = n;
+    }
+    rb_is_ds[rb] = f == GL_DEPTH24_STENCIL8_EXT;
+    glRenderbufferStorageEXT(target, f, w, h);
+}
+static void framebuffer_renderbuffer(u32 target, u32 attachment, u32 rbtarget, u32 guest)
+{
+    GLuint rb = RBO(guest);
+    /* depth and stencil both come from one packed depth-stencil buffer here */
+    if (attachment == GL_DEPTH_ATTACHMENT_EXT || attachment == GL_STENCIL_ATTACHMENT_EXT) {
+        glFramebufferRenderbufferEXT(target, GL_DEPTH_ATTACHMENT_EXT, rbtarget, rb);
+        glFramebufferRenderbufferEXT(target, GL_STENCIL_ATTACHMENT_EXT, rbtarget, rb);
+    } else {
+        glFramebufferRenderbufferEXT(target, attachment, rbtarget, rb);
+    }
+}
+
+static void plain_call(u32 which, const u32 *a)
+{
+    switch (which) {
+    case GB_P_glActiveTexture: glActiveTexture(a[0]); break;
+    case GB_P_glBlendColor: glBlendColor(as_float(a[0]), as_float(a[1]), as_float(a[2]), as_float(a[3])); break;
+    case GB_P_glBlendEquation: glBlendEquation(a[0]); break;
+    case GB_P_glBlendEquationSeparate: glBlendEquationSeparate(a[0], a[1]); break;
+    case GB_P_glBlendFunc: glBlendFunc(a[0], a[1]); break;
+    case GB_P_glBlendFuncSeparate: glBlendFuncSeparate(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glClear: glClear(a[0]); break;
+    case GB_P_glClearColor: glClearColor(as_float(a[0]), as_float(a[1]), as_float(a[2]), as_float(a[3])); break;
+    case GB_P_glClearDepthf: glClearDepth(as_float(a[0])); break;
+    case GB_P_glClearStencil: glClearStencil(a[0]); break;
+    case GB_P_glColorMask: glColorMask(a[0] != 0, a[1] != 0, a[2] != 0, a[3] != 0); break;
+    case GB_P_glCullFace: glCullFace(a[0]); break;
+    case GB_P_glDepthFunc: glDepthFunc(a[0]); break;
+    case GB_P_glDepthMask: glDepthMask(a[0] != 0); break;
+    case GB_P_glDepthRangef: glDepthRange(as_float(a[0]), as_float(a[1])); break;
+    case GB_P_glDisable: glDisable(a[0]); break;
+    case GB_P_glEnable: glEnable(a[0]); break;
+    case GB_P_glFrontFace: glFrontFace(a[0]); break;
+    case GB_P_glHint: glHint(a[0], a[1]); break;
+    case GB_P_glLineWidth: glLineWidth(as_float(a[0])); break;
+    case GB_P_glPolygonOffset: glPolygonOffset(as_float(a[0]), as_float(a[1])); break;
+    case GB_P_glSampleCoverage: glSampleCoverage(as_float(a[0]), a[1] != 0); break;
+    case GB_P_glScissor: glScissor(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glViewport: glViewport(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glStencilFunc: glStencilFunc(a[0], a[1], a[2]); break;
+    case GB_P_glStencilFuncSeparate: glStencilFuncSeparate(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glStencilMask: glStencilMask(a[0]); break;
+    case GB_P_glStencilMaskSeparate: glStencilMaskSeparate(a[0], a[1]); break;
+    case GB_P_glStencilOp: glStencilOp(a[0], a[1], a[2]); break;
+    case GB_P_glStencilOpSeparate: glStencilOpSeparate(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glVertexAttrib4f: glVertexAttrib4f(a[0], as_float(a[1]), as_float(a[2]), as_float(a[3]), as_float(a[4])); break;
+    case GB_P_glTexParameteri:
+    case GB_P_glTexParameterf: {
+        int v = which == GB_P_glTexParameterf ? (int)as_float(a[2]) : (int)a[2];
+        if (a[1] == 0x84FE || a[1] == 0x84FF) break;             /* anisotropy: not used here */
+        glTexParameteri(tex_target(a[0]), a[1], v);
+        break; }
+    case GB_P_glCopyTexImage2D: glCopyTexImage2D(tex_target(a[0]), a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+    case GB_P_glCopyTexSubImage2D: glCopyTexSubImage2D(tex_target(a[0]), a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+    case GB_P_glGenerateMipmap: glGenerateMipmapEXT(tex_target(a[0])); break;
+    case GB_P_glBindBuffer: bind_buffer(a[0], a[1]); break;
+    case GB_P_glBindFramebuffer: glBindFramebufferEXT(a[0], FBO(a[1])); break;
+    case GB_P_glBindRenderbuffer: glBindRenderbufferEXT(a[0], RBO(a[1])); break;
+    case GB_P_glBindTexture: glBindTexture(tex_target(a[0]), TEX(a[1])); break;
+    case GB_P_glUseProgram: glUseProgram(OBJ(a[0])); break;
+    case GB_P_glAttachShader: glAttachShader(OBJ(a[0]), OBJ(a[1])); break;
+    case GB_P_glDetachShader: glDetachShader(OBJ(a[0]), OBJ(a[1])); break;
+    case GB_P_glCompileShader: {
+        GLint ok = 0;
+        glCompileShader(OBJ(a[0]));
+        glGetShaderiv(OBJ(a[0]), GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[2048];
+            glGetShaderInfoLog(OBJ(a[0]), sizeof log, NULL, log);
+            fprintf(stderr, "[glhost] pid %d: shader %u does not compile: %s\n", cl->pid, a[0], log);
+        }
+        break; }
+    case GB_P_glLinkProgram: glLinkProgram(OBJ(a[0])); break;
+    case GB_P_glFramebufferRenderbuffer: framebuffer_renderbuffer(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glFramebufferTexture2D: glFramebufferTexture2DEXT(a[0], a[1], tex_target(a[2]), TEX(a[3]), a[4]); break;
+    case GB_P_glRenderbufferStorage: renderbuffer_storage(a[0], a[1], a[2], a[3]); break;
+    case GB_P_glEnableVertexAttribArray: glEnableVertexAttribArray(a[0]); break;
+    case GB_P_glDisableVertexAttribArray: glDisableVertexAttribArray(a[0]); break;
+    case GB_P_glPixelStorei: glPixelStorei(a[0], a[1]); break;
+    }
+}
+
+static void delete_names(u32 kind, u32 count, const u32 *names)
+{
+    u32 i;
+    for (i = 0; i < count; i++) {
+        GLuint h = name_get(kind, names[i]);
+        if (!h || !names[i]) continue;
+        switch (kind) {
+        case GB_K_TEXTURE: glDeleteTextures(1, &h); break;
+        case GB_K_BUFFER: glDeleteBuffers(1, &h); break;
+        case GB_K_FRAMEBUFFER: glDeleteFramebuffersEXT(1, &h); break;
+        case GB_K_RENDERBUFFER: glDeleteRenderbuffersEXT(1, &h); break;
+        }
+        name_set(kind, names[i], 0);
+    }
+}
+
+static void uniform(const u32 *a)
+{
+    GLint loc = (GLint)a[0];
+    GLsizei count = a[1];
+    const void *v = a + 4;
+    switch (a[2] | a[3] << 4) {
+    case 0x01: glUniform1fv(loc, count, v); break;
+    case 0x02: glUniform2fv(loc, count, v); break;
+    case 0x03: glUniform3fv(loc, count, v); break;
+    case 0x04: glUniform4fv(loc, count, v); break;
+    case 0x11: glUniform1iv(loc, count, v); break;
+    case 0x12: glUniform2iv(loc, count, v); break;
+    case 0x13: glUniform3iv(loc, count, v); break;
+    case 0x14: glUniform4iv(loc, count, v); break;
+    }
+}
+
+static void read_pixels(const u32 *a)
+{
+    u32 w = a[2], h = a[3], tight = a[6];
+    size_t gl_bytes, want;
+    unsigned char *buf;
+    GLint pbo = 0;
+    if (w > 8192 || h > 8192) { reply_len = 0; return; }
+    want = (size_t)tight * h;
+    gl_bytes = ((size_t)w * 16 + 16) * h;        /* enough for any format GL may write */
+    buf = calloc(1, gl_bytes > want ? gl_bytes : want);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(a[0], a[1], w, h, a[4], a[5], buf);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+    reply_data(buf, (u32)want);
+    free(buf);
+}
+
+static void swap(const u32 *a)
+{
+    cl->w = a[0]; cl->h = a[1];
+    cl->x = (int)a[3]; cl->y = (int)a[4]; cl->z = (int)a[5]; cl->visible = (int)a[6]; cl->alpha = (int)a[7];
+    if (a[8] && a[9]) { disp_w = a[8]; disp_h = a[9]; }
+    cl->shown = a[0] && a[1];
+    if (cl->shown) surface_size(cl, a[0], a[1]);
+    if (cl->logged++ < 3)
+        fprintf(stderr, "[glhost] pid %d: window %ux%u at %d,%d z %d%s, display %dx%d\n", cl->pid, a[0], a[1],
+                cl->x, cl->y, cl->z, cl->visible ? "" : " (hidden)", disp_w, disp_h);
+    glFlush();
+    present();
+    reply_word(0);
+}
+
+static long log_budget = 64L << 20;
+
+static void execute(u32 *w, u32 bytes)
+{
+    u32 *end = w + bytes / 4;
+    reply_len = 0;
+    cl = &clients[0];
+    while (w < end) {
+        u32 op = GB_OP(w[0]), n = GB_WORDS(w[0]), *a = w + 1;
+        if (n > (u32)(end - w - 1)) {
+            fprintf(stderr, "[glhost] malformed batch (op %u, %u words)\n", op, n);
+            return;
+        }
+        w += 1 + n;
+        switch (op) {
+        case GB_CLIENT: select_client((int)a[0]); continue;
+        case GB_GPS: gps(); continue;
+        case GB_INPUT: {
+            u32 k = nevents > 64 ? 64 : nevents;
+            reply_data(events, k * 16);
+            memmove(events, events + k * 4, (nevents - k) * 16);
+            nevents -= k;
+            continue; }
+        case GB_LOG:
+            if (log_budget > 0) {
+                u32 len = a[0] > (n - 4) * 4 ? (n - 4) * 4 : a[0];
+                log_budget -= fprintf(stderr, "[guest %d] %.*s %x %x %x\n", cl->pid, (int)len, (const char *)(a + 4),
+                                      a[1], a[2], a[3]);
+            }
+            continue;
+        case GB_RASTER: enter_main(); if (n >= 13) raster(a, n); continue;
+        case GB_VDEC: enter_main(); reply_len = vdec_op(a, n, reply, sizeof reply); continue;
+        }
+        enter_client();
+        if (op >= GB_PLAIN_BASE && op < GB_PLAIN_BASE + GB_P_COUNT) { plain_call(op - GB_PLAIN_BASE, a); continue; }
+        switch (op) {
+        case GB_SWAP: swap(a); break;
+        case GB_GEN: {
+            u32 i, kind = a[0];
+            for (i = 0; i < a[1] && i + 2 < n; i++) {
+                GLuint h = 0;
+                if (kind == GB_K_TEXTURE) glGenTextures(1, &h);
+                else if (kind == GB_K_BUFFER) glGenBuffers(1, &h);
+                else if (kind == GB_K_FRAMEBUFFER) glGenFramebuffersEXT(1, &h);
+                else if (kind == GB_K_RENDERBUFFER) glGenRenderbuffersEXT(1, &h);
+                name_set(kind, a[2 + i], h);
+            }
+            break; }
+        case GB_DELETE: delete_names(a[0], a[1] < n - 2 ? a[1] : n - 2, a + 2); break;
+        case GB_CREATE_SHADER: name_set(GB_K_PROGRAM, a[0], glCreateShader(a[1])); break;
+        case GB_CREATE_PROGRAM: name_set(GB_K_PROGRAM, a[0], glCreateProgram()); break;
+        case GB_DELETE_OBJECT: {
+            GLuint h = OBJ(a[0]);
+            if (h) { if (glIsShader(h)) glDeleteShader(h); else glDeleteProgram(h); }
+            name_set(GB_K_PROGRAM, a[0], 0);
+            break; }
+        case GB_BUFFER_DATA: glBufferData(a[0], a[1], NULL, a[2]); break;
+        case GB_BUFFER_SUB: glBufferSubData(a[0], a[1], a[2], a + 3); break;
+        case GB_TEX_IMAGE: {
+            GLint ifmt = a[2] == 0x80E1 ? GL_RGBA : (GLint)a[2];     /* BGRA as internal format -> RGBA */
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);                   /* rows arrive tightly packed */
+            glTexImage2D(tex_target(a[0]), a[1], ifmt, a[3], a[4], 0, a[5], a[6], a[7] ? (void *)(a + 8) : NULL);
+            break; }
+        case GB_TEX_SUB:
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexSubImage2D(tex_target(a[0]), a[1], a[2], a[3], a[4], a[5], a[6], a[7], a + 9);
+            break;
+        case GB_SHADER_SOURCE: {
+            GLint len;
+            char *text = translate_shader((const char *)(a + 2), a[1], &len);
+            const GLchar *src = text;
+            glShaderSource(OBJ(a[0]), 1, &src, &len);
+            free(text);
+            break; }
+        case GB_BIND_ATTRIB: {
+            char name[256];
+            u32 len = a[2] > 255 ? 255 : a[2];
+            memcpy(name, a + 3, len); name[len] = 0;
+            glBindAttribLocation(OBJ(a[0]), a[1], name);
+            break; }
+        case GB_UNIFORM: uniform(a); break;
+        case GB_UNIFORM_MATRIX: {
+            const GLfloat *v = (const GLfloat *)(a + 4);
+            if (a[2] == 2) glUniformMatrix2fv(a[0], a[1], a[3] != 0, v);
+            else if (a[2] == 3) glUniformMatrix3fv(a[0], a[1], a[3] != 0, v);
+            else glUniformMatrix4fv(a[0], a[1], a[3] != 0, v);
+            break; }
+        case GB_ATTRIB_OFFSET:
+            /* an offset into the bound array buffer; without one it would be read as a host pointer */
+            if (cl->array_buf) glVertexAttribPointer(a[0], a[1], a[2], a[3] != 0, a[4], (const void *)(uintptr_t)a[5]);
+            break;
+        case GB_ATTRIB_DATA: {
+            u32 i = a[0];
+            if (i >= 16) break;
+            if (!cl->attr_vbo[i]) glGenBuffers(1, &cl->attr_vbo[i]);
+            glBindBuffer(GL_ARRAY_BUFFER, cl->attr_vbo[i]);
+            glBufferData(GL_ARRAY_BUFFER, a[5], a + 6, GL_STREAM_DRAW);
+            glVertexAttribPointer(i, a[1], a[2], a[3] != 0, a[4], NULL);
+            glBindBuffer(GL_ARRAY_BUFFER, cl->array_buf);
+            break; }
+        case GB_DRAW_ARRAYS: glDrawArrays(a[0], a[1], a[2]); break;
+        case GB_DRAW_ELEMENTS: glDrawElements(a[0], a[1], a[2], (const void *)(uintptr_t)a[3]); break;
+        case GB_DRAW_INDEXED:
+            if (!cl->index_vbo) glGenBuffers(1, &cl->index_vbo);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cl->index_vbo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, a[3], a + 4, GL_STREAM_DRAW);
+            glDrawElements(a[0], a[1], a[2], NULL);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cl->element_buf);
+            break;
+        case GB_UNIFORM_LOC:
+        case GB_ATTRIB_LOC: {
+            char name[256];
+            u32 len = a[1] > 255 ? 255 : a[1];
+            memcpy(name, a + 2, len); name[len] = 0;
+            reply_word(op == GB_UNIFORM_LOC ? (u32)glGetUniformLocation(OBJ(a[0]), name)
+                                            : (u32)glGetAttribLocation(OBJ(a[0]), name));
+            break; }
+        case GB_SHADER_IV: { GLint v = 0; glGetShaderiv(OBJ(a[0]), a[1], &v); reply_word(v); break; }
+        case GB_PROGRAM_IV: { GLint v = 0; glGetProgramiv(OBJ(a[0]), a[1], &v); reply_word(v); break; }
+        case GB_SHADER_LOG:
+        case GB_PROGRAM_LOG: {
+            static char text[16384];
+            GLsizei len = 0;
+            if (op == GB_SHADER_LOG) glGetShaderInfoLog(OBJ(a[0]), sizeof text, &len, text);
+            else glGetProgramInfoLog(OBJ(a[0]), sizeof text, &len, text);
+            reply_data(text, len);
+            break; }
+        case GB_ACTIVE: {
+            u32 r[2 + 64];
+            GLsizei len = 0;
+            GLint size = 0;
+            GLenum type = 0;
+            char *name = (char *)(r + 2);
+            if (a[0]) glGetActiveUniform(OBJ(a[1]), a[2], 255, &len, &size, &type, name);
+            else glGetActiveAttrib(OBJ(a[1]), a[2], 255, &len, &size, &type, name);
+            r[0] = size; r[1] = type;
+            reply_data(r, 8 + len);
+            break; }
+        case GB_GET: {
+            u32 r[16] = {0};
+            int i;
+            if (a[1] == 1) { GLfloat v[16] = {0}; glGetFloatv(a[0], v); memcpy(r, v, sizeof v); }
+            else if (a[1] == 2) { GLboolean v[16] = {0}; glGetBooleanv(a[0], v); for (i = 0; i < 16; i++) r[i] = v[i]; }
+            else { GLint v[16] = {0}; glGetIntegerv(a[0], v); memcpy(r, v, sizeof v); }
+            reply_data(r, sizeof r);
+            break; }
+        case GB_READ_PIXELS: read_pixels(a); break;
+        case GB_FB_STATUS: reply_word(glCheckFramebufferStatusEXT(a[0])); break;
+        case GB_ATTACHED: {
+            GLuint ids[32];
+            GLsizei count = 0;
+            u32 r[33], i, g;
+            glGetAttachedShaders(OBJ(a[0]), a[1] > 32 ? 32 : a[1], &count, ids);
+            r[0] = count;
+            for (i = 0; i < (u32)count; i++) {          /* host -> guest names */
+                r[1 + i] = 0;
+                for (g = 1; g < cl->ncap[GB_K_PROGRAM]; g++)
+                    if (cl->names[GB_K_PROGRAM][g] == ids[i]) { r[1 + i] = g; break; }
+            }
+            reply_data(r, 4 + 4 * count);
+            break; }
+        default:
+            fprintf(stderr, "[glhost] unknown op %u\n", op);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------------------
+ * Socket and main loop
+ * ------------------------------------------------------------------------------------------------------------ */
+static int listen_fd = -1, guest_fd = -1;
+static u32 *request;
+static u32 request_cap;
+
+static int io_all(int fd, void *buf, size_t n, int out)
+{
+    char *p = buf;
+    while (n) {
+        ssize_t r = out ? send(fd, p, n, 0) : recv(fd, p, n, 0);
+        if (r <= 0) return -1;
+        p += r; n -= r;
+    }
+    return 0;
+}
+static void drop_guest(const char *why)
+{
+    fprintf(stderr, "[glhost] guest %s\n", why);
+    close(guest_fd);
+    guest_fd = -1;
+}
+/* one request: [u32 length][batch] -> [u32 length][reply] */
+static void serve_one(void)
+{
+    u32 len, out;
+    if (io_all(guest_fd, &len, 4, 0)) { drop_guest("disconnected"); return; }
+    if (len > (64u << 20)) { drop_guest("sent an oversized batch"); return; }
+    if (len > request_cap) {
+        request_cap = len + 4096;
+        request = realloc(request, request_cap);
+    }
+    if (io_all(guest_fd, request, len, 0)) { drop_guest("disconnected"); return; }
+    execute(request, len);
+    out = reply_len;
+    if (io_all(guest_fd, &out, 4, 1) || io_all(guest_fd, reply, out, 1)) drop_guest("disconnected");
+}
+
+static void idle(void)
+{
+    static double last_poll;
+    double start = now();
+    if (need_present) present();
+    if (start - last_poll > 0.008) {
+        last_poll = start;
+        poll_input();
+        screenshot();
+        if (frame_pending) export_frame();
+    }
+    /* The guest CPU waits for each reply, so keep serving while requests come in rather than returning to GLUT. */
+    do {
+        struct pollfd pf[2];
+        int n = 1;
+        pf[0].fd = listen_fd; pf[0].events = POLLIN;
+        if (guest_fd >= 0) { pf[1].fd = guest_fd; pf[1].events = POLLIN; n = 2; }
+        if (poll(pf, n, frame_pending ? 1 : 4) <= 0) return;
+        if (pf[0].revents & POLLIN) {
+            int fd = accept(listen_fd, NULL, NULL);
+            if (fd >= 0) {
+                if (guest_fd >= 0) close(guest_fd);
+                guest_fd = fd;
+                fprintf(stderr, "[glhost] guest connected\n");
+            }
+        }
+        if (n == 2 && (pf[1].revents & (POLLIN | POLLHUP))) serve_one();
+    } while (now() - start < 0.008);
+}
+
+static void on_display(void) { need_present = 1; }
+static void on_reshape(int w, int h) { win_w = w; win_h = h; need_present = 1; }
+
+static int open_frame_file(const char *path)
+{
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    frame_len = 32 + (size_t)1920 * 1080 * 3;
+    if (fd < 0 || ftruncate(fd, frame_len)) return -1;
+    frame_map = mmap(NULL, frame_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (frame_map == MAP_FAILED) { frame_map = NULL; return -1; }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    const char *e;
+    glutInit(&argc, argv);
+    if ((e = getenv("GLHOST_SOCK"))) sock_path = e;
+    if ((e = getenv("GLHOST_CTL"))) ctl_dir = e;
+    if ((e = getenv("GLHOST_W"))) win_w = atoi(e);
+    if ((e = getenv("GLHOST_H"))) win_h = atoi(e);
+    if ((e = getenv("GLHOST_FRAME")) && open_frame_file(e)) fprintf(stderr, "[glhost] cannot map %s\n", e);
+    window_visible = getenv("GLHOST_SHOW") != NULL;
+
+    glutInitDisplayMode(GLUT_RGBA | GLUT_DOUBLE | GLUT_DEPTH | GLUT_STENCIL);
+    glutInitWindowSize(win_w, win_h);
+    glutCreateWindow("synemu3");
+    glutDisplayFunc(on_display);
+    glutReshapeFunc(on_reshape);
+    glutIdleFunc(idle);
+    glutMouseFunc(on_mouse);
+    glutMotionFunc(on_drag);
+    if (!window_visible) glutHideWindow();
+    fprintf(stderr, "[glhost] %s / %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+#ifdef __APPLE__
+    main_ctx = active_ctx = CGLGetCurrentContext();
+    { GLint zero = 0; CGLSetParameter(main_ctx, kCGLCPSwapInterval, &zero); }
+#endif
+    clients[0].used = 1; clients[0].visible = 1; clients[0].alpha = 255;
+    surface_size(&clients[0], disp_w, disp_h);
+
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ctl("input.sock"));
+    unlink(sa.sun_path);
+    input_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (input_fd >= 0 && bind(input_fd, (struct sockaddr *)&sa, sizeof sa)) { close(input_fd); input_fd = -1; }
+
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock_path);
+    unlink(sock_path);
+    listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listen_fd < 0 || bind(listen_fd, (struct sockaddr *)&sa, sizeof sa) || listen(listen_fd, 1)) {
+        perror("[glhost] socket");
+        return 1;
+    }
+    fprintf(stderr, "[glhost] listening on %s\n", sock_path);
+    glutMainLoop();
+    return 0;
+}

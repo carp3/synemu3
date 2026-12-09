@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3</title>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --acc: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  main { display: flex; gap: 20px; height: 100%; padding: 20px; align-items: center; justify-content: center; }
+  /* head unit: everything positioned in % of the 1536x1024 bezel image */
+  #left { display: flex; flex-direction: column; gap: 12px; flex: none; align-self: stretch; justify-content: center; }
+  #unit { position: relative; aspect-ratio: 1536 / 1024; height: min(calc(100vh - 260px), calc((100vw - 340px) * 1024 / 1536)); flex: none;
+          user-select: none; -webkit-user-select: none; }
+  #unit img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .at { position: absolute; }
+  #glass { background: #000; border-radius: 0.6% / 0.9%; }
+  #screen { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; cursor: crosshair; image-rendering: auto; }
+  #nosignal { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #555; font-size: 1.3vw; pointer-events: none; }
+  .hot { cursor: pointer; border-radius: 10px; }
+  .hot:hover { box-shadow: inset 0 0 0 2px rgba(80,160,255,.55); }
+  .hot.down { background: rgba(80,160,255,.25); }
+  .knob { border-radius: 50%; cursor: grab; touch-action: none; }
+  .knob:hover { box-shadow: 0 0 0 3px rgba(80,160,255,.45); }
+  .knob .mark { position: absolute; left: 50%; top: 8%; width: 6%; height: 14%; margin-left: -3%; border-radius: 3px; background: rgba(120,190,255,.9);
+                transform-origin: 50% 300%; pointer-events: none; }
+  .knob.pressed { box-shadow: 0 0 0 4px rgba(80,160,255,.9), inset 0 0 30px rgba(80,160,255,.35); }
+  body.debug .hot, body.debug .knob { outline: 1px dashed #f0f; }
+  /* side panel */
+  aside { width: 300px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; align-self: center; max-height: 100%; overflow-y: auto; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 8px; font-weight: 600; }
+  aside h2:first-child { margin-top: 0; }
+  #canlink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
+  #asblink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { flex: 1; padding: 8px 0; background: none; border: 0; color: var(--fg); font: inherit; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--acc); color: #fff; }
+  .seg button:disabled { color: #555; cursor: default; }
+  .row { display: flex; justify-content: space-between; color: var(--dim); margin: 4px 0; }
+  .row b { color: var(--fg); font-weight: 500; }
+  .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .gps { display: flex; gap: 8px; }
+  .gps label { flex: 1; color: var(--dim); font-size: 12px; }
+  .gps input { width: 100%; box-sizing: border-box; margin-top: 2px; padding: 6px; background: none; color: var(--fg);
+               border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  label.chk { display: flex; gap: 8px; align-items: center; color: var(--dim); margin-top: 14px; cursor: pointer; }
+  #console, #log { width: 0; min-width: 100%; box-sizing: border-box; }  /* long log lines must not widen #left (it sizes to #unit) */
+  #console { background: #0d0f11; border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; height: 200px; }
+  #console .bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; }
+  #console .bar button { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px; padding: 2px 8px; font: inherit; cursor: pointer; }
+  #console .bar button.on { color: #fff; border-color: var(--acc); background: rgba(59,142,234,.25); }
+  #console .bar .sp { flex: 1; }
+  #con { flex: 1; overflow: auto; margin: 0; padding: 6px 10px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; color: #b8bec6; white-space: pre-wrap; word-break: break-all; }
+  #con .pw { color: #7fd1ff; } #con .car { color: #ffd479; } #con .err { color: #ff8a80; }
+  #log { margin-top: 8px; font: 12px ui-monospace, Menlo, monospace; color: var(--dim); height: 72px; overflow: hidden; white-space: pre; }
+  .ipc .ic { background: #0b0c0e; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .ipc .ic-row { display: flex; gap: 8px; padding: 4px 0; } .ipc .ic-row + .ic-row { border-top: 1px solid #222; }
+  .ipc .ic-k { width: 78px; flex: none; color: var(--dim); font-size: 12px; } .ipc .ic-v { color: #fff; font-size: 13px; }
+  .ipc .ic-v i { color: #555; font-style: normal; } .ipc summary { color: var(--dim); font-size: 11px; cursor: pointer; margin-top: 6px; }
+  .ipc .hx { color: var(--dim); font: 10px ui-monospace, monospace; word-break: break-all; padding: 2px 0; }
+</style>
+</head>
+<body>
+<main>
+ <div id="left">
+  <div id="unit">
+    <img src="bezel.webp" alt="">
+    <!-- glass 222..1316 x 78..664 in image pixels -->
+    <div class="at" id="glass" style="left:14.453%;top:7.617%;width:71.224%;height:57.227%">
+      <canvas id="screen" width="1280" height="800"></canvas>
+      <div id="nosignal">waiting for the emulator…</div>
+    </div>
+    <div class="at knob" id="vol"  data-rot="vol"  data-push="power" style="left:10.4%;top:75.3%;width:11.1%;height:16.6%" title="VOL: drag/scroll to turn, click to push (power)"><div class="mark"></div></div>
+    <div class="at knob" id="tune" data-rot="tune" style="left:79.6%;top:74.2%;width:10.6%;height:15.9%" title="TUNE: drag/scroll to turn"><div class="mark"></div></div>
+    <div class="at hot" data-key="sound"      style="left:24.3%;top:81.3%;width:9.0%;height:8.4%" title="Sound"></div>
+    <div class="at hot" data-key="seek_down"  style="left:34.9%;top:81.3%;width:9.9%;height:8.4%" title="Seek down"></div>
+    <div class="at hot" data-key="play"       style="left:45.8%;top:81.3%;width:9.6%;height:8.4%" title="Play/pause"></div>
+    <div class="at hot" data-key="seek_up"    style="left:56.2%;top:81.3%;width:9.9%;height:8.4%" title="Seek up"></div>
+    <div class="at hot" data-key="screen_off" style="left:67.1%;top:81.3%;width:9.2%;height:8.4%" title="Screen off"></div>
+  </div>
+  <div id="console">
+    <div class="bar">Console
+      <button data-src="events" class="on">Events</button><button data-src="vmcu">VMCU</button>
+      <button data-src="guest">Guest</button><button data-src="serial">Serial</button>
+      <span class="sp"></span><label><input type="checkbox" id="follow" checked> follow</label>
+      <button id="conclear">Clear</button></div>
+    <pre id="con"></pre>
+  </div>
+ </div>
+  <aside>
+    <a id="asblink" href="/asbuilt">AsBuilt config →</a> <a id="canlink" href="/can">CAN / car →</a>
+    <h2>Power</h2>
+    <div class="seg" id="pwr1"><button data-v="shutdown">Shutdown</button><button data-v="wakeup">Wakeup</button></div>
+    <div class="seg" id="pwr2" style="margin-top:6px"><button data-v="suspend">Suspend</button><button data-v="resume">Resume</button></div>
+    <div class="note">Ignition off + driver door open = standby (screen off, still running), like the car; it suspends after 10 min.
+      Suspend keeps RAM (Resume is instant). Shutdown closes all apps (~2–3 min here) and powers off; Wakeup = cold boot (3–4 min here).</div>
+    <div class="seg" id="battery" style="margin-top:8px"><button data-v="off">Battery disconnect</button></div>
+    <h2>Ignition</h2>
+    <div class="seg" id="ign">
+      <button data-v="off">Off</button><button data-v="acc">ACC</button><button data-v="run">Run</button><button data-v="start">Start</button>
+    </div>
+    <h2>Driver door</h2>
+    <div class="seg" id="door">
+      <button data-v="closed">Closed</button><button data-v="open">Open</button>
+    </div>
+    <div class="note">Sets the driver-door bit in the body CAN message (ignition off + door open = standby) and the door GPIO the welcome animation watches.</div>
+    <h2>Status</h2>
+    <div class="row">SYNC power <b id="s-vm">–</b></div>
+    <div class="row">Screen <b id="s-fps">–</b></div>
+    <div class="note">Faceplate keys and knobs go to the unit like a real faceplate (LIN button frames).</div>
+    <label class="chk"><input type="checkbox" id="dbg"> Show hotspots</label>
+    <h2>Location (GPS)</h2>
+    <div class="gps">
+      <label>Lat <input id="g-lat" type="number" step="any" min="-90" max="90" placeholder="48.8584"></label>
+      <label>Lon <input id="g-lon" type="number" step="any" min="-180" max="180" placeholder="2.2945"></label>
+    </div>
+    <div class="seg" style="margin-top:6px"><button id="g-set">Set location</button><button id="g-here">Use my location</button></div>
+    <div class="row">Current <b id="g-cur">–</b></div>
+    <div class="note" id="g-note">Fed to the unit as its GPS fix; stays on this computer (out/glctl/gps.json). "Use my location" asks the browser for your position.</div>
+    <h2>Radio (emulated head unit)</h2>
+    <div class="row">Station <b id="r-st">–</b></div>
+    <div class="seg" style="margin-top:6px"><button id="r-spk">Speaker off</button></div>
+    <label class="chk">Volume <input type="range" id="r-vol" min="0" max="1" step="0.05" value="0.6"></label>
+    <div class="note" id="r-note">The car's radio is a separate unit; the emulator plays its "broadcast" (a track from media/) here while SYNC has the radio source on.</div>
+    <audio id="r-audio" loop preload="none"></audio>
+    <h2>Instrument cluster (IPC)</h2>
+    <div class="ipc" id="ipc"></div>
+    <div class="note">There is no cluster in the emulator: what SYNC sends to it (nav street, maneuver, caller, track) is shown here.</div>
+    <div id="log"></div>
+  </aside>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const logEl = $('#log'); const lines = [];
+function log(m) { lines.push(m); if (lines.length > 5) lines.shift(); logEl.textContent = lines.join('\n'); }
+const post = (u, o) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
+
+/* ---------- screen ---------- */
+const cv = $('#screen'), ctx = cv.getContext('2d');
+let seq = 0, img = null, frames = 0, lastFpsT = performance.now();
+async function inflate(buf) {
+  const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+async function frameLoop() {
+  /* the next request is in flight while this frame decodes and draws: the long-poll round trip overlaps the work */
+  let next = null;
+  for (;;) {
+    try {
+      const r = await (next || fetch('/frame?after=' + seq)); next = null;
+      if (r.status === 200) {
+        const w = +r.headers.get('X-W'), h = +r.headers.get('X-H');
+        seq = +r.headers.get('X-Seq');
+        next = fetch('/frame?after=' + seq); next.catch(() => {});
+        const rgb = await inflate(await r.arrayBuffer());
+        if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; img = null; }
+        if (!img) img = ctx.createImageData(w, h);
+        const d = img.data;
+        for (let i = 0, j = 0; i < w * h * 3; i += 3, j += 4) { d[j] = rgb[i]; d[j + 1] = rgb[i + 1]; d[j + 2] = rgb[i + 2]; d[j + 3] = 255; }
+        ctx.putImageData(img, 0, 0); frames++;
+        $('#nosignal').style.display = 'none';
+      } else if (r.status !== 204) { await new Promise(t => setTimeout(t, 500)); }
+    } catch (e) { next = null; $('#nosignal').style.display = ''; seq = 0; await new Promise(t => setTimeout(t, 1000)); }
+  }
+}
+setInterval(() => { const t = performance.now(); $('#s-fps').textContent = (frames * 1000 / (t - lastFpsT)).toFixed(1) + ' fps'; frames = 0; lastFpsT = t; }, 1000);
+frameLoop();
+
+/* ---------- touch: the canvas is letterboxed (object-fit: contain) ---------- */
+function guestXY(e) {
+  const r = cv.getBoundingClientRect(), s = Math.min(r.width / cv.width, r.height / cv.height);
+  const ox = r.left + (r.width - cv.width * s) / 2, oy = r.top + (r.height - cv.height * s) / 2;
+  const x = (e.clientX - ox) / s, y = (e.clientY - oy) / s;
+  return { x: Math.round(x), y: Math.round(y), inside: x >= 0 && y >= 0 && x < cv.width && y < cv.height };
+}
+const clamp = (v, hi) => Math.max(0, Math.min(hi - 1, v));
+let touching = false, pend = null, raf = 0;
+cv.addEventListener('pointerdown', e => {
+  const p = guestXY(e); if (!p.inside || e.button !== 0) return;
+  touching = true; cv.setPointerCapture(e.pointerId); post('/touch', { p: 'down', x: p.x, y: p.y });
+});
+cv.addEventListener('pointermove', e => {
+  if (!touching) return; const p = guestXY(e); pend = { p: 'move', x: clamp(p.x, cv.width), y: clamp(p.y, cv.height) };
+  if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (pend) { post('/touch', pend); pend = null; } });
+});
+const up = e => { if (!touching) return; touching = false; const p = guestXY(e); pend = null;
+  post('/touch', { p: 'up', x: clamp(p.x, cv.width), y: clamp(p.y, cv.height) }); };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+
+/* ---------- buttons ---------- */
+document.querySelectorAll('.hot[data-key]').forEach(b => {
+  const k = b.dataset.key;
+  b.addEventListener('pointerdown', e => { b.classList.add('down'); b.setPointerCapture(e.pointerId); post('/key', { k, down: 1 }); log('key ' + k); });
+  const rel = () => { if (!b.classList.contains('down')) return; b.classList.remove('down'); post('/key', { k, down: 0 }); };
+  b.addEventListener('pointerup', rel); b.addEventListener('pointercancel', rel);
+});
+
+/* ---------- knobs: drag around the centre (15 deg = 1 detent) or scroll; VOL click = push ---------- */
+document.querySelectorAll('.knob').forEach(kn => {
+  const rot = kn.dataset.rot, push = kn.dataset.push, mark = kn.querySelector('.mark');
+  let angle = 0, acc = 0, last = null, moved = 0, dragging = false;
+  const ang = e => { const r = kn.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI; };
+  const turn = n => { if (!n) return; angle += n * 15; mark.style.transform = `rotate(${angle}deg)`; post('/key', { rot, n }); log(`${rot} ${n > 0 ? '+' : ''}${n}`); };
+  kn.addEventListener('pointerdown', e => { dragging = true; last = ang(e); acc = 0; moved = 0; kn.setPointerCapture(e.pointerId); kn.style.cursor = 'grabbing';
+    if (push) { kn.classList.add('pressed'); post('/key', { k: push, down: 1 }); } });
+  kn.addEventListener('pointermove', e => {
+    if (!dragging) return; let a = ang(e), d = a - last; if (d > 180) d -= 360; if (d < -180) d += 360; last = a; acc += d; moved += Math.abs(d);
+    while (acc >= 15) { acc -= 15; turn(1); } while (acc <= -15) { acc += 15; turn(-1); }
+  });
+  const end = () => { if (!dragging) return; dragging = false; kn.style.cursor = '';
+    if (push) { kn.classList.remove('pressed'); post('/key', { k: push, down: 0 }); if (moved < 10) log(push + ' (push)'); } };
+  kn.addEventListener('pointerup', end); kn.addEventListener('pointercancel', end);
+  kn.addEventListener('wheel', e => { e.preventDefault(); turn(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+});
+
+/* ---------- car state ---------- */
+function showState(st) {
+  const p = st.power || (st.vm ? 'on' : 'off');
+  $('#s-vm').textContent = { on: 'on', standby: 'standby (screen off)', suspending: 'suspending…', shutting_down: 'shutting down…',
+    suspended: 'suspended (RAM kept)', off: 'off', booting: 'booting…' }[p] || p;
+  for (const [id, v] of [['#ign', st.ign], ['#door', st.door]])
+    document.querySelectorAll(id + ' button').forEach(b => { b.classList.toggle('on', b.dataset.v === v);
+      b.disabled = id === '#door' ? !st.vm : p === 'booting'; });
+  const en = { shutdown: !['off', 'booting', 'shutting_down'].includes(p), suspend: p === 'on' || p === 'standby',
+              wakeup: p === 'off', resume: ['standby', 'suspending', 'suspended'].includes(p) };
+  document.querySelectorAll('#pwr1 button, #pwr2 button').forEach(b => b.disabled = !en[b.dataset.v]);
+  document.querySelectorAll('#battery button').forEach(b => b.disabled = p === 'off' || p === 'booting');
+  if (p === 'off') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height); }
+}
+async function refresh() { try { showState(await (await fetch('/state')).json()); } catch (e) { showState({ vm: false }); } }
+for (const id of ['ign', 'door'])
+  document.querySelectorAll('#' + id + ' button').forEach(b => b.addEventListener('click', async () => {
+    log(`${id} -> ${b.dataset.v}`); const r = await post('/state', { [id]: b.dataset.v }); if (r.ok) showState(await r.json());
+  }));
+document.querySelectorAll('#pwr1 button, #pwr2 button').forEach(b => b.addEventListener('click', async () => {
+  log('power -> ' + b.dataset.v); const r = await post('/state', { power: b.dataset.v }); if (r.ok) showState(await r.json()); }));
+document.querySelectorAll('#battery button').forEach(b => b.addEventListener('click', async () => {
+  if (!confirm('Cut power to SYNC immediately (no shutdown)?')) return;
+  log('battery disconnect'); const r = await post('/state', { battery: 'off' }); if (r.ok) showState(await r.json()); }));
+refresh(); setInterval(refresh, 3000);
+
+/* ---------- console ---------- */
+const con = $('#con'); let csrc = 'events', coff = -1, cgen = 0;
+function addLines(ls) {
+  const frag = document.createDocumentFragment();
+  for (const l of ls) { const d = document.createElement('div'); d.textContent = l;
+    if (/power ->/.test(l)) d.className = 'pw'; else if (/car |ignition/.test(l)) d.className = 'car';
+    else if (/error|fail|BADSUM|desync|teardown/i.test(l)) d.className = 'err'; frag.appendChild(d); }
+  con.appendChild(frag);
+  while (con.childNodes.length > 2000) con.removeChild(con.firstChild);
+  if ($('#follow').checked) con.scrollTop = con.scrollHeight;
+}
+async function conLoop() {
+  for (;;) {
+    const g = cgen;
+    try { const r = await (await fetch(`/log?src=${csrc}&after=${coff}`)).json();
+      if (g === cgen) { if (r.off < coff) con.textContent = ''; coff = r.off; addLines(r.lines); } } catch (e) {}
+    await new Promise(t => setTimeout(t, 1000));
+  }
+}
+document.querySelectorAll('#console .bar button[data-src]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('#console .bar button[data-src]').forEach(x => x.classList.toggle('on', x === b));
+  csrc = b.dataset.src; coff = -1; cgen++; con.textContent = ''; }));
+$('#conclear').addEventListener('click', () => con.textContent = '');
+conLoop();
+$('#dbg').addEventListener('change', e => document.body.classList.toggle('debug', e.target.checked));
+// GPS position (web/server.py /api/gps -> out/glctl/gps.json -> glhost -> guest libagnss shim)
+const gShow = g => { $('#g-cur').textContent = g && g.lat != null ? `${(+g.lat).toFixed(5)}, ${(+g.lon).toFixed(5)}` : 'not set'; };
+async function gLoad() { try { const g = await (await fetch('/api/gps')).json(); gShow(g);
+  if (g.lat != null && !$('#g-lat').value) { $('#g-lat').value = g.lat; $('#g-lon').value = g.lon; } } catch (e) {} }
+async function gSet(lat, lon) {
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) { $('#g-note').textContent = 'Enter a latitude (-90..90) and longitude (-180..180).'; return; }
+  const r = await post('/api/gps', { lat, lon }); if (r.ok) { gShow(await r.json()); $('#g-note').textContent = 'Location set.'; } }
+$('#g-set').onclick = () => gSet(parseFloat($('#g-lat').value), parseFloat($('#g-lon').value));
+$('#g-here').onclick = () => {
+  if (!navigator.geolocation) { $('#g-note').textContent = 'This browser has no location service.'; return; }
+  $('#g-note').textContent = 'Asking the browser for your location…';
+  navigator.geolocation.getCurrentPosition(p => {
+    $('#g-lat').value = p.coords.latitude.toFixed(6); $('#g-lon').value = p.coords.longitude.toFixed(6);
+    gSet(p.coords.latitude, p.coords.longitude); },
+    e => { $('#g-note').textContent = 'Could not get your location: ' + e.message; }, { enableHighAccuracy: true, timeout: 15000 }); };
+gLoad();
+// Instrument cluster: LBP packets SYNC sends over CAN display TP (vmcu stand-in -> out/cluster.jsonl -> /api/cluster),
+// rendered like the cluster's centre display: navigation, media, phone. Raw packets stay under "raw".
+const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const IPC_GROUPS = [['nav', 'Navigation', ['C0', '41']], ['media', 'Media', ['42', '56']], ['phone', 'Phone', ['43', 'B6']]];
+async function ipcLoad() {
+  let c; try { c = await (await fetch('/api/cluster')).json(); } catch (e) { return; }
+  const now = Date.now() / 1000;
+  const rows = IPC_GROUPS.map(([k, name, codes]) => {
+    const es = c.latest.filter(e => codes.includes(e.code));   /* newest first, one per code + sub-type */
+    const txt = [...new Set(es.flatMap(e => e.text))];
+    return '<div class="ic-row"><span class="ic-k">' + name + '</span><span class="ic-v">' +
+      (txt.length ? txt.map(esc).join('<br>') : '<i>' + (es.length ? 'active, no text' : '—') + '</i>') + '</span></div>';
+  }).join('');
+  const raw = c.recent.map(e => '<div class="hx">' + Math.max(0, Math.round(now - e.t)) + ' s · ' + esc(e.label) + ' [' + e.sub + '] · ' + esc(e.hex) + '</div>').join('');
+  const open = $('#ipc details') && $('#ipc details').open;
+  $('#ipc').innerHTML = '<div class="ic">' + rows + '</div><details' + (open ? ' open' : '') + '><summary>raw (' +
+    (c.open ? 'channel open' : 'no channel') + ')</summary>' + (raw || '<div class="hx">nothing yet</div>') + '</details>';
+}
+ipcLoad(); setInterval(ipcLoad, 2000);
+// radio: vmcu.py's emulated head unit reports {on, band, name} in /api/can; the track for a band is the first file in
+// media/ whose name contains "fm" / "dab", else the first file. Browsers only start sound after a click: "Speaker".
+let rSpk = false, rTracks = [];
+const rAud = $('#r-audio');
+$('#r-spk').onclick = () => { rSpk = !rSpk; $('#r-spk').textContent = rSpk ? 'Speaker on' : 'Speaker off'; $('#r-spk').classList.toggle('on', rSpk); radioLoad(); };
+$('#r-vol').oninput = () => { rAud.volume = +$('#r-vol').value; };
+rAud.volume = +$('#r-vol').value;
+async function radioLoad() {
+  let c; try { c = await (await fetch('/api/can')).json(); } catch (e) { return; }
+  if (!rTracks.length) { try { rTracks = await (await fetch('/api/media')).json(); } catch (e) {} }
+  const r = c.radio || {}, on = !!(r.on && c.link);
+  $('#r-st').textContent = on ? (r.name + ' (' + r.band + ')') : 'off';
+  const want = rTracks.find(f => f.toLowerCase().includes(r.band === 'DAB' ? 'dab' : 'fm')) || rTracks[0];
+  $('#r-note').style.color = rTracks.length ? '' : '#c80';
+  if (!rTracks.length) $('#r-note').textContent = 'No track in media/ yet: put an .mp3/.ogg there (see README, "Radio").';
+  if (on && rSpk && want) {
+    const src = '/media/' + encodeURIComponent(want);
+    if (!rAud.src.endsWith(src)) rAud.src = src;
+    if (rAud.paused) rAud.play().catch(() => {});
+  } else if (!rAud.paused) rAud.pause();
+}
+radioLoad(); setInterval(radioLoad, 1000);
+</script>
+</body>
+</html>
