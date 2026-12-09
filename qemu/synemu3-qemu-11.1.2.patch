@@ -18,7 +18,7 @@
  arm_common_ss.add(when: 'CONFIG_STRONGARM', if_true: files('strongarm.c'))
  arm_common_ss.add(when: 'CONFIG_SX1', if_true: files('omap_sx1.c'))
  arm_common_ss.add(when: 'CONFIG_VERSATILE', if_true: files('versatilepb.c'))
-+arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c'))
++arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c', 'omap5-wlan.c'))
  arm_common_ss.add(when: 'CONFIG_VEXPRESS', if_true: files('vexpress.c'))
  
  arm_common_ss.add(files('boot.c'))
@@ -121,7 +121,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- /dev/null
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,713 @@
+@@ -0,0 +1,731 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -279,7 +279,7 @@
 +        CPUState *cs = qemu_get_cpu(n);
 +        if (cs && (mask & (0x10u << n)) && ARM_CPU(cs)->power_state == PSCI_OFF) {
 +            int ret = arm_set_cpu_on(arm_cpu_mp_affinity(ARM_CPU(cs)), entry, 0, 1, false);
-+            if (ret == QEMU_ARM_POWERCTL_RET_SUCCESS) {     /* roda depois do reset que o arm_set_cpu_on enfileirou */
++            if (ret == QEMU_ARM_POWERCTL_RET_SUCCESS) {     /* runs after the reset queued by arm_set_cpu_on */
 +                async_run_on_cpu(cs, omap5_secondary_vbar, RUN_ON_CPU_HOST_ULONG(OMAP5_STUB_VBAR));
 +            }
 +            if (r->trace || ret != QEMU_ARM_POWERCTL_RET_SUCCESS) {
@@ -617,6 +617,7 @@
 +    qemu_set_irq(s->irq, (s->raw & s->en0) != 0);
 +}
 +void omap5_gpio_set(int bank, int bit, int level);
++void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus);
 +void omap5_gpio_set(int bank, int bit, int level)
 +{
 +    OmapGpio *s; uint32_t old, now;
@@ -793,6 +794,23 @@
 +                               &error_fatal);
 +    }
 +
++    /* MMC3: the WiLink 8 Wi-Fi chip in SDIO mode (omap5-wlan.c), SPI 94. The sDMA model lives there too. */
++    {
++        DeviceState *host = qdev_new(TYPE_SYSBUS_SDHCI);
++        SysBusDevice *host_bus = SYS_BUS_DEVICE(host);
++
++        qdev_prop_set_uint8(host, "sd-spec-version", 3);
++        qdev_prop_set_bit(host, "omap-response-alignment", true);
++        /* On the OMAP the driver writes the supported voltages into CAPA; QEMU's capabilities are fixed, so offer
++         * 1.8, 3.0 and 3.3 V (bits 26..24). With 1.8 V only, QEMU keeps the slot unpowered when the TI driver selects
++         * 3.0 V and silently drops every command. */
++        qdev_prop_set_uint64(host, "capareg", 0x07283280);
++        sysbus_realize_and_unref(host_bus, &error_fatal);
++        sysbus_mmio_map(host_bus, 0, 0x480ad200);
++        sysbus_connect_irq(host_bus, 0, pic[94]);
++        omap5_wlan_init(sysmem, pic, qdev_get_child_bus(host, "sd-bus"));
++    }
++
 +    /* UART3 (console) 16550, regshift 2, SPI 106 */
 +    serial_mm_init(sysmem, 0x48020000, 2, pic[74], 48000000 / 16,
 +                   serial_hd(0), DEVICE_LITTLE_ENDIAN);
@@ -835,3 +853,609 @@
 +    type_register_static(&omap5_uevm_info);
 +}
 +type_init(omap5_uevm_register)
+--- /dev/null
++++ b/hw/arm/omap5-wlan.c
+@@ -0,0 +1,603 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * synemu3: Wi-Fi for the OMAP5 board.
++ *
++ * The SYNC 3 APIM has a TI WiLink 8 (WL18xx) on MMC3 in SDIO mode, with its interrupt on GPIO 15. The firmware's
++ * driver (devnp-ti18xx_omap5.so, TI's MCP8 stack inside io-pkt) programs the MMC3 controller itself, moves bulk data
++ * with the OMAP system DMA (sDMA) and talks to the chip with SDIO CMD52/CMD53.
++ *
++ * This file provides:
++ *  - "omap5-wl-sdio": an SDIO card on an SD bus. Function 0 (CCCR/FBR) is answered here; every access to
++ *    functions 1 and 2 is forwarded over a socket to the chip model on the host (wilink.py), which also drives the
++ *    interrupt line.
++ *  - a small sDMA model (0x4a056000): an enabled channel that moves data to or from MMC3 copies its whole block at
++ *    once, then raises the channel's interrupt. Other channels are only stored, as before.
++ *
++ * Socket protocol (stream, little endian), header = u8 type, u8 fn, u8 flags, u8 0, u32 addr, u32 len:
++ *   QEMU -> model: 1 READ (reply 0x81 + len bytes), 2 WRITE + len bytes (reply 0x82), 3 RESET (reply 0x83)
++ *   model -> QEMU, at any time: 0x10 IRQ (fn = asserted or deasserted)
++ * flags bit 0 = incrementing address (CMD53 OP code), bit 1 = CMD52.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/log.h"
++#include "qemu/main-loop.h"
++#include "hw/core/sysbus.h"
++#include "hw/core/irq.h"
++#include "hw/sd/sd.h"
++#include "../sd/sdmmc-internal.h"
++#include "system/address-spaces.h"
++#include "qom/object.h"
++#ifdef _WIN32
++#include <ws2tcpip.h>
++#define WL_CLOSE(fd) closesocket(fd)
++#else
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#define WL_CLOSE(fd) close(fd)
++#endif
++
++void omap5_gpio_set(int bank, int bit, int level);
++void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus);
++
++/* ---- link to the chip model ---- */
++
++enum { WL_READ = 1, WL_WRITE = 2, WL_RESET = 3, WL_IRQ = 0x10, WL_READ_OK = 0x81, WL_WRITE_OK = 0x82, WL_RESET_OK = 0x83 };
++typedef struct QEMU_PACKED WlHdr {
++    uint8_t type, fn, flags, pad;
++    uint32_t addr, len;
++} WlHdr;
++
++typedef struct WlLink {
++    int fd;
++    int trace;                               /* -1: not read yet */
++} WlLink;
++static WlLink wl = { .fd = -1, .trace = -1 };
++
++static int wl_rw(int fd, void *b, size_t n, bool wr)
++{
++    uint8_t *p = b;
++    while (n) {
++        ssize_t r = wr ? send(fd, p, n, 0) : recv(fd, p, n, 0);
++        if (r <= 0) {
++            return -1;
++        }
++        p += r;
++        n -= r;
++    }
++    return 0;
++}
++
++static void wl_irq_level(int level)
++{
++    /* GPIO 15 = GPIO1 bit 15, the WLAN_IRQ line (driver option irq_gpio=15). Active low on this board: the
++     * driver sets the pin to low-level detect. */
++    if (wl.trace > 0) {
++        fprintf(stderr, "[wl] irq %d\n", level);
++    }
++    omap5_gpio_set(1, 15, !level);
++}
++
++static void wl_disconnect(void)
++{
++    if (wl.fd >= 0) {
++        qemu_set_fd_handler(wl.fd, NULL, NULL, NULL);
++        WL_CLOSE(wl.fd);
++        wl.fd = -1;
++    }
++}
++
++/* An asynchronous message from the model; returns -1 if the link broke. */
++static int wl_async(WlHdr *h)
++{
++    if (h->type == WL_IRQ) {
++        wl_irq_level(h->fn);
++        return 0;
++    }
++    /* unknown: skip its payload */
++    while (h->len) {
++        uint8_t tmp[256];
++        size_t n = MIN(h->len, sizeof(tmp));
++        if (wl_rw(wl.fd, tmp, n, false)) {
++            return -1;
++        }
++        h->len -= n;
++    }
++    return 0;
++}
++
++/* Bytes waiting on the socket. The fd handler below can fire for data that a vCPU thread's wl_request() has already
++ * read (the main loop polls without the BQL); reading then would block forever while holding the BQL. */
++static int wl_pending(void)
++{
++#ifdef _WIN32
++    u_long n = 0;
++    return ioctlsocket(wl.fd, FIONREAD, &n) ? 0 : (int)n;
++#else
++    int n = 0;
++    return ioctl(wl.fd, FIONREAD, &n) ? 0 : n;
++#endif
++}
++
++static void wl_readable(void *opaque)
++{
++    WlHdr h;
++    if (wl_pending() < (int)sizeof(h)) {
++        return;
++    }
++    if (wl_rw(wl.fd, &h, sizeof(h), false) || wl_async(&h)) {
++        wl_disconnect();
++    }
++}
++
++static bool wl_connect(void)
++{
++    const char *path = getenv("OMAP5_WLSOCK");
++    int fd;
++    if (wl.fd >= 0) {
++        return true;
++    }
++    if (!path) {
++        return false;
++    }
++#ifdef _WIN32
++    {
++        struct sockaddr_in sa = { .sin_family = AF_INET };
++        const char *colon = strrchr(path, ':');
++        int on = 1;
++        if (!colon) {
++            return false;
++        }
++        sa.sin_port = htons((unsigned short)atoi(colon + 1));
++        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++        fd = (int)socket(AF_INET, SOCK_STREAM, 0);
++        if (fd < 0) {
++            return false;
++        }
++        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
++        if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
++            WL_CLOSE(fd);
++            return false;
++        }
++    }
++#else
++    {
++        struct sockaddr_un sa = { .sun_family = AF_UNIX };
++        fd = socket(AF_UNIX, SOCK_STREAM, 0);
++        if (fd < 0) {
++            return false;
++        }
++        snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
++        if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
++            WL_CLOSE(fd);
++            return false;
++        }
++    }
++#endif
++    wl.fd = fd;
++    qemu_set_fd_handler(fd, wl_readable, NULL, NULL);
++    return true;
++}
++
++/* One synchronous request; asynchronous messages that arrive meanwhile are handled in order. */
++static bool wl_request(uint8_t type, uint8_t fn, uint8_t flags, uint32_t addr, uint8_t *buf, uint32_t len)
++{
++    WlHdr h = { .type = type, .fn = fn, .flags = flags, .addr = cpu_to_le32(addr), .len = cpu_to_le32(len) };
++    if (!wl_connect()) {
++        return false;
++    }
++    if (wl_rw(wl.fd, &h, sizeof(h), true) || (type == WL_WRITE && wl_rw(wl.fd, buf, len, true))) {
++        goto broken;
++    }
++    for (;;) {
++        if (wl_rw(wl.fd, &h, sizeof(h), false)) {
++            goto broken;
++        }
++        h.len = le32_to_cpu(h.len);
++        if (h.type == WL_READ_OK && type == WL_READ) {
++            if (h.len != len || wl_rw(wl.fd, buf, len, false)) {
++                goto broken;
++            }
++            return true;
++        }
++        if ((h.type == WL_WRITE_OK && type == WL_WRITE) || (h.type == WL_RESET_OK && type == WL_RESET)) {
++            return true;
++        }
++        if (wl_async(&h)) {
++            goto broken;
++        }
++    }
++broken:
++    wl_disconnect();
++    return false;
++}
++
++/* ---- SDIO card ---- */
++
++#define TYPE_OMAP5_WL_SDIO "omap5-wl-sdio"
++#define WL_NFUNC 2                   /* WL18xx: function 1 = (unused) BT/MAC, function 2 = WLAN */
++#define WL_FN0_LOCAL 0x10000         /* function 0 below this: CCCR, FBR, CIS (answered here); above: the model */
++
++typedef struct WlCard {
++    uint16_t rca;
++    bool selected;
++    uint8_t cccr[0x100];
++    uint16_t blksz[8];
++    /* CMD53 in progress */
++    uint8_t *data;
++    uint32_t len, pos, addr;
++    uint8_t fn, flags;
++    bool reading, writing;
++} WlCard;
++static WlCard wc;
++
++static uint8_t wl_fn0_read(uint32_t addr)
++{
++    if (addr < 0x100) {
++        switch (addr) {
++        case 0x10: return wc.blksz[0] & 0xff;
++        case 0x11: return wc.blksz[0] >> 8;
++        }
++        return wc.cccr[addr];
++    }
++    if (addr < 0x800) {                      /* FBR of function addr >> 8 */
++        int f = addr >> 8, r = addr & 0xff;
++        switch (r) {
++        case 0x00: return f <= WL_NFUNC ? 0x00 : 0;      /* no standard interface code */
++        case 0x10: return wc.blksz[f] & 0xff;
++        case 0x11: return wc.blksz[f] >> 8;
++        }
++    }
++    return 0;
++}
++
++static void wl_fn0_write(uint32_t addr, uint8_t v)
++{
++    if (addr < 0x100) {
++        switch (addr) {
++        case 0x02:                           /* I/O enable: functions are ready at once */
++            wc.cccr[0x02] = v & (((1 << WL_NFUNC) - 1) << 1);
++            wc.cccr[0x03] = wc.cccr[0x02];
++            return;
++        case 0x00: case 0x01: case 0x03: case 0x05: case 0x06:   /* read-only, or abort/reset */
++            return;
++        case 0x10: wc.blksz[0] = (wc.blksz[0] & 0xff00) | v; return;
++        case 0x11: wc.blksz[0] = (wc.blksz[0] & 0x00ff) | (v << 8); return;
++        }
++        wc.cccr[addr] = v;                   /* the rest, including the vendor area 0xf0.. (the TI driver uses 0xc8) */
++        return;
++    }
++    if (addr < 0x800) {
++        int f = addr >> 8, r = addr & 0xff;
++        if (r == 0x10) {
++            wc.blksz[f] = (wc.blksz[f] & 0xff00) | v;
++        } else if (r == 0x11) {
++            wc.blksz[f] = (wc.blksz[f] & 0x00ff) | (v << 8);
++        }
++    }
++}
++
++static void wl_card_reset(void)
++{
++    memset(wc.cccr, 0, sizeof(wc.cccr));
++    wc.cccr[0x00] = 0x43;                    /* CCCR 3.0, SDIO 3.0 */
++    wc.cccr[0x01] = 0x03;                    /* SD physical spec 3.0 */
++    wc.cccr[0x08] = 0x13;                    /* SMB (multi-block), SDC, 4-bit low speed not needed */
++    wc.cccr[0x13] = 0x01;                    /* supports high speed */
++    for (int i = 0; i < 8; i++) {
++        wc.blksz[i] = 0;
++    }
++    wc.selected = false;
++    wc.rca = 0;
++    g_free(wc.data);
++    wc.data = NULL;
++    wc.reading = wc.writing = false;
++}
++
++static size_t wl_resp32(uint8_t *resp, uint32_t v)
++{
++    stl_be_p(resp, v);
++    return 4;
++}
++
++static size_t wl_do_command(SDState *sd, SDRequest *req, uint8_t *resp, size_t respsz)
++{
++    uint32_t arg = req->arg;
++    if (wl.trace < 0) {
++        wl.trace = getenv("OMAP5_WLTRACE") != NULL;
++    }
++    if (wl.trace > 0 && req->cmd != 52 && req->cmd != 53) {
++        fprintf(stderr, "[wl] CMD%u arg %08x\n", req->cmd, arg);
++    }
++    switch (req->cmd) {
++    case 0:                                  /* GO_IDLE: the driver power-cycles the chip before this */
++        wl_card_reset();
++        wl_request(WL_RESET, 0, 0, 0, NULL, 0);
++        return 0;
++    case 5:                                  /* IO_SEND_OP_COND: R4, ready, 2 functions, no memory, 3.2-3.4 V */
++        return wl_resp32(resp, 0x80000000u | (WL_NFUNC << 28) | 0x300000);
++    case 3:                                  /* SEND_RELATIVE_ADDR: R6 */
++        wc.rca = 0x0001;
++        return wl_resp32(resp, (uint32_t)wc.rca << 16);
++    case 7:                                  /* SELECT_CARD: R1b */
++        wc.selected = (arg >> 16) == wc.rca;
++        return wl_resp32(resp, 0x00000000);
++    case 52: {                               /* IO_RW_DIRECT: R5 */
++        bool wr = arg >> 31, raw = (arg >> 27) & 1;
++        uint8_t fn = (arg >> 28) & 7, v = arg & 0xff;
++        uint32_t addr = (arg >> 9) & 0x1ffff;
++        uint8_t out = 0;
++        if (fn == 0 && addr < WL_FN0_LOCAL) {
++            if (wr) {
++                wl_fn0_write(addr, v);
++            }
++            out = (!wr || raw) ? wl_fn0_read(addr) : 0;
++        } else if (fn <= WL_NFUNC) {          /* function 0 above the CIS area: vendor registers (WL18xx ELP control) */
++            if (wr) {
++                wl_request(WL_WRITE, fn, 2, addr, &v, 1);
++            }
++            if (!wr || raw) {
++                if (!wl_request(WL_READ, fn, 2, addr, &out, 1)) {
++                    out = 0xff;
++                }
++            }
++        }
++        if (wl.trace > 0) {
++            fprintf(stderr, "[wl] CMD52 %c f%u %05x %02x\n", wr ? 'W' : 'R', fn, addr, wr ? v : out);
++        }
++        return wl_resp32(resp, 0x1000 | out);      /* flags: IO state CMD */
++    }
++    case 53: {                               /* IO_RW_EXTENDED: R5, then data */
++        bool wr = arg >> 31, blk = (arg >> 27) & 1, incr = (arg >> 26) & 1;
++        uint8_t fn = (arg >> 28) & 7;
++        uint32_t addr = (arg >> 9) & 0x1ffff, cnt = arg & 0x1ff, len;
++        if (blk) {
++            len = (cnt ? cnt : 511) * (wc.blksz[fn] ? wc.blksz[fn] : 512);
++        } else {
++            len = cnt ? cnt : 512;
++        }
++        g_free(wc.data);
++        wc.data = g_malloc0(len);
++        wc.len = len;
++        wc.pos = 0;
++        wc.addr = addr;
++        wc.fn = fn;
++        wc.flags = incr;
++        wc.reading = !wr;
++        wc.writing = wr;
++        if (!wr && fn == 0) {
++            for (uint32_t i = 0; i < len; i++) {
++                wc.data[i] = wl_fn0_read(incr ? addr + i : addr);
++            }
++        } else if (!wr && !wl_request(WL_READ, fn, incr, addr, wc.data, len)) {
++            memset(wc.data, 0xff, len);
++        }
++        if (wl.trace > 0) {
++            fprintf(stderr, "[wl] CMD53 %c f%u %05x len %u%s\n", wr ? 'W' : 'R', fn, addr, len, incr ? "" : " fixed");
++        }
++        return wl_resp32(resp, 0x2000);       /* flags: IO state TRN */
++    }
++    }
++    return 0;                                 /* not an SDIO command: no response (host times out) */
++}
++
++static size_t wl_read_data(SDState *sd, void *buf, size_t len)
++{
++    size_t n;
++    if (!wc.reading) {
++        memset(buf, 0, len);
++        return len;
++    }
++    n = MIN(len, wc.len - wc.pos);
++    memcpy(buf, wc.data + wc.pos, n);
++    wc.pos += n;
++    if (wc.pos >= wc.len) {
++        wc.reading = false;
++    }
++    if (n < len) {
++        memset((uint8_t *)buf + n, 0, len - n);
++    }
++    return len;
++}
++
++static size_t wl_write_data(SDState *sd, const void *buf, size_t len)
++{
++    size_t n;
++    if (!wc.writing) {
++        return len;
++    }
++    n = MIN(len, wc.len - wc.pos);
++    memcpy(wc.data + wc.pos, buf, n);
++    wc.pos += n;
++    if (wc.pos >= wc.len) {
++        wc.writing = false;
++        if (wc.fn) {
++            wl_request(WL_WRITE, wc.fn, wc.flags, wc.addr, wc.data, wc.len);
++        } else {
++            for (uint32_t i = 0; i < wc.len; i++) {
++                wl_fn0_write(wc.flags ? wc.addr + i : wc.addr, wc.data[i]);
++            }
++        }
++    }
++    return len;
++}
++
++static bool wl_data_ready(SDState *sd) { return wc.reading; }
++static bool wl_receive_ready(SDState *sd) { return wc.writing; }
++static bool wl_get_inserted(SDState *sd) { return true; }
++static bool wl_get_readonly(SDState *sd) { return false; }
++static void wl_set_voltage(SDState *sd, uint16_t mv) { }
++static uint8_t wl_get_dat_lines(SDState *sd) { return 0xf; }
++static bool wl_get_cmd_line(SDState *sd) { return true; }
++static void wl_set_cid(SDState *sd) { }                 /* sd_reset() calls these; an SDIO-only card has no CID/CSD */
++static void wl_set_csd(SDState *sd, uint64_t size) { }
++static void wl_realize(DeviceState *dev, Error **errp) { wl_card_reset(); }
++
++static void wl_sdio_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    SDCardClass *sc = SDMMC_COMMON_CLASS(klass);
++    dc->realize = wl_realize;
++    dc->vmsd = NULL;
++    sc->do_command = wl_do_command;
++    sc->read_data = wl_read_data;
++    sc->write_data = wl_write_data;
++    sc->data_ready = wl_data_ready;
++    sc->receive_ready = wl_receive_ready;
++    sc->get_inserted = wl_get_inserted;
++    sc->get_readonly = wl_get_readonly;
++    sc->set_voltage = wl_set_voltage;
++    sc->get_dat_lines = wl_get_dat_lines;
++    sc->get_cmd_line = wl_get_cmd_line;
++    sc->set_cid = wl_set_cid;
++    sc->set_csd = wl_set_csd;
++}
++
++static const TypeInfo wl_sdio_info = {
++    .name = TYPE_OMAP5_WL_SDIO,
++    .parent = TYPE_SDMMC_COMMON,
++    .class_init = wl_sdio_class_init,
++};
++
++static void wl_register_types(void)
++{
++    type_register_static(&wl_sdio_info);
++}
++type_init(wl_register_types)
++
++/* ---- system DMA (sDMA, DMA4) ---- */
++
++#define SDMA_BASE 0x4a056000ULL
++#define SDMA_NCH  32
++#define SDMA_IS_MMC3(a) ((a) >= 0x480ad000u && (a) < 0x480ae000u)
++#define SDMA_CSR_FRAME (1u << 3)
++#define SDMA_CSR_BLOCK (1u << 5)
++#define SDMA_CSR_TRANS_ERR (1u << 8)
++enum { CCR, CLNK, CICR, CSR, CSDP, CEN, CFN, CSSA, CDSA, CSEI, CSFI, CDEI, CDFI, CSAC, CDAC, CCEN, CCFN, COLOR,
++       CH_NREG = 0x60 / 4 };
++
++typedef struct Sdma {
++    MemoryRegion mmio;
++    qemu_irq irq[4];
++    uint32_t irqstatus[4], irqenable[4], ocp, gcr;
++    uint32_t ch[SDMA_NCH][CH_NREG];
++} Sdma;
++
++static void sdma_update(Sdma *s)
++{
++    for (int l = 0; l < 4; l++) {
++        qemu_set_irq(s->irq[l], (s->irqstatus[l] & s->irqenable[l]) != 0);
++    }
++}
++
++static void sdma_run(Sdma *s, int c)
++{
++    uint32_t *r = s->ch[c];
++    int es = 1 << (r[CSDP] & 3);
++    int smode = (r[CCR] >> 12) & 3, dmode = (r[CCR] >> 14) & 3;
++    uint32_t n = (r[CEN] & 0xffffff) * (r[CFN] & 0xffff);
++    hwaddr src = r[CSSA], dst = r[CDSA];
++    uint8_t v[4];
++
++    if (es > sizeof(v)) {                   /* the fourth data type is reserved */
++        r[CSR] |= SDMA_CSR_TRANS_ERR;
++    } else {
++        for (uint32_t i = 0; i < n; i++) {
++            address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, v, es);
++            address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, v, es);
++            if (smode) {                    /* post-increment (index modes treated alike) */
++                src += es;
++            }
++            if (dmode) {
++                dst += es;
++            }
++        }
++        r[CSR] |= SDMA_CSR_BLOCK | SDMA_CSR_FRAME;
++    }
++    r[CSAC] = src;
++    r[CDAC] = dst;
++    r[CCR] &= ~0x80u;                         /* ENABLE clears at the end of the block */
++    if (r[CSR] & r[CICR]) {
++        for (int l = 0; l < 4; l++) {
++            if (s->irqenable[l] & (1u << c)) {
++                s->irqstatus[l] |= 1u << c;
++            }
++        }
++    }
++    sdma_update(s);
++}
++
++static uint64_t sdma_read(void *opaque, hwaddr off, unsigned size)
++{
++    Sdma *s = opaque;
++    if (off >= 0x80 && off < 0x80 + SDMA_NCH * 0x60) {
++        int c = (off - 0x80) / 0x60, i = ((off - 0x80) % 0x60) / 4;
++        return s->ch[c][i];
++    }
++    switch (off) {
++    case 0x00: return 0x00010900;             /* REVISION */
++    case 0x08: case 0x0c: case 0x10: case 0x14: return s->irqstatus[(off - 0x08) / 4];
++    case 0x18: case 0x1c: case 0x20: case 0x24: return s->irqenable[(off - 0x18) / 4];
++    case 0x28: return 1;                      /* SYSSTATUS: RESETDONE */
++    case 0x2c: return s->ocp;
++    case 0x64: return 0x000c0000;             /* CAPS_0 */
++    case 0x78: return s->gcr;
++    }
++    return 0;
++}
++
++static void sdma_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    Sdma *s = opaque;
++    uint32_t v = val;
++    if (off >= 0x80 && off < 0x80 + SDMA_NCH * 0x60) {
++        int c = (off - 0x80) / 0x60, i = ((off - 0x80) % 0x60) / 4;
++        if (i == CSR) {
++            s->ch[c][CSR] &= ~v;              /* write 1 to clear */
++            return;
++        }
++        s->ch[c][i] = v;
++        /* Only transfers to or from MMC3 run (the WLAN data port); other users of the sDMA (audio, ...) keep the
++         * old behaviour of a register file that never completes, so nothing changes for them. */
++        if (i == CCR && (v & 0x80) && (SDMA_IS_MMC3(s->ch[c][CSSA]) || SDMA_IS_MMC3(s->ch[c][CDSA]))) {
++            sdma_run(s, c);
++        }
++        return;
++    }
++    switch (off) {
++    case 0x08: case 0x0c: case 0x10: case 0x14:
++        s->irqstatus[(off - 0x08) / 4] &= ~v;
++        break;
++    case 0x18: case 0x1c: case 0x20: case 0x24:
++        s->irqenable[(off - 0x18) / 4] = v;
++        break;
++    case 0x2c: s->ocp = v & ~2u; break;
++    case 0x78: s->gcr = v; break;
++    }
++    sdma_update(s);
++}
++
++static const MemoryRegionOps sdma_ops = {
++    .read = sdma_read, .write = sdma_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4, .valid.max_access_size = 4,
++};
++
++/* Called by the board. pic[] is indexed by SPI number. */
++void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus)
++{
++    Sdma *s = g_new0(Sdma, 1);
++    for (int l = 0; l < 4; l++) {
++        s->irq[l] = pic[12 + l];              /* DMA_SYSTEM_IRQ_0..3 = SPI 12..15 */
++    }
++    memory_region_init_io(&s->mmio, NULL, &sdma_ops, s, "omap5.sdma", 0x1000);
++    memory_region_add_subregion(sysmem, SDMA_BASE, &s->mmio);
++
++    if (mmc3_bus && getenv("OMAP5_WLSOCK")) {
++        DeviceState *card = qdev_new(TYPE_OMAP5_WL_SDIO);
++        qdev_realize_and_unref(card, mmc3_bus, &error_fatal);
++        wl_irq_level(0);
++    }
++}

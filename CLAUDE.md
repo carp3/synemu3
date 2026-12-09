@@ -35,6 +35,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI fixes |
+| `wilink.py` | WL18xx Wi-Fi firmware interface behind QEMU's MMC3 SDIO card |
 | `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
@@ -83,6 +84,17 @@ Pick the lowest layer that is still simple, in this order:
   length from its CAN database.
 - Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
   shows live traffic (`out/can_state.json`).
+
+### Wi-Fi (WL18xx)
+
+- QEMU exposes the SDIO card on MMC3 and forwards chip accesses to `wilink.py` over `out/wifi.sock`. The stock
+  QNX driver uses GPIO1 bit 15 as an active-low interrupt.
+- After the driver reads the reply to command 60, the model publishes the regulatory-domain completion event.
+  The driver acknowledges events through the doorbell. The model alternates the A and B mailboxes.
+- The model signals hardware available when the running chip wakes through the ELP register. It handles role
+  enable and disable and completes scans with an empty result list. Access points and data transfer are pending.
+- Use `OMAP5_WLTRACE=1 WILINK_TRACE=1 ./start.sh` to trace the SDIO commands and firmware mailbox. The logs are
+  `out/qemu.out` and `out/logs/wilink.log`.
 
 ### AsBuilt and region
 

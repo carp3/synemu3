@@ -162,14 +162,15 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
 | Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
-| Bluetooth, phone, Wi-Fi | Missing | The TI WiLink chip isn't emulated |
+| Wi-Fi | In development | The stock QNX driver initializes over the emulated SDIO link. Scans report an empty network list. |
+| Bluetooth and phone | Missing | |
 | USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
 | Rear camera | Missing | |
 
 ## Limitations
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
-- No phone, Bluetooth, USB media, Wi-Fi, CarPlay/Android Auto, camera or sound output from the unit itself yet.
+- No phone, Bluetooth, USB media, Wi-Fi network connections, CarPlay/Android Auto, camera or sound output from the unit itself yet.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
   matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
   the home screen, but switching screens (Navigation, Audio) often stalls on a new unit.

@@ -7,7 +7,8 @@ HERE=$PWD
 [[ -f out/QNX-IFS-emu && -f out/ford-emmc.raw ]] || { echo "not prepared yet: run ./install.sh (or python3 prepare.py)"; exit 1; }
 ./stop.sh ${BOOT_HARD:+--hard}        # graceful power-down of a running unit first, so its settings are saved
 mkdir -p out/logs
-(./glhost.sh > out/logs/glhost.log 2>&1 &); sleep 2
+(./glhost.sh > out/logs/glhost.log 2>&1 &)
+(python3 -u "$HERE/wilink.py" ${WILINK_TRACE:+--trace} > out/logs/wilink.log 2>&1 &); sleep 2
 (python3 -I "$HERE/run.py" > out/qemu.out 2>&1 &); sleep 1
 (python3 -u "$HERE/vmcu.py" "$@" > out/logs/vmcu.log 2>&1 &)
 echo started

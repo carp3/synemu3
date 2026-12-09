@@ -84,6 +84,7 @@ if (out / 'vmcu.sock').exists(): (out / 'vmcu.sock').unlink()
 env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBITS.items()),
            OMAP5_CLRBITS=','.join(f'{k:#x}={v:#x}' for k, v in CLRBITS.items()),
            OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', str(out / 'glbridge.sock')),
+           OMAP5_WLSOCK=os.environ.get('OMAP5_WLSOCK', str(out / 'wifi.sock')),      # WiLink stand-in (wilink.py)
            # I2C slave presets (bus:addr:reg=val): DS90UB925 SERDES on I2C3 @0x15, reg 0x0C General Status:
            # bit0 link detect, bit2 PCLK detect -> display link up
            OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))

@@ -12,6 +12,7 @@ TIMEOUT=${STOP_TIMEOUT:-300}
 QEMU_PAT="$HERE/out/shell.sock"          # unique to the QEMU started by run.py from this folder
 VMCU_PAT="$HERE/vmcu.py"
 GL_PAT="$HERE/bin/glhost"
+WL_PAT="$HERE/wilink.py"
 running() { pgrep -f "$1" >/dev/null; }
 if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
   state=$(cat out/vmcu_power 2>/dev/null)
@@ -27,5 +28,5 @@ if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
     else echo "unit powered off after ${t}s"; fi
   fi
 fi
-pkill -f "$QEMU_PAT"; pkill -f "$GL_PAT"; pkill -f "$VMCU_PAT"; sleep 2
+pkill -f "$QEMU_PAT"; pkill -f "$GL_PAT"; pkill -f "$VMCU_PAT"; pkill -f "$WL_PAT"; sleep 2
 echo stopped
