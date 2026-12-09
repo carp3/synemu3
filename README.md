@@ -114,27 +114,72 @@ it immediately, but loses whatever was changed since the last boot.
 |---|---|
 | ![CAN page: car controls, frames to and from the unit, live trace](docs/screenshots/can.png) | ![AsBuilt page: APIM configuration lines with checksums, import and export](docs/screenshots/asbuilt.png) |
 
+With map packages installed (see "Limitations"), the home screen shows the navigation map at the position set
+in the GPS panel:
+
+![Home screen with the navigation map at the Eiffel Tower, and the Navigation tab in the menu](docs/screenshots/navigation.png)
+
 ### Resetting the unit
 
 The unit's own storage (settings, paired data, logs) is `out/state.qcow2`. Stop the emulator and delete that file
 for a factory-fresh unit. Remember the extra first start afterwards.
 
+### Adding navigation maps
+
+The navigation app needs the map update that matches the unit. synemu3 was developed with the Europe map
+update 3.2.25342: map packages `1U5T-14G421-BAN` to `-BJN` and voice packages `4U5T-14G422-BAN`, `-BCN`,
+`-BDN`. Put the downloaded `.TAR.GZ` packages in one folder, stop the emulator, and run:
+
+```bash
+python3 tools/emmc_grow.py build ~/Downloads/maps
+```
+
+This grows the virtual eMMC to 64 GiB and adds each map and voice image as its own partition (`out/maps.qcow2`,
+about 40 GB on disk for Europe). The unit's state starts fresh afterwards, so the next start needs the extra
+first start again.
+
 ## What works
 
-- Full boot of the original QNX system and the SYNC 3 user interface (Qt Quick, OpenGL ES 2.0), drawn on your
-  GPU
-- Touch, faceplate keys and knobs
-- Welcome animation (hardware H.264 decoding on the host)
-- Power modes, ignition, doors, wake-up and shutdown via the VMCU stand-in
-- Navigation app with GPS position (maps: see below)
-- AsBuilt configuration, radio source switching with demo audio, instrument cluster messages
+The table lists the parts of a real SYNC 3 unit and how synemu3 provides each one. There are four ways:
+
+- **Board model:** QEMU emulates the hardware at register level, so the original drivers run unchanged.
+- **Library replacement:** synemu3 adds its own build of a system library to the boot image, under the same
+  name. The unit's programs load it instead of the original, and it sends the work to the host (your computer).
+- **Stand-in:** a program on the host plays a device outside the main processor, such as the vehicle micro.
+- **Patch:** a small change to a firmware file, made by the installer on your computer.
+
+| Feature | Status | How it is done |
+|---|---|---|
+| CPU, memory, interrupts, timers | Works | Board model: OMAP5432 (2 × Cortex-A15, 2 GB) in QEMU. A boot stub answers the secure-monitor calls, which the emulated board doesn't have. |
+| Boot image and kernel | Works | Original QNX boot image, with patches for RAM layout, display detection and secondary image mounting (`tools/build_ifs.py`) |
+| eMMC storage | Works | Board model: OMAP HSMMC/SDHCI controller. The disk is your firmware's image with a patch layer (`out/emmc.qcow2`) and the unit's own writes on top (`out/state.qcow2`). |
+| Display and graphics (Qt Quick, OpenGL ES 2.0) | Works | Library replacement: `libscreen`, `libEGL` and `libGLESv2` send OpenGL ES calls through shared memory to `bin/glhost`, which draws them with your GPU. Several apps (HMI, map) are composed by window order. There is no PowerVR GPU model. |
+| Touch screen | Works | Host renderer, then the Screen library replacement. The touch goes to the window under the finger. |
+| Display link (serializer, panel detection) | Faked | Board model I²C register presets, and a patch in `disp_rsrmgr` that reports the panel as connected |
+| Welcome animation, H.264 video | Works | Library replacement: `libdce` sends video to the host, which decodes it (VideoToolbox on macOS). `libmemmgr` replaces the TILER memory manager. |
+| Vehicle micro (VMCU): power, ignition, doors, wake/sleep | Works | Stand-in: `vmcu.py` speaks the unit's UART protocol (link setup, credits, power ports) |
+| CAN bus (car signals, clock, gear, speed) | Works | Stand-in: CAN messages travel over the VMCU link, as on a real unit. `vmcu.py` models the car and sends the frames the unit subscribes to. |
+| Instrument cluster | Partly | Stand-in: the unit's cluster messages (navigation, media, phone) are received and shown on the CAN page |
+| Faceplate buttons and knobs | Works | Stand-in: sent as the LIN button frame the faceplate would send, through the VMCU |
+| AsBuilt configuration | Works | Stand-in: `vmcu.py` answers the unit's configuration requests from `config/asbuilt.json`. A patch makes the unit ask on every boot. Before each boot, `run.py` also writes the values into the unit's own AsBuilt cache, which it reads early for region and navigation (`tools/oidcache.py`). |
+| GPS | Works | Library replacement: `libagnss` gives the navigation app the position from the web interface. The TI WiLink GNSS chip isn't emulated. |
+| Gyro and accelerometer (dead reckoning) | Works (car at rest) | Board model: I²C devices that answer like an L3G-type gyro and an ADXL345-type accelerometer, reporting no motion |
+| Door switch (GPIO) | Works | Board model: GPIO banks; the host sets the door pin |
+| Navigation and maps | Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`tools/emmc_grow.py`). Full-screen navigation can't be opened yet (see Limitations). |
+| Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
+| Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
+| Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
+| Bluetooth, phone, Wi-Fi | Missing | The TI WiLink chip isn't emulated |
+| USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
+| Rear camera | Missing | |
 
 ## Limitations
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
 - No phone, Bluetooth, USB media, Wi-Fi, CarPlay/Android Auto, camera or sound output from the unit itself yet.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
-  matching map update) to the virtual eMMC, but the map licence is not set up automatically.
+  matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
+  the home screen, but switching screens (Navigation, Audio) often stalls on a new unit.
 - The emulated unit is slower than a real one while it boots.
 
 ## Files
@@ -148,7 +193,7 @@ for a factory-fresh unit. Remember the extra first start afterwards.
 | `src/shim/` | libraries the emulator adds to the unit: graphics (Screen, EGL, OpenGL ES), video decode, GPS |
 | `src/glhost/` | the host renderer that draws the unit's screen |
 | `qemu/` | the QEMU patch (board model) and its build script |
-| `tools/` | image tools: QNX6 filesystem, boot image unpacking and patching, eMMC overlay |
+| `tools/` | image tools: QNX6 filesystem, boot image unpacking and patching, eMMC overlay, maps, AsBuilt cache |
 | `web/` | the web interface |
 | `sh.py`, `mon.py`, `door.py` | developer helpers: a root shell on the unit, the QEMU monitor, the door switch |
 | `out/` | everything built from your firmware (never commit or share it) |

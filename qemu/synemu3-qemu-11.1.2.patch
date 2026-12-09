@@ -157,7 +157,7 @@
 +#include "target/arm/arm-powerctl.h"
 +#include "hw/core/cpu.h"
 +#ifdef _WIN32
-+/* Windows nativo: o glhost escuta em TCP 127.0.0.1 (OMAP5_GLSOCK = "127.0.0.1:porta"); o osdep.h do QEMU já traz o winsock2 */
++/* Native Windows: glhost listens on TCP 127.0.0.1 (OMAP5_GLSOCK = "127.0.0.1:port"); QEMU's osdep.h already includes winsock2 */
 +#include <ws2tcpip.h>
 +#define GLB_CLOSE(fd) closesocket(fd)
 +#else
@@ -250,13 +250,13 @@
 +}
 +
 +/*
-+ * Segundo núcleo (-smp 2): o startup do QNX (board_smp_start) grava em AUX_CORE_BOOT_0 o bit 4+cpu, em AUX_CORE_BOOT_1 o endereço de entrada
-+ * e dá SEV. A ROM do OMAP5 então solta o núcleo nesse endereço com a MMU desligada; aqui o vCPU começa desligado e é ligado nessa hora.
++ * Second core (-smp 2): QNX startup (board_smp_start) writes bit 4+cpu to AUX_CORE_BOOT_0 and the entry address to AUX_CORE_BOOT_1,
++ * then issues SEV. The OMAP5 ROM releases the core at that address with the MMU off; here the vCPU starts powered off and is powered on then.
 + */
 +#define OMAP5_AUX_CORE_BOOT0 0x48281800ULL
 +#define OMAP5_AUX_CORE_BOOT1 0x48281804ULL
-+/* vetores do stub de boot (run.py) (o guest roda sem EL3: o `smc` da inicialização vira UNDEF e o stub o responde com r0 = 0). O stub só ajusta o VBAR
-+   do CPU0; o núcleo secundário precisa do mesmo, senão o primeiro `smc` cai no vetor 0x4 (sem memória) e ele fica preso em aborts. */
++/* Boot stub vectors (run.py): the guest runs without EL3, so startup's `smc` traps as UNDEF and the stub answers it with r0 = 0. The stub only sets
++   VBAR on CPU0; the secondary core needs the same, otherwise its first `smc` lands on vector 0x4 (no memory there) and it loops in aborts. */
 +#define OMAP5_STUB_VBAR 0xbff00100ULL
 +
 +static void omap5_secondary_vbar(CPUState *cs, run_on_cpu_data d)
@@ -710,7 +710,7 @@
 +        Object *cpuobj = object_new(machine->cpu_type);
 +        object_property_set_int(cpuobj, "reset-cbar", OMAP5_PERIPHBASE,
 +                                &error_abort);
-+        if (n > 0) {        /* núcleos secundários esperam o AUX_CORE_BOOT (ver omap5_aux_core_boot) */
++        if (n > 0) {        /* secondary cores wait for AUX_CORE_BOOT (see omap5_aux_core_boot) */
 +            object_property_set_bool(cpuobj, "start-powered-off", true, &error_abort);
 +        }
 +        qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);

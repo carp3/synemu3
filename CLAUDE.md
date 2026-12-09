@@ -1,0 +1,169 @@
+# CLAUDE.md: notes for coding agents working on synemu3
+
+synemu3 runs a Ford SYNC 3 head unit (APIM, TI OMAP5432, QNX 6.6) in QEMU on macOS. The user supplies the
+official firmware package; `install.sh` and `prepare.py` build everything else from it on their machine.
+`README.md` is for end users. This file is for you: how the project is put together, its rules, and how to
+extend it. Keep `README.md` user-facing; put developer notes here or in code comments.
+
+## Hard rules
+
+1. **No Ford data in the repository.** No firmware files, no copied binaries or byte ranges, no extracted
+   string or data tables, no disk images, no dumps, no logs from a unit. Anything that comes from the firmware
+   is produced on the user's machine from their own package, into `out/` (git-ignored).
+   - A patch is written as code: file name, offset or context bytes, expected original bytes, new bytes
+     (`tools/emmc_patch.py`, `tools/build_ifs.py`). It must check the original bytes and fail loudly if they
+     differ.
+   - If you need a table from the firmware, find it at install or run time from the user's copy (see
+     `tools/oidcache.py`, which locates its table by structure) and cache it in `out/`.
+   - A few numbers learned from the firmware (an offset, an OID, a CAN ID) are fine in code, with a comment
+     saying where they come from.
+2. **No personal data.** No VINs, no real AsBuilt files named after a VIN, no home or GPS positions (use the
+   Eiffel Tower, 48.8584 / 2.2945, in examples and screenshots), no e-mail addresses, no user paths.
+   `config/asbuilt.example.json` is a generic Fiesta configuration; keep it that way.
+3. **Host side stays portable.** A Windows port is planned. Host tools are Python 3 standard library plus
+   `qemu-img`/`qemu-io`. The renderer (`src/glhost`) is C with platform parts kept separate (`vdec_*.c`). Use no
+   macOS-only commands in Python code; shell scripts are thin wrappers.
+4. **License:** GPL-2.0-or-later. Every source file starts with an `SPDX-License-Identifier` line. The board model
+   is derived from IDEmu's GPL part; don't copy code from the rest of IDEmu (PolyForm Noncommercial).
+5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188, Europe with navigation, 8" display) is supported and
+   tested. Don't claim more in the docs.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
+| `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI fixes |
+| `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
+| `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
+| `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
+| `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
+| `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), AsBuilt cache (`oidcache.py`) |
+| `web/` | web interface (`server.py`, standard library only) |
+| `sh.py`, `mon.py`, `door.py` | root shell in the guest, QEMU monitor, door GPIO |
+
+Disk chain: `out/ford-emmc.raw` (never written) ← `out/emmc.qcow2` (patches) ← `out/maps.qcow2` (optional,
+64 GiB) ← `out/state.qcow2` (the unit's own writes; delete it for a factory reset).
+
+## How each part is emulated
+
+Pick the lowest layer that is still simple, in this order:
+
+1. **Stand-in on the host (`vmcu.py`)** for anything outside the main CPU that talks to it through the vehicle
+   micro (VMCU): CAN and LIN signals, power, other ECUs, diagnostics. The firmware stays unchanged and the
+   protocol is the real one.
+2. **Board model (QEMU patch)** for simple on-board chips that stock QNX drivers reach over registers, I²C or
+   GPIO. Model the registers the driver uses, not the whole chip.
+3. **Library replacement (`src/shim`)** for complex coprocessors that would take too long to model (PowerVR
+   GPU, IVA-HD video, TILER, WiLink GNSS). Replace the user-space library under the same soname. `build_ifs.py`
+   adds it to `/proc/boot`, which comes first in every `LD_LIBRARY_PATH`. Forward the work to the host over the
+   GL bridge.
+4. **Binary patch** only for a check that can't be satisfied otherwise (for example, display detection over an
+   unmodelled I²C path). Keep it small, checked and commented.
+
+### GL bridge (guest libraries ↔ glhost)
+
+- Shared memory window at guest physical `0x7e000000` (16 MiB: request half, reply half at +8 MiB), registers at
+  `0x7ff00000`. The board model forwards each request to glhost over a Unix socket (`OMAP5_GLSOCK`).
+- Protocol: `src/shim/gbproto.h`. Records are `GB_HDR(op, words)`; each batch starts with `GB_CLIENT(pid)`.
+  Plain GL calls come from the `GB_PLAIN_CALLS` X-macro. To add a call or service: add an op in `gbproto.h`,
+  encode it in the shim (`gb_call` for a reply, queued otherwise), and handle it in `glhost.c`.
+- The guest is soft-float ARM: floats travel as `u32`. The firmware's libc lacks some AEABI helpers
+  (`__aeabi_i2f` and others), so don't let the compiler emit them (see `aeabi.c`, `int_to_float` in `gl.c`).
+
+### VMCU link (`vmcu.py`)
+
+- UART3 of the board (`out/vmcu.sock`), COBS-like framing, per-port credits. Ports: 0 link, 8 power/RTC,
+  24 buttons, 28 CAN signals ("CAN IL"), 33 cluster transport, 34 diagnostic transport, 38 AsBuilt OIDs,
+  63 end-of-line. Read the comments at the top of `vmcu.py` before changing the link: a missing answer tears the
+  link down, and some failures last until the next reboot.
+- CAN signals: the unit subscribes to IDs (`0x0180xxxx | CAN ID`) and sends its own. Push at most 4 changed
+  records per cycle (the unit's receive window is 8). One record per message: the unit takes each record's
+  length from its CAN database.
+- Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
+  shows live traffic (`out/can_state.json`).
+
+### AsBuilt and region
+
+- At every boot, `VS_DiagService` asks the VMCU for 115 OIDs (port 38). `vmcu.py` answers them from
+  `config/asbuilt.json` via `vmcu_oidmap.json`.
+- `SS_SetRegion` decides REGION, COUNTRY and NAVIGATION before the link is up. It reads a raw cache block at
+  `/dev/hd0` end − `0xFF400`. On a real unit the firmware keeps that block filled; in the emulator nothing
+  writes it (open question why). So `run.py` fills it with `tools/oidcache.py` before each boot. Without that, the
+  unit starts as NA without navigation.
+
+## Working with a running unit
+
+- `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gives a black
+  first boot; one more `./start.sh` fixes it.
+- Root shell: `python3 sh.py 'cmd' ...` (UART4). Commands in `/fs/mp/bin` need
+  `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Logs inside the unit: `sloginfo`.
+- Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
+  the shell. Read the disk from the host instead (`qemu-img convert` with a `json:` raw offset; add `-U` while
+  QEMU runs).
+- QEMU monitor: `python3 mon.py "info registers"`. Trace events (for example `trace-event sdcard_read_block on`)
+  print to `out/qemu.out`, and show which disk offsets the guest really reads. Guest debugging:
+  `python3 mon.py "gdbserver tcp::1234"`.
+- Screen: `touch out/glctl/glshot.req` makes glhost write `out/glctl/glshot.ppm` (800×480 RGB). Touch: send
+  `"110 X Y"` (down) and `"111 X Y"` (up) as datagrams to `out/glctl/input.sock`. GPS: `out/glctl/gps.json`.
+- Logs: `out/logs/console.log` (unit console), `glhost.log`, `vmcu.log`, `uart1.log` (raw VMCU bytes).
+- Process-matching commands (`pkill -f`) must not contain the literal script names of the emulator in their
+  own command line, or they match the shell running them. Use the patterns in `stop.sh`.
+- Don't accept the HMI's "turn on features / connectivity" dialog when testing; "Ask Me Later" is fine.
+
+## Supporting another firmware version
+
+1. Add the package name and SHA-256 to `prepare.py`. Keep the old version working: key per-version data by
+   package.
+2. Run `python3 prepare.py <package> --force`, then `tools/emmc_patch.py`. Each patch checks its original bytes. A mismatch tells
+   you which patch to port. Find the same code in the new build by its strings, its imports or a nearby unique
+   byte pattern, never by a fixed address alone.
+3. Boot-image patches in `tools/build_ifs.py` (`mount_ifs`, `disp_rsrmgr`, RAM layout) use virtual addresses:
+   port each one and update its comment.
+4. Guest libraries: rebuild with the new `libc.so.3`. If a program fails to load with a missing symbol, add the
+   function to the shim. Check `ss_launch_config.cfg` for new rows that need the runmask or `waitfor` fixes.
+5. AsBuilt: OIDs may change. Check `VS_DiagService`'s request in `out/logs/vmcu.log`. `vmcu_oidmap.json` must be
+   remapped if the OID list differs (one boot per bit: answer 0x01 for OIDs whose index has bit k set, read the
+   resulting DE bytes, and solve). `oidcache.py` finds its table by structure, so it usually needs no change.
+6. VMCU ports, message IDs and CAN IDs: compare `SS_SCM_IPC` and `VS_CANShadow` with the old build.
+7. Update the "Supported firmware" table in `README.md` only after a full boot to the HMI with touch, power
+   modes and AsBuilt working.
+
+## Adding hardware: worked approach
+
+First find how the real unit reaches the device. Look for the service in
+`/fs/mp/etc/system/config/ss_launch_config.cfg`, its device nodes (`/dev/ser*`, `/dev/i2c*`, `/dev/socket/*`,
+USB, PPS objects), and whether its state arrives as CAN signals via `VS_CANShadow`. Then choose the layer as
+described above.
+
+- **An ECU on CAN (for example a TCU / modem module, climate, parking aid):** emulate it in `vmcu.py`, like the
+  audio head unit (`AHU`) and the clock. Watch what the unit sends (CAN page, `vmcu.log`), answer with the frames
+  the real ECU would send, and decode bytes against the handler in `VS_CANShadow`. If the module also has a data
+  path (the TCU's network connection uses USB or Ethernet on some units), that is a separate task: the board
+  model has no USB yet (see "Networking" below).
+- **An I²C chip:** the board model's I²C controllers (`omap5_i2c_init`) treat every slave as a 256-byte register
+  file. Add initial register values with `OMAP5_I2C_PRESET="bus:addr:reg=val,..."` (in `run.py`) or in code, and
+  add behaviour (status bits, auto-increment) where the driver needs it, as done for the gyro and accelerometer.
+  `OMAP5_I2C_TRACE=1` logs every transfer. QNX `/dev/i2cN` is bus N+1 in the model. `OMAP5_I2C_NACK` makes an
+  address absent.
+- **A GPIO line:** `OMAP5_GPIO_PRESET="bank:bit=level"` at start, `omap5_gpio_set()` at run time (the door pin is
+  the example).
+- **A UART device:** route a free `-serial` to a Unix socket in `run.py` and write the device's side in Python,
+  as `vmcu.py` does.
+- **A coprocessor with its own firmware (DSP, Wi-Fi/BT chip, GPU):** replace the user-space library or
+  resource manager interface the apps use, and do the work on the host (`dce.c` and `agnss.c` are the models).
+- **Networking (not done):** the planned path is a USB xHCI controller in the board model plus QEMU's `usb-net`,
+  with the firmware's `devnp-usbdnet.so` in the guest. PPP over a spare UART is the fallback.
+
+Whatever you add: show its state in the web interface if a user would want to see or change it, add a row to the
+feature table in `README.md`, and say how it is implemented.
+
+## Checking your work
+
+There is no automated test suite. Verify on a running unit:
+
+1. `./install.sh <package>` still runs clean on a fresh clone (no files from `out/` needed).
+2. Boot to the HMI (second start on a new unit), check touch and the web interface.
+3. `stop.sh` shuts down gracefully ("unit powered off").
+4. Search the diff for personal data and firmware bytes before committing.

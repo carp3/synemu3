@@ -49,6 +49,14 @@ if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
     else:
         subprocess.run([qimg, 'check', '-q', '-r', 'leaks', str(state)])   # QEMU is killed, not shut down
     disk, snap = str(state), ''
+    # The unit decides region and navigation at boot from its AsBuilt cache (DPS), which nothing fills in the
+    # emulator: write it from config/asbuilt.json (tools/oidcache.py). Without it: region NA, no navigation.
+    sys.path.insert(0, str(here / 'tools'))
+    try:
+        import oidcache
+        if oidcache.seed(str(state)): print('[run] AsBuilt cache updated from config/asbuilt.json', flush=True)
+    except Exception as e:
+        print(f'[run] AsBuilt cache not updated: {e}', flush=True)
 def boot_stub(base, entry):
     """First code the CPU runs (loaded at STUB). The board has no secure monitor (EL3), so the SMC calls of the
     firmware's startup code trap as undefined instructions; the stub's vector table answers them with r0 = 0.
