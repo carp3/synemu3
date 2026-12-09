@@ -139,11 +139,16 @@ def ahu_answer():
     if not op: return
     src = r.get(0xC1, 12); prio = r.get(0xC0, 14); sysb = r.get(0xC2, 0) & 1
     resp = 4 if op in (4, 5) else 1
+    # GetAll (5) is answered as a resource update: ARResponse 4 with AROperationType 0 (inactive) and the RU fields.
+    # AudioModeResrcServer's init state (AUDIO_ST_INIT_WAIT_GETALLRESRCUP_RSP, HandleInitGetAllResrcUpResp) only
+    # takes an update whose operation type is 0; with the request's op echoed it ignores the answer, keeps asking,
+    # never requests a source, and the HMI's Audio tile stays "Loading".
+    op_field = 0 if op in (4, 5) else op
     st = 4 if op == 1 else 1                       # granted / deallocated
     if op == 1 and src in (0, 2): AHU['on'] = True         # radio (AM/FM/DAB) playing
     elif op in (2, 3): AHU['on'] = False
     if src >= 12: src = 0
-    CAN_DATA[0x1E6] = dec8([1 | op << 2 | resp << 5, src | sysb << 4, sysb | st << 1 | (prio & 15) << 4,
+    CAN_DATA[0x1E6] = dec8([1 | op_field << 2 | resp << 5, src | sysb << 4, sysb | st << 1 | (prio & 15) << 4,
                             (prio & 15) | src << 4, 0, 0, 0, 0])
     EMU.add(0x1E6); AHU['clear_at'] = time.time() + 0.4; AHU['push'] = True; r.clear()
     print(f'[vmcu] AHU: op {op} src {src} prio {prio} -> response {resp}', flush=True)

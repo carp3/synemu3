@@ -9,7 +9,9 @@ You supply the firmware: synemu3 contains no Ford software. The installer reads 
 package you downloaded, builds the emulator's disk and boot images from it on your computer, and patches what an
 emulated unit needs. The package itself is never changed.
 
-![The synemu3 web interface: the SYNC 3 home screen in the unit's bezel, with power, ignition, door and GPS controls](docs/screenshots/web-ui.png)
+![The synemu3 web interface: the SYNC 3 home screen with the navigation map at the Eiffel Tower and the demo FM station, in the unit's bezel, with power, ignition, door and GPS controls](docs/screenshots/navigation.png)
+
+The map needs the navigation map packages (see "Adding navigation maps").
 
 > synemu3 is an independent hobby and research project. It is not affiliated with or endorsed by Ford Motor
 > Company. Ford and SYNC are trademarks of Ford Motor Company.
@@ -109,15 +111,6 @@ it immediately, but loses whatever was changed since the last boot.
     it, edit the raw lines.
 - **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
   cluster.
-
-| CAN / car | AsBuilt |
-|---|---|
-| ![CAN page: car controls, frames to and from the unit, live trace](docs/screenshots/can.png) | ![AsBuilt page: APIM configuration lines with checksums, import and export](docs/screenshots/asbuilt.png) |
-
-With map packages installed (see "Limitations"), the home screen shows the navigation map at the position set
-in the GPS panel:
-
-![Home screen with the navigation map at the Eiffel Tower, and the Navigation tab in the menu](docs/screenshots/navigation.png)
 
 ### Resetting the unit
 
