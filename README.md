@@ -157,30 +157,30 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 
 | Feature | Status | How it is done |
 |---|---|---|
-| CPU, memory, interrupts, timers | Works | Board model: OMAP5432 (2 × Cortex-A15, 2 GB) in QEMU. A boot stub answers the secure-monitor calls, which the emulated board doesn't have. |
-| Boot image and kernel | Works | Original QNX boot image, with patches for RAM layout, display detection and secondary image mounting (`tools/build_ifs.py`) |
-| eMMC storage | Works | Board model: OMAP HSMMC/SDHCI controller with ADMA2 transfers. The disk is your firmware's image with a patch layer (`out/emmc.qcow2`) and the unit's own writes on top (`out/state.qcow2`). |
-| Display and graphics (Qt Quick, OpenGL ES 2.0) | Works | Library replacement: `libscreen`, `libEGL` and `libGLESv2` send OpenGL ES calls through shared memory to `bin/glhost`, which draws them with your GPU. Several apps (HMI, map) are composed by window order. There is no PowerVR GPU model. |
-| Touch screen | Works | Host renderer, then the Screen library replacement. The touch goes to the window under the finger. |
-| Display link (serializer, panel detection) | Faked | Board model I²C register presets, and a patch in `disp_rsrmgr` that reports the panel as connected |
-| Welcome animation, H.264 video | Works | Library replacement: `libdce` sends video to the host, which decodes it (VideoToolbox on macOS). `libmemmgr` replaces the TILER memory manager. |
-| Vehicle micro (VMCU): power, ignition, doors, wake/sleep | Works | Stand-in: `vmcu.py` speaks the unit's UART protocol (link setup, credits, power ports) |
-| CAN bus (car signals, clock, gear, speed) | Works | Stand-in: CAN messages travel over the VMCU link, as on a real unit. `vmcu.py` models the car and sends the frames the unit subscribes to. |
-| Instrument cluster | Partly | Stand-in: the unit's cluster messages (navigation, media, phone) are received and shown on the CAN page |
-| Faceplate buttons and knobs | Works | Stand-in: sent as the LIN button frame the faceplate would send, through the VMCU |
-| AsBuilt configuration | Works | Stand-in: `vmcu.py` answers the unit's configuration requests from `config/asbuilt.json`. A patch makes the unit ask on every boot. Before each boot, `run.py` also writes the values into the unit's own AsBuilt cache, which it reads early for region and navigation (`tools/oidcache.py`). |
-| GPS | Works | Library replacement: `libagnss` gives the navigation app the position from the web interface. The TI WiLink GNSS chip isn't emulated. |
-| Gyro and accelerometer (dead reckoning) | Works (car at rest) | Board model: I²C devices that answer like an L3G-type gyro and an ADXL345-type accelerometer, reporting no motion |
-| Door switch (GPIO) | Works | Board model: GPIO banks; the host sets the door pin |
-| Navigation and maps | Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`tools/emmc_grow.py`). Full-screen navigation can't be opened yet (see Limitations). |
-| Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
-| Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
-| Sound from the unit and microphone | Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
-| Wi-Fi | Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
-| Bluetooth and phone | Missing | |
-| USB flash drive (media) | Works | Board model: QEMU's DWC3/xHCI controller in the OMAP5 layout, with fixes in QEMU's xHCI for the stock QNX driver (register layout, command ring cycle bit, control transfers queued one stage at a time). The web interface turns a zip into a FAT32 image (`tools/usbdisk.py`) and plugs it in as a `usb-storage` device. |
-| USB phone projection (CarPlay, Android Auto) | Missing | |
-| Rear camera | Missing | |
+| CPU, memory, interrupts, timers | ✅ Works | Board model: OMAP5432 (2 × Cortex-A15, 2 GB) in QEMU. A boot stub answers the secure-monitor calls, which the emulated board doesn't have. |
+| Boot image and kernel | ✅ Works | Original QNX boot image, with patches for RAM layout, display detection and secondary image mounting (`tools/build_ifs.py`) |
+| eMMC storage | ✅ Works | Board model: OMAP HSMMC/SDHCI controller with ADMA2 transfers. The disk is your firmware's image with a patch layer (`out/emmc.qcow2`) and the unit's own writes on top (`out/state.qcow2`). |
+| Display and graphics (Qt Quick, OpenGL ES 2.0) | ✅ Works | Library replacement: `libscreen`, `libEGL` and `libGLESv2` send OpenGL ES calls through shared memory to `bin/glhost`, which draws them with your GPU. Several apps (HMI, map) are composed by window order. There is no PowerVR GPU model. |
+| Touch screen | ✅ Works | Host renderer, then the Screen library replacement. The touch goes to the window under the finger. |
+| Display link (serializer, panel detection) | ⚠️ Faked | Board model I²C register presets, and a patch in `disp_rsrmgr` that reports the panel as connected |
+| Welcome animation, H.264 video | ✅ Works | Library replacement: `libdce` sends video to the host, which decodes it (VideoToolbox on macOS). `libmemmgr` replaces the TILER memory manager. |
+| Vehicle micro (VMCU): power, ignition, doors, wake/sleep | ✅ Works | Stand-in: `vmcu.py` speaks the unit's UART protocol (link setup, credits, power ports) |
+| CAN bus (car signals, clock, gear, speed) | ✅ Works | Stand-in: CAN messages travel over the VMCU link, as on a real unit. `vmcu.py` models the car and sends the frames the unit subscribes to. |
+| Instrument cluster | ⚠️ Partly | Stand-in: the unit's cluster messages (navigation, media, phone) are received and shown on the CAN page |
+| Faceplate buttons and knobs | ✅ Works | Stand-in: sent as the LIN button frame the faceplate would send, through the VMCU |
+| AsBuilt configuration | ✅ Works | Stand-in: `vmcu.py` answers the unit's configuration requests from `config/asbuilt.json`. A patch makes the unit ask on every boot. Before each boot, `run.py` also writes the values into the unit's own AsBuilt cache, which it reads early for region and navigation (`tools/oidcache.py`). |
+| GPS | ✅ Works | Library replacement: `libagnss` gives the navigation app the position from the web interface. The TI WiLink GNSS chip isn't emulated. |
+| Gyro and accelerometer (dead reckoning) | ✅ Works (car at rest) | Board model: I²C devices that answer like an L3G-type gyro and an ADXL345-type accelerometer, reporting no motion |
+| Door switch (GPIO) | ✅ Works | Board model: GPIO banks; the host sets the door pin |
+| Navigation and maps | ⚠️ Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`tools/emmc_grow.py`). Full-screen navigation can't be opened yet (see Limitations). |
+| Radio (FM, DAB) | ⚠️ Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
+| Clock | ✅ Works | Stand-in: the car's clock CAN message, from your computer's time |
+| Sound from the unit and microphone | ✅ Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
+| Wi-Fi | ⚠️ Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
+| Bluetooth and phone | ❌ Missing | |
+| USB flash drive (media) | ✅ Works | Board model: QEMU's DWC3/xHCI controller in the OMAP5 layout, with fixes in QEMU's xHCI for the stock QNX driver (register layout, command ring cycle bit, control transfers queued one stage at a time). The web interface turns a zip into a FAT32 image (`tools/usbdisk.py`) and plugs it in as a `usb-storage` device. |
+| USB phone projection (CarPlay, Android Auto) | ❌ Missing | |
+| Rear camera | ❌ Missing | |
 
 ## Limitations
 
