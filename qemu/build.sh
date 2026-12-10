@@ -40,9 +40,11 @@ fi
 B=$WORK/build-$VER
 mkdir -p "$B"
 if [[ ! -f $B/build.ninja ]]; then
-  (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt \
+  (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt --enable-slirp \
      --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
      --disable-guest-agent --disable-rust)
+elif ! grep -qx '#define CONFIG_SLIRP 1' "$B/config-host.h"; then
+  "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
 fi
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 ninja -C "$B" -j "$JOBS" qemu-system-arm qemu-img qemu-io

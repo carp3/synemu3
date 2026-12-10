@@ -89,6 +89,20 @@ env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBI
            # bit0 link detect, bit2 PCLK detect -> display link up
            OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))
 if a.trace: env['OMAP5_TRACE'] = '1'
+wifi_net = out / 'wifi-net.sock'
+net_help = subprocess.run([a.qemu, '-M', 'none', '-netdev', 'help'], capture_output=True, text=True, check=False)
+netdevs = (net_help.stdout + net_help.stderr).split()
+wifi_network = []
+if 'user' in netdevs and 'stream' in netdevs:
+    wifi_net.unlink(missing_ok=True)
+    wifi_network = [
+        '-netdev', 'user,id=wifi-uplink,ipv6=off',
+        '-netdev', f'stream,id=wifi-frames,server=on,addr.type=unix,addr.path={wifi_net}',
+        '-netdev', 'hubport,id=wifi-hub-uplink,hubid=97,netdev=wifi-uplink',
+        '-netdev', 'hubport,id=wifi-hub-frames,hubid=97,netdev=wifi-frames',
+    ]
+else:
+    print('[run] Wi-Fi internet access requires the QEMU build from ./install.sh', flush=True)
 cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,thread=multi',
        '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
        '-display', 'none', '-monitor', f'unix:{out/"monitor.sock"},server=on,wait=off', '-nic', 'none', '-no-reboot',
@@ -98,6 +112,6 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,th
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',
-       '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + a.extra
+       '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + wifi_network + a.extra
 print(' '.join(cmd), flush=True)
 os.execvpe(cmd[0], cmd, env)

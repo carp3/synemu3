@@ -16,6 +16,9 @@ CHANNEL = 1
 BROADCAST = b'\xff' * 6
 CCMP = b'\x00\x0f\xac\x04'
 PSK = b'\x00\x0f\xac\x02'
+RATES = b'\x01\x04\x82\x84\x8b\x96'
+HEADER = struct.Struct('<HH6s6s6sH')
+LLC_SNAP = b'\xaa\xaa\x03\x00\x00\x00'
 
 
 @dataclass(frozen=True)
@@ -44,18 +47,39 @@ class AccessPoint:
         return b'\x02' + hashlib.sha256(self.ssid.encode('utf-8')).digest()[:5]
 
     def beacon(self, timestamp, sequence):
-        header = struct.pack('<HH6s6s6sH', 0x80, 0, BROADCAST, self.bssid, self.bssid, sequence << 4)
+        header = HEADER.pack(0x80, 0, BROADCAST, self.bssid, self.bssid, sequence << 4)
         capability = 1 | (0x10 if self.pmk else 0)  # ESS and, for WPA2, privacy
         fixed = struct.pack('<QHH', timestamp, 100, capability)
         ssid = self.ssid.encode('utf-8')
-        rates = b'\x01\x04\x82\x84\x8b\x96'
         ds_parameters = bytes([3, 1, CHANNEL])
         rsn = b''
         if self.pmk:
             # RSN version 1, one CCMP pairwise cipher, one PSK AKM, no optional capabilities.
             suites = struct.pack('<H4sH4sH4sH', 1, CCMP, 1, CCMP, 1, PSK, 0)
             rsn = bytes([48, len(suites)]) + suites
-        return header + fixed + bytes([0, len(ssid)]) + ssid + rates + ds_parameters + rsn
+        return header + fixed + bytes([0, len(ssid)]) + ssid + RATES + ds_parameters + rsn
+
+    def management_reply(self, subtype, station, sequence, body):
+        return HEADER.pack(subtype, 0, station, self.bssid, self.bssid, sequence << 4) + body
+
+    def downlink(self, ethernet, sequence):
+        destination, source = ethernet[:6], ethernet[6:12]
+        header = HEADER.pack(0x0208, 0, destination, self.bssid, source, sequence << 4)
+        return header + LLC_SNAP + ethernet[12:]
+
+
+def station_ethernet(frame, control, station, destination):
+    """Convert a plain 802.11 frame sent to the AP into Ethernet II."""
+    if control & 0x430F != 0x0108:
+        return None
+    qos = bool(control & 0x80)
+    offset = HEADER.size + (2 if qos else 0)
+    if qos and control & 0x8000:
+        offset += 4
+    payload = frame[offset:]
+    if len(payload) < 8 or not payload.startswith(LLC_SNAP):
+        return None
+    return destination + station + payload[6:]
 
 
 def load_access_points(path=AP_FILE):

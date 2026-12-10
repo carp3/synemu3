@@ -34,7 +34,7 @@ for t in curl patch shasum; do
   if command -v $t >/dev/null; then ok "$t"; else bad "$t"; missing=1; fi
 done
 
-BREW_PKGS=(glib pixman dtc pkgconf ninja lld)
+BREW_PKGS=(glib pixman dtc pkgconf ninja lld libslirp)
 need_brew=()
 if command -v brew >/dev/null; then
   for p in "${BREW_PKGS[@]}"; do
@@ -55,7 +55,8 @@ export PATH="$(brew --prefix)/bin:$(brew --prefix lld)/bin:$PATH"
 export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
 echo
-if [[ -x bin/qemu-system-arm && -x bin/qemu-img && -x bin/qemu-io && ! qemu/synemu3-qemu-11.1.2.patch -nt bin/qemu-system-arm ]]; then
+if [[ -x bin/qemu-system-arm && -x bin/qemu-img && -x bin/qemu-io &&
+      ! qemu/synemu3-qemu-11.1.2.patch -nt bin/qemu-system-arm && ! qemu/build.sh -nt bin/qemu-system-arm ]]; then
   ok "QEMU already built (delete bin/qemu-system-arm to rebuild)"
 else
   echo "Building QEMU (downloads the QEMU 11.1.2 source from download.qemu.org, about 140 MB, plus a few small Python build packages from PyPI; takes a few minutes)"

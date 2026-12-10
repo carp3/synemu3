@@ -15,11 +15,12 @@ flags bit 0: incrementing address (CMD53), bit 1: CMD52 (single byte).
 
 Only the Python standard library is used.
 """
-import argparse, json, os, socket, struct, time
+import argparse, json, os, select, socket, struct, time
 from collections import deque
 from pathlib import Path
 
-from wifi_ap import CHANNEL, load_access_points
+from wifi_ap import CHANNEL, HEADER, RATES, load_access_points, station_ethernet
+from wifi_network import EthernetStream
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -81,30 +82,42 @@ CMD_MBOX = 0xB00404
 EVENT_MBOX = 0xB00C04
 EVENT_MBOX_SIZE = 180
 EVENT_SCAN_COMPLETE = 1 << 8
+EVENT_REMAIN_ON_CHANNEL = 1 << 18
 EVENT_REG_DOMAIN_COMPLETE = 1 << 19        # WL18xx DFS channel configuration completed
 # Version the firmware reports in its static data. It matches the firmware_ti18xx.bin of NU5T-14G381-AD.
 FW_VERSION = b'Rev 8.9.0.0.79'
 ACX_EVENT_MAILBOX_MASK = 0x11
+ACX_MEM_MAP = 0x04
+PACKET_RAM = 0xB02000
+TX_BLOCKS = 128
+RX_BLOCKS = 128
 
 # SDIO function 2 host window: partition registers and the sleep (ELP) register
 PART_REGS = 0x1FFC0                          # size0, start0, size1, start1, size2, start2, start3
 ELP_CTRL = 0x1FFFC                           # written through function 0 by the TI driver
 ELP_WAKE = 1 << 0
 ELP_WLAN_READY = 1 << 1
-RX_FIFO = 0xC00018
+DATA_FIFO = 0xC00018
 RX_SLOTS = 32
 RX_BLOCK_SIZE = 256
 RX_CLASS_BEACON = 4                        # beacon or probe response
+RX_CLASS_MANAGEMENT = 1
+RX_CLASS_DATA = 2
 RX_SCAN_RESULT = 4 << 3                     # one-shot scan tag in the QNX RX status byte
 RX_DESCRIPTOR = struct.Struct('<HBBBBbBIBBBB')
+TX_DESCRIPTOR = struct.Struct('<HBBIHHBBBB')
+TX_RESULT_SLOTS = 33
+TX_UNPADDED = 0x80
+AC_FOR_TID = (2, 3, 3, 2, 1, 1, 0, 0)
 
 
 class Chip:
     """WL18xx as seen from the host bus. Host addresses are translated through the four partitions the driver
     programs at 0x1FFC0 into chip addresses; chip memory is sparse."""
 
-    def __init__(self, trace):
+    def __init__(self, trace, ethernet=None):
         self.trace = trace
+        self.ethernet = ethernet
         self.pages = {}                      # chip address >> 12 -> bytearray(4096)
         self.part = [0] * 8                  # raw partition registers
         self.elp = 0
@@ -119,9 +132,22 @@ class Chip:
         self.active_event_slot = None
         self.command_event = None
         self.roles = set()
+        self.access_points = {}
+        self.ap = None
+        self.station = None
+        self.station_role = None
+        self.link_id = 0
+        self.associated = False
+        self.sequence = 0
         self.rx_count = 0
         self.rx_descriptors = [0] * RX_SLOTS
         self.rx_fifo = bytearray()
+        self.tx_fifo = bytearray()
+        self.tx_index = 0
+        self.tx_results = bytearray(TX_RESULT_SLOTS)
+        self.released_blocks = 0
+        self.released_packets = bytearray(4)
+        self.released_links = bytearray(16)
         self.last_read = None
         self.last_part = None
         for a, v in TOP_DEFAULTS.items():
@@ -234,6 +260,15 @@ class Chip:
         if acx == ACX_EVENT_MAILBOX_MASK and length >= 4:
             self.event_mask = self.rd32(CMD_MBOX + 8)
 
+    def cmd_1(self):
+        acx = int.from_bytes(self.mem_read(CMD_MBOX + 4, 2), 'little')
+        if acx == ACX_MEM_MAP:
+            layout = bytearray(96)
+            struct.pack_into('<II', layout, 48, PACKET_RAM,
+                             PACKET_RAM + (TX_BLOCKS + RX_BLOCKS) * RX_BLOCK_SIZE)
+            struct.pack_into('<II', layout, 72, TX_BLOCKS, RX_BLOCKS)
+            self.mem_write(CMD_MBOX + 4, struct.pack('<HH', acx, len(layout)) + layout)
+
     def cmd_7(self):
         role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
         if role_id not in self.roles:
@@ -244,6 +279,7 @@ class Chip:
                 access_points = load_access_points()
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 log(f'unable to load access points: {type(exc).__name__}')
+            self.access_points = {ap.bssid: ap for ap in access_points}
             for access_point in access_points:
                 self.queue_beacon(access_point)
         self.complete_with_event(EVENT_SCAN_COMPLETE, bytes([len(access_points)]))
@@ -253,7 +289,29 @@ class Chip:
         self.roles.add(self.mem_read(CMD_MBOX + 4, 1)[0])
 
     def cmd_40(self):
-        self.roles.discard(self.mem_read(CMD_MBOX + 4, 1)[0])
+        role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
+        self.roles.discard(role_id)
+        if self.station_role == role_id:
+            self.clear_association()
+
+    def cmd_32(self):
+        role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
+        if role_id not in self.roles or role_id >= 16:
+            return self.CMD_STATUS_INVALID_PARAM
+        # QNX's event mailbox places the remain-on-channel role bitmap at byte 24.
+        self.complete_with_event(EVENT_REMAIN_ON_CHANNEL, bytes(20) + struct.pack('<H', 1 << role_id))
+
+    def cmd_41(self):
+        body = self.mem_read(CMD_MBOX + 4, 12)
+        ap = self.access_points.get(body[4:10])
+        if ap and not ap.pmk:
+            if ap != self.ap:
+                self.clear_association()
+            self.ap, self.station_role, self.link_id = ap, body[0], body[10]
+
+    def cmd_42(self):
+        if self.station_role == self.mem_read(CMD_MBOX + 4, 1)[0]:
+            self.clear_association()
 
     def cmd_60(self):
         # Send completion after the driver fetches the command response. The
@@ -291,18 +349,112 @@ class Chip:
 
     def fw_status(self, n):
         """The part of the firmware status block after the interrupt word (counters, RX descriptors)."""
-        status = struct.pack('<B3x32I', self.rx_count, *self.rx_descriptors)
-        return status.ljust(n, b'\0')[:n]
+        status = bytearray(236)
+        struct.pack_into('<B3x32I', status, 4, self.rx_count, *self.rx_descriptors)
+        struct.pack_into('<II', status, 0x94, self.released_blocks, TX_BLOCKS)
+        status[0x9c:0xa0] = self.released_packets
+        status[0xa0:0xb0] = self.released_links
+        status[0xb8] = self.tx_index
+        status[0xb9:0xda] = self.tx_results
+        # TX thresholds the driver applies per link (AC, power save, suspended, slow/fast priority, slow/fast
+        # stop). Left at zero, every link may queue zero packets and nothing is ever sent.
+        status[0xe0:0xe7] = bytes((64, 3, 3, 10, 10, 32, 32))
+        return bytes(status[4:]).ljust(n, b'\0')[:n]
+
+    def next_sequence(self):
+        sequence = self.sequence
+        self.sequence = (sequence + 1) & 0xfff
+        return sequence
 
     def queue_beacon(self, access_point):
+        frame = access_point.beacon(time.monotonic_ns() // 1000, self.next_sequence())
+        self.queue_receive(frame, RX_CLASS_BEACON, 0, RX_SCAN_RESULT)
+
+    def queue_receive(self, frame, packet_class, link_id, status=0):
+        if len(self.rx_fifo) >= RX_SLOTS * RX_BLOCK_SIZE:
+            return False
         now = time.monotonic_ns() // 1000
-        frame = access_point.beacon(now, self.rx_count)
         length = RX_DESCRIPTOR.size + len(frame)
-        descriptor = RX_DESCRIPTOR.pack(length, RX_SCAN_RESULT, 0, 14, CHANNEL, -42, 70,
-                                        now & 0xffffffff, RX_CLASS_BEACON, 0, 0, 0)
+        descriptor = RX_DESCRIPTOR.pack(length, status, 0, 14, CHANNEL, -42, 70,
+                                        now & 0xffffffff, packet_class, link_id, 0, 0)
         self.rx_fifo.extend(descriptor + frame + bytes(-length % RX_BLOCK_SIZE))
         self.rx_descriptors[self.rx_count % RX_SLOTS] = length << 8
         self.rx_count = (self.rx_count + 1) & 0xff
+        return True
+
+    def clear_association(self):
+        self.ap = self.station = self.station_role = None
+        self.associated = False
+
+    def transmit(self, data):
+        self.tx_fifo.extend(data)
+        while len(self.tx_fifo) >= TX_DESCRIPTOR.size:
+            length, blocks, control, _, _, _, packet_id, tid, link_id, _ = TX_DESCRIPTOR.unpack_from(self.tx_fifo)
+            if not TX_DESCRIPTOR.size + HEADER.size <= length <= 4096:
+                if self.trace:
+                    log(f'invalid TX descriptor length {length}, transfer {len(self.tx_fifo)}')
+                self.tx_fifo.clear()
+                return
+            alignment = 4 if control & TX_UNPADDED else RX_BLOCK_SIZE
+            end = length + (-length % alignment)
+            if len(self.tx_fifo) < end:
+                return
+            frame = bytes(self.tx_fifo[TX_DESCRIPTOR.size:length])
+            del self.tx_fifo[:end]
+            success = self.transmit_frame(frame, link_id)
+            self.tx_results[self.tx_index] = (packet_id & 0x7f) | (0 if success else 0x80)
+            self.tx_index = (self.tx_index + 1) % TX_RESULT_SLOTS
+            self.released_blocks = (self.released_blocks + blocks) & 0xffffffff
+            ac = AC_FOR_TID[tid & 7]
+            self.released_packets[ac] = (self.released_packets[ac] + 1) & 0xff
+            if link_id < len(self.released_links):
+                self.released_links[link_id] = (self.released_links[link_id] + 1) & 0xff
+            self.raise_intr(INTR_DATA)
+
+    def transmit_frame(self, frame, link_id):
+        control, _, receiver, sender, address3, _ = HEADER.unpack_from(frame)
+        subtype = control & 0x00fc
+        ap = self.access_points.get(receiver)
+        if self.trace:
+            log(f'TX subtype {subtype:#04x}, link {link_id}, size {len(frame)}')
+        if not ap or ap.pmk:
+            return False
+        body = frame[HEADER.size:]
+        if subtype == 0xb0 and len(body) >= 6 and body[:4] == b'\0\0\1\0':
+            self.ap, self.station, self.link_id = ap, sender, link_id
+            self.associated = False
+            reply = ap.management_reply(0xb0, sender, self.next_sequence(), struct.pack('<HHH', 0, 2, 0))
+        elif ap == self.ap and sender == self.station:
+            if subtype in (0x00, 0x20):
+                reply_body = struct.pack('<HHH', 1, 0, 0xc001) + RATES
+                reply = ap.management_reply(subtype + 0x10, sender, self.next_sequence(), reply_body)
+                self.associated = True
+                self.link_id = link_id
+                log('station associated to an open access point')
+            elif subtype in (0xa0, 0xc0):
+                self.clear_association()
+                return True
+            else:
+                ethernet = station_ethernet(frame, control, sender, address3)
+                if self.associated and ethernet and self.ethernet:
+                    self.link_id = link_id
+                    self.ethernet.send(ethernet.ljust(60, b'\0'))
+                    return True
+                return False
+        else:
+            return False
+        return self.queue_receive(reply, RX_CLASS_MANAGEMENT, link_id)
+
+    def receive_ethernet(self, ethernet):
+        destination = ethernet[:6]
+        if not self.associated or (destination != self.station and not destination[0] & 1):
+            return
+        if self.queue_receive(self.ap.downlink(ethernet, self.next_sequence()), RX_CLASS_DATA, self.link_id):
+            interrupt = INTR_DATA
+            if not self.elp & ELP_WLAN_READY:
+                self.elp = ELP_WAKE | ELP_WLAN_READY
+                interrupt |= INTR_HW_AVAILABLE
+            self.raise_intr(interrupt)
 
     def raise_intr(self, bits):
         self.pending |= bits
@@ -321,7 +473,7 @@ class Chip:
             out = b''.join(struct.pack('<I', self.part[(addr - PART_REGS) // 4 + i]) for i in range((n + 3) // 4))[:n]
         else:
             a = self.translate(addr)
-            if a == RX_FIFO:
+            if a == DATA_FIFO:
                 out = bytes(self.rx_fifo[:n]).ljust(n, b'\0')
                 del self.rx_fifo[:n]
             elif a == INTR_CLEAR and n > 4:   # firmware status block: interrupt cause, then counters
@@ -363,6 +515,9 @@ class Chip:
                 log('partitions: ' + ', '.join(f'{p[2*k+1]:08x}+{p[2*k]:x}' for k in range(3)) + f', {p[6]:08x}')
             return
         a = self.translate(addr)
+        if a == DATA_FIFO:
+            self.transmit(data)
+            return
         if self.trace and REGS <= a < CMD_MBOX and len(data) == 4:
             log(f'W {a:08x} {len(data):5d}: {struct.unpack("<I", data)[0]:#010x}')
         if len(data) == 4 and a >= REGS and self.reg_write(a, struct.unpack('<I', data)[0]):
@@ -387,7 +542,26 @@ def recvn(s, n):
     return bytes(b)
 
 
-def serve(path, chip_factory):
+CONTROL = OUT / 'wilink_ctl'
+
+
+def control(chip):
+    """Debugging aid: lines in out/wilink_ctl, read once and removed. 'event <vector> [payload hex]' publishes a
+    firmware event, for example 'event 0x100 00' (scan complete, no results)."""
+    try:
+        lines = CONTROL.read_text().splitlines()
+        CONTROL.unlink()
+    except OSError:
+        return
+    for line in lines:
+        word = line.split()
+        if len(word) >= 2 and word[0] == 'event' and chip.running:
+            chip.events.append((int(word[1], 0), bytes.fromhex(''.join(word[2:]))))
+            chip.publish_event()
+            log('control:', line)
+
+
+def serve(path, net_path, trace):
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -397,10 +571,24 @@ def serve(path, chip_factory):
     while True:
         c, _ = srv.accept()
         log('QEMU connected')
-        chip = chip_factory()                # a new boot: the chip starts from power-on
+        ethernet = EthernetStream(net_path)
+        chip = Chip(trace, ethernet)         # a new boot: the chip starts from power-on
         chip.sock = c
         try:
             while True:
+                ethernet.connect()
+                uplink = ethernet.sock
+                read_sockets = [c, uplink] if uplink else [c]
+                write_sockets = [uplink] if uplink and ethernet.outgoing else []
+                readable, writable, _ = select.select(read_sockets, write_sockets, [], 1.0)
+                if uplink in writable:
+                    ethernet.flush()
+                if uplink in readable and ethernet.sock:
+                    for frame in ethernet.receive():
+                        chip.receive_ethernet(frame)
+                control(chip)
+                if c not in readable:
+                    continue
                 t, fn, flags, _, addr, n = HDR.unpack(recvn(c, HDR.size))
                 if t == READ:
                     data = chip.read(fn, addr, n, flags & 1 or flags & 2)
@@ -411,7 +599,7 @@ def serve(path, chip_factory):
                 elif t == RESET:              # SDIO CMD0: the driver power-cycled the chip
                     if chip.line:
                         chip.irq(False)
-                    chip = chip_factory()
+                    chip = Chip(trace, ethernet)
                     chip.sock = c
                     log('chip reset')
                     c.sendall(HDR.pack(RESET_OK, 0, 0, 0, 0, 0))
@@ -419,6 +607,8 @@ def serve(path, chip_factory):
                     log('unknown message', t)
         except (ConnectionError, OSError) as e:
             log('QEMU disconnected', e)
+        finally:
+            ethernet.close()
             c.close()
 
 
@@ -426,6 +616,7 @@ T0 = time.time()
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--sock', default=str(OUT / 'wifi.sock'))
+    ap.add_argument('--net-sock', default=str(OUT / 'wifi-net.sock'))
     ap.add_argument('--trace', action='store_true', help='log every register access')
     a = ap.parse_args()
-    serve(a.sock, lambda: Chip(a.trace))
+    serve(a.sock, a.net_sock, a.trace)

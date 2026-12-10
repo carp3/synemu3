@@ -112,7 +112,10 @@ it immediately, but loses whatever was changed since the last boot.
 - **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
   cluster.
 - **Wi-Fi** (link at the top): configure virtual access points by SSID and optional WPA2 passphrase. The
-  networks appear in SYNC scans on 2.4 GHz channel 1. Association and internet access are in development.
+  networks appear in SYNC scans on 2.4 GHz channel 1. To put the unit on the internet through an open access
+  point (no passphrase), run `python3 wifi_connect.py [SSID]` once the unit has booted. It connects with the
+  unit's own Wi-Fi software and gets an address from QEMU's user network (the unit is `10.0.2.15`, behind your
+  computer's connection). Connecting from the SYNC screen and WPA2 connections are not done yet.
 
 ### Resetting the unit
 
@@ -147,7 +150,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 |---|---|---|
 | CPU, memory, interrupts, timers | Works | Board model: OMAP5432 (2 × Cortex-A15, 2 GB) in QEMU. A boot stub answers the secure-monitor calls, which the emulated board doesn't have. |
 | Boot image and kernel | Works | Original QNX boot image, with patches for RAM layout, display detection and secondary image mounting (`tools/build_ifs.py`) |
-| eMMC storage | Works | Board model: OMAP HSMMC/SDHCI controller. The disk is your firmware's image with a patch layer (`out/emmc.qcow2`) and the unit's own writes on top (`out/state.qcow2`). |
+| eMMC storage | Works | Board model: OMAP HSMMC/SDHCI controller with ADMA2 transfers. The disk is your firmware's image with a patch layer (`out/emmc.qcow2`) and the unit's own writes on top (`out/state.qcow2`). |
 | Display and graphics (Qt Quick, OpenGL ES 2.0) | Works | Library replacement: `libscreen`, `libEGL` and `libGLESv2` send OpenGL ES calls through shared memory to `bin/glhost`, which draws them with your GPU. Several apps (HMI, map) are composed by window order. There is no PowerVR GPU model. |
 | Touch screen | Works | Host renderer, then the Screen library replacement. The touch goes to the window under the finger. |
 | Display link (serializer, panel detection) | Faked | Board model I²C register presets, and a patch in `disp_rsrmgr` that reports the panel as connected |
@@ -164,7 +167,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
 | Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
-| Wi-Fi | Scanning | The stock QNX driver finds configured access points over the emulated SDIO link. |
+| Wi-Fi | Internet through an open access point (`wifi_connect.py`) | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Sometimes the driver restarts the chip during a slow boot and its scans then stay stuck until the next start. |
 | Bluetooth and phone | Missing | |
 | USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
 | Rear camera | Missing | |
@@ -172,7 +175,8 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 ## Limitations
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
-- No phone, Bluetooth, USB media, Wi-Fi network connections, CarPlay/Android Auto, camera or sound output from the unit itself yet.
+- No phone, Bluetooth, USB media, CarPlay/Android Auto, camera or sound output from the unit itself yet. Wi-Fi
+  connects only through `wifi_connect.py` and only to open access points.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
   matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
   the home screen, but switching screens (Navigation, Audio) often stalls on a new unit.

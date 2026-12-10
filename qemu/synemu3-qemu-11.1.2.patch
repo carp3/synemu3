@@ -58,7 +58,25 @@
  static void sd_response_r6_make(SDState *sd, uint8_t *response)
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
-@@ -355,11 +355,18 @@
+@@ -346,6 +346,17 @@
+     request.cmd = s->cmdreg >> 8;
+     request.arg = s->argument;
+ 
++    if ((s->trnmod & SDHC_TRNS_ACMD23) && (request.cmd == 18 || request.cmd == 25)) {
++        /* Auto CMD23 (SDHCI v3): SET_BLOCK_COUNT with Argument 2 (offset 0, shared with the SDMA address) before
++         * a multiple-block command. The QNX OMAP driver relies on it in ADMA mode; without it the card stays in
++         * its data state and the next command times out. */
++        SDRequest set_count = { .cmd = 23, .arg = s->sdmasysad };
++        uint8_t unused[16];
++
++        trace_sdhci_send_command(set_count.cmd, set_count.arg);
++        sdbus_do_command(&s->sdbus, &set_count, unused, sizeof(unused));
++    }
++
+     trace_sdhci_send_command(request.cmd, request.arg);
+     rlen = sdbus_do_command(&s->sdbus, &request, response, sizeof(response));
+ 
+@@ -355,11 +366,18 @@
              s->rspreg[1] = s->rspreg[2] = s->rspreg[3] = 0;
              trace_sdhci_response4(s->rspreg[0]);
          } else if (rlen == 16) {
@@ -82,7 +100,7 @@
              trace_sdhci_response16(s->rspreg[3], s->rspreg[2],
                                     s->rspreg[1], s->rspreg[0]);
          } else {
-@@ -1543,6 +1550,8 @@
+@@ -1543,6 +1561,8 @@
  
  static const Property sdhci_sysbus_properties[] = {
      DEFINE_SDHCI_COMMON_PROPERTIES(SDHCIState),
@@ -91,6 +109,17 @@
      DEFINE_PROP_BOOL("pending-insert-quirk", SDHCIState, pending_insert_quirk,
                       false),
      DEFINE_PROP_LINK("dma", SDHCIState,
+--- a/hw/sd/sdhci-internal.h
++++ b/hw/sd/sdhci-internal.h
+@@ -46,7 +46,7 @@
+ #define SDHC_TRNS_ACMD23               0x0008 /* since v3 */
+ #define SDHC_TRNS_READ                 0x0010
+ #define SDHC_TRNS_MULTI                0x0020
+-#define SDHC_TRNMOD_MASK               0x0037
++#define SDHC_TRNMOD_MASK               0x003f  /* with Auto CMD23 (bit 3) */
+ 
+ /* R/W Command Register 0x0 */
+ #define SDHC_CMDREG                    0x0E
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
 @@ -94,7 +94,8 @@
@@ -119,9 +148,9 @@
          return ts.tv_sec * 1000000000LL + ts.tv_nsec;
      } else {
          /* XXX: using gettimeofday leads to problems if the date
---- /dev/null
+--- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,731 @@
+@@ -0,0 +1,772 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -653,7 +682,7 @@
 +{
 +    OmapGpio *s = opaque; uint32_t v = val;
 +    if (gpio_trace < 0) gpio_trace = getenv("OMAP5_GPIO_TRACE") != NULL;
-+    if (gpio_trace && off != G_ST0 && off != G_ST1) fprintf(stderr, "[gpio%d] wr %03x = %08x\n", s->bank, (unsigned)off, v);
++    if (gpio_trace && ((off != G_ST0 && off != G_ST1) || s->bank == 1)) fprintf(stderr, "[gpio%d] wr %03x = %08x\n", s->bank, (unsigned)off, v);
 +    switch (off) {
 +    case G_RAW0: case G_RAW1: s->raw |= v; break;
 +    case G_ST0: case G_ST1: s->raw &= ~v; break;
@@ -678,6 +707,43 @@
 +    .endianness = DEVICE_LITTLE_ENDIAN,
 +    .valid.min_access_size = 1, .valid.max_access_size = 4,
 +};
++/* OMAP HSMMC wrapper registers below the SDHCI bank (HL_REV, HL_HWINFO, SYSCONFIG, SYSSTATUS, ...). The QNX
++ * driver reads HL_HWINFO to learn whether the controller has its ADMA master (MADMA_EN, bit 0); without it the
++ * driver moves every word through the data port, which is slow under emulation. OMAP5_MMC_TRACE=1 logs accesses. */
++typedef struct HsmmcWrap { MemoryRegion mmio; uint32_t reg[0x200 / 4]; } HsmmcWrap;
++static int mmc_trace = -1;
++static uint64_t hsmmc_wrap_read(void *opaque, hwaddr off, unsigned size)
++{
++    HsmmcWrap *s = opaque; uint32_t v;
++    switch (off) {
++    case 0x000: v = 0x40301b00; break;                 /* HL_REV */
++    case 0x004: v = getenv("OMAP5_MMC_NOADMA") ? 0 : 0x00000001; break;  /* HL_HWINFO: MADMA_EN */
++    case 0x114: v = 1; break;                          /* SYSSTATUS: RESETDONE */
++    default: v = s->reg[off / 4]; break;
++    }
++    if (mmc_trace < 0) mmc_trace = getenv("OMAP5_MMC_TRACE") != NULL;
++    if (mmc_trace) fprintf(stderr, "[mmc2w] rd %03x = %08x\n", (unsigned)off, v);
++    return v;
++}
++static void hsmmc_wrap_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    HsmmcWrap *s = opaque;
++    if (mmc_trace < 0) mmc_trace = getenv("OMAP5_MMC_TRACE") != NULL;
++    if (mmc_trace) fprintf(stderr, "[mmc2w] wr %03x = %08x\n", (unsigned)off, (uint32_t)val);
++    s->reg[off / 4] = val & ~(off == 0x110 ? 2u : 0u);  /* SYSCONFIG.SOFTRESET completes at once */
++}
++static const MemoryRegionOps hsmmc_wrap_ops = {
++    .read = hsmmc_wrap_read, .write = hsmmc_wrap_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 1, .valid.max_access_size = 4,
++};
++static void hsmmc_wrapper_init(MemoryRegion *sysmem, hwaddr base)
++{
++    HsmmcWrap *s = g_new0(HsmmcWrap, 1);
++    memory_region_init_io(&s->mmio, NULL, &hsmmc_wrap_ops, s, "omap5.hsmmc-wrap", 0x200);
++    memory_region_add_subregion(sysmem, base, &s->mmio);
++}
++
 +static void omap5_gpio_init(MemoryRegion *sysmem, qemu_irq *pic)
 +{
 +    static const struct { hwaddr base; int irq; } b[9] = { {0, 0},
@@ -775,7 +841,8 @@
 +    omap5_i2c_init(sysmem, pic);
 +    omap5_gpio_init(sysmem, pic);
 +
-+    /* MMC2 on the Ford APIM exposes an SDHCI register bank at +0x200. */
++    /* MMC2 on the Ford APIM exposes an SDHCI register bank at +0x200; below it sit the OMAP wrapper registers. */
++    hsmmc_wrapper_init(sysmem, 0x480b4000);
 +    DriveInfo *drive = drive_get(IF_SD, 0, 0);
 +    if (drive) {
 +        DeviceState *host = qdev_new(TYPE_SYSBUS_SDHCI);
@@ -784,7 +851,10 @@
 +
 +        qdev_prop_set_uint8(host, "sd-spec-version", 3);
 +        qdev_prop_set_bit(host, "omap-response-alignment", true);
-+        qdev_prop_set_uint64(host, "capareg", 0x04283280);
++        /* SDMA (bit 22) and ADMA2 (bit 19): the QNX driver uses DMA only if bit 22 is set, and ADMA2 if HL_HWINFO
++         * also reports the ADMA master (see hsmmc_wrapper_init). Without them every block goes through the data port,
++         * which keeps one guest CPU busy for most of the boot. */
++        qdev_prop_set_uint64(host, "capareg", 0x04683280);
 +        sysbus_realize_and_unref(host_bus, &error_fatal);
 +        sysbus_mmio_map(host_bus, 0, 0x480b4200);
 +        sysbus_connect_irq(host_bus, 0, pic[86]);
@@ -853,7 +923,7 @@
 +    type_register_static(&omap5_uevm_info);
 +}
 +type_init(omap5_uevm_register)
---- /dev/null
+--- a/hw/arm/omap5-wlan.c
 +++ b/hw/arm/omap5-wlan.c
 @@ -0,0 +1,603 @@
 +/*

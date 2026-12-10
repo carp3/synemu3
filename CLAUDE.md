@@ -35,7 +35,8 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI fixes |
-| `wilink.py` | WL18xx Wi-Fi firmware interface behind QEMU's MMC3 SDIO card |
+| `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
+| `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
@@ -94,9 +95,33 @@ Pick the lowest layer that is still simple, in this order:
 - The model signals hardware available when the running chip wakes through the ELP register. It handles role
   enable and disable and puts scan results in the RX FIFO with the QNX one-shot scan tag.
 - The Wi-Fi page writes `out/wifi-aps.json`. `wifi_ap.py` builds open and WPA2-Personal beacons from those settings
-  and derives the PMK when saving a passphrase. Association, key exchange, and data transfer are pending.
-- Use `OMAP5_WLTRACE=1 WILINK_TRACE=1 ./start.sh` to trace the SDIO commands and firmware mailbox. The logs are
-  `out/qemu.out` and `out/logs/wilink.log`.
+  and derives the PMK when saving a passphrase. WPA2 key exchange is not done.
+- Open networks work end to end. The model answers authentication and association itself, converts the station's
+  802.11 data frames to Ethernet and back, and `wifi_network.py` carries them over `out/wifi-net.sock` to a QEMU
+  `stream` netdev on a hub with `-netdev user` (`run.py`; QEMU needs slirp, see `qemu/build.sh`).
+  `wifi_connect.py` drives the unit's `wpa_cli` and `dhcp.client` through the shell. ICMP beyond the gateway is not
+  forwarded by user networking; test with TCP.
+- The FW status block must carry the per-link TX thresholds (bytes 0xe0..0xe6). Left at zero, the driver lets
+  every link queue zero packets and never transmits a data or management frame.
+- The driver's command timeout is 15 s; after it, the driver resets the chip. During a slow boot its worker
+  thread can be starved long enough for this (the very first command after the firmware starts is the usual one).
+  The driver recovers, but a scan requested meanwhile stays queued forever (`wpa_state=SCANNING`, `wpa_cli scan`
+  says OK, no command 7 reaches the model). Restarting the unit clears it. The eMMC ADMA fix made this rarer.
+- `NET_WifiConnectionMgr` only scans on its own when the gear changes into park from a known gear (CAN 0x109,
+  read in `WifiGearPosCB`). The value layout `vmcu.py` sends for 0x109 has not been verified, so the manager logs
+  "Skip SCAN due to unknown gear pos" at boot. The supplicant's own scans are not affected.
+- Debugging: `WILINK_TRACE=1` logs register reads (it slows the model enough to cause the restarts above);
+  `OMAP5_WLTRACE=1` traces SDIO in QEMU; lines `event <vector> [payload hex]` in `out/wilink_ctl` publish a
+  firmware event at run time. In the guest, `wlan_cu_ti18xx -itiw_sta0` has debug menus (`r`, `l 2` for INFO
+  logging to slog; `e`, `p 2001` to trigger a driver recovery).
+- Logs: `out/qemu.out` and `out/logs/wilink.log`.
+
+### eMMC (MMC2)
+
+- The QNX driver uses DMA only if CAPA bit 22 (SDMA) is set, and ADMA2 if HL_HWINFO bit 0 (wrapper register at
+  0x480b4004) is set too. Without DMA every block goes through the data port and one guest CPU is busy for most
+  of the boot. In ADMA mode the driver relies on Auto CMD23 (TRNMOD bit 3, block count in register 0), which the
+  QEMU patch adds to `sdhci.c`.
 
 ### AsBuilt and region
 
@@ -167,8 +192,8 @@ described above.
   as `vmcu.py` does.
 - **A coprocessor with its own firmware (DSP, Wi-Fi/BT chip, GPU):** replace the user-space library or
   resource manager interface the apps use, and do the work on the host (`dce.c` and `agnss.c` are the models).
-- **Networking (not done):** the planned path is a USB xHCI controller in the board model plus QEMU's `usb-net`,
-  with the firmware's `devnp-usbdnet.so` in the guest. PPP over a spare UART is the fallback.
+- **Networking:** the unit reaches the internet over the emulated Wi-Fi (see "Wi-Fi" above). A wired path (USB
+  xHCI plus QEMU's `usb-net`, with the firmware's `devnp-usbdnet.so`) is not done.
 
 Whatever you add: show its state in the web interface if a user would want to see or change it, add a row to the
 feature table in `README.md`, and say how it is implemented.
