@@ -4,7 +4,8 @@
   synemu.py [FIRMWARE.tar.gz]   prepare on first use, start the unit and the web interface, open the browser;
                                 Ctrl+C stops everything (gracefully)
   synemu.py start [vmcu args]   (re)start the unit only (glhost, wilink.py, run.py, vmcu.py)
-  synemu.py stop [--hard]       shut the unit down (graceful unless --hard or the VMCU link is down)
+  synemu.py stop [--hard]       shut the unit down (graceful unless --hard or the VMCU link is down) and end the
+                                web server
 On macOS/Linux start.sh / stop.sh / web.sh do the same with shell tools."""
 import json, os, signal, subprocess, sys, time, webbrowser
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -42,7 +43,9 @@ def spawn(name, cmd, env=None, log=None):
     return p
 
 
-def stop(hard=False):
+def stop(hard=False, web=False):
+    """shut the unit down; web=True also ends the web server (sync3-stop.bat, Ctrl+C). A restart from the web
+    interface (start) keeps it running."""
     d = pids()
     up = lambda n: n in d and alive(d[n])
     if not hard and up('vmcu') and up('qemu'):
@@ -58,14 +61,14 @@ def stop(hard=False):
             t0 = time.time(); limit = int(os.environ.get('STOP_TIMEOUT', '300'))
             while up('qemu') and time.time() - t0 < limit: time.sleep(2)
             print('no power-off: hard stop' if up('qemu') else f'unit powered off after {int(time.time() - t0)}s')
-    for n in ('qemu', 'glhost', 'vmcu', 'wilink'):
+    for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
         if up(n):
             if hostipc.WINDOWS:                          # with its children (run.py waits for QEMU there)
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(d[n])], capture_output=True)
             else:
                 try: os.kill(d[n], signal.SIGTERM)
                 except OSError: pass
-    left = {k: v for k, v in d.items() if k == 'web' and alive(v)}
+    left = {k: v for k, v in d.items() if k == 'web' and not web and alive(v)}
     json.dump(left, open(PIDS, 'w'))
     time.sleep(1)
     print('stopped')
@@ -91,7 +94,7 @@ def start(vmcu_args):
 def main():
     a = sys.argv[1:]
     if a[:1] == ['start']: return start(a[1:])
-    if a[:1] == ['stop']: return stop('--hard' in a)
+    if a[:1] == ['stop']: return stop('--hard' in a, web=True)
     if not os.path.exists(os.path.join(OUT, 'QNX-IFS-emu')):
         fw = a[0] if a else input('Firmware package (.tar.gz, drag the file here and press Enter): ').strip().strip('"')
         subprocess.run([PY, os.path.join(ROOT, 'prepare.py'), fw], check=True)
@@ -107,8 +110,7 @@ def main():
         web.wait()
     except KeyboardInterrupt:
         pass
-    stop()
-    if web.poll() is None: web.terminate()
+    stop(web=True)
 
 
 if __name__ == '__main__':
