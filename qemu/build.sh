@@ -26,7 +26,9 @@ SRC=$WORK/qemu-$VER
 if [[ ! -f $SRC/.synemu3-patched ]] || [[ synemu3-qemu-$VER.patch -nt $SRC/.synemu3-patched ]]; then
   rm -rf "$SRC"
   echo "Unpacking QEMU $VER"
-  tar -xf "$WORK/$TARBALL" -C "$WORK"
+  # MSYS2 tar cannot create the symlinks in these (unused) firmware sources and test scripts
+  SKIP=(); [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] && SKIP=(--exclude="qemu-$VER/roms/*" --exclude="qemu-$VER/tests/lcitool")
+  tar -xf "$WORK/$TARBALL" -C "$WORK" ${SKIP[@]+"${SKIP[@]}"}
   patch -d "$SRC" -p1 --quiet < "synemu3-qemu-$VER.patch"
   touch "$SRC/.synemu3-patched"
   rm -rf "$WORK/build-$VER"
