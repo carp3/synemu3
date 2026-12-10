@@ -56,8 +56,8 @@ jobs:
         run: bash tools/package_windows.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: synemu3-windows
-          path: dist/synemu3-windows.zip
+          name: synemu3-windows             # GitHub zips the artifact itself: upload the folder, not our zip
+          path: dist/synemu3-windows/
       - name: attach to release
         if: github.event_name == 'release'
         shell: pwsh
