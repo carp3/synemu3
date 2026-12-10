@@ -20,6 +20,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          cache: true
           install: >-
             git patch tar xz zip unzip curl diffutils make
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-pixman
@@ -27,7 +28,18 @@ jobs:
             mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-freeglut mingw-w64-ucrt-x86_64-glew
             mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
+      # QEMU takes ~10 min: keep its source and build tree (incremental rebuild when the patch changes) and the
+      # binaries; an exact hit (same qemu/ folder) skips the step
+      - uses: actions/cache@v4
+        id: qemu-cache
+        with:
+          path: |
+            build/qemu
+            bin/qemu-*.exe
+          key: qemu-win-${{ hashFiles('qemu/**') }}
+          restore-keys: qemu-win-
       - name: QEMU
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
         run: bash qemu/build.sh
       - name: glhost
         run: CC=gcc bash src/glhost/build.sh

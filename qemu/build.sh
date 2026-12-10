@@ -23,14 +23,22 @@ SHACHECK="shasum -a 256"; command -v shasum >/dev/null || SHACHECK=sha256sum
 echo "$SHA256  $WORK/$TARBALL" | $SHACHECK -c - >/dev/null || { echo "QEMU tarball checksum mismatch: delete $WORK/$TARBALL and retry" >&2; exit 1; }
 
 SRC=$WORK/qemu-$VER
-if [[ ! -f $SRC/.synemu3-patched ]] || [[ synemu3-qemu-$VER.patch -nt $SRC/.synemu3-patched ]]; then
+# The stamp holds the patch's checksum (CI restores build/qemu from its cache, where file times mean nothing);
+# an empty stamp (older checkouts) falls back to comparing times.
+PSUM=$($SHACHECK "synemu3-qemu-$VER.patch" | cut -d' ' -f1)
+stale() {
+  [[ -f $SRC/.synemu3-patched ]] || return 0
+  if [[ -s $SRC/.synemu3-patched ]]; then [[ $(cat "$SRC/.synemu3-patched") != "$PSUM" ]]
+  else [[ synemu3-qemu-$VER.patch -nt $SRC/.synemu3-patched ]]; fi
+}
+if stale; then
   rm -rf "$SRC"
   echo "Unpacking QEMU $VER"
   # MSYS2 tar cannot create the symlinks in these (unused) firmware sources and test scripts
   SKIP=(); [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] && SKIP=(--exclude="qemu-$VER/roms/*" --exclude="qemu-$VER/tests/lcitool")
   tar -xf "$WORK/$TARBALL" -C "$WORK" ${SKIP[@]+"${SKIP[@]}"}
   patch -d "$SRC" -p1 --quiet < "synemu3-qemu-$VER.patch"
-  touch "$SRC/.synemu3-patched"
+  echo "$PSUM" > "$SRC/.synemu3-patched"
   rm -rf "$WORK/build-$VER"
 fi
 
