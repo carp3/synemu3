@@ -1,6 +1,6 @@
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
-@@ -727,3 +727,11 @@
+@@ -727,3 +727,13 @@
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -10,6 +10,8 @@
 +    default y
 +    depends on TCG && ARM
 +    select A15MPCORE
++    select USB_DWC3
++    select USB_STORAGE_BOT
 +    select SERIAL_MM
 +    select SDHCI
 --- a/hw/arm/meson.build
@@ -150,7 +152,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,793 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -173,6 +175,7 @@
 +#include "hw/char/serial-mm.h"
 +#include "hw/sd/sdhci.h"
 +#include "hw/sd/sd.h"
++#include "hw/usb/hcd-dwc3.h"
 +#include "hw/core/qdev-properties-system.h"
 +#include "system/blockdev.h"
 +#include "hw/cpu/a15mpcore.h"
@@ -881,6 +884,26 @@
 +        omap5_wlan_init(sysmem, pic, qdev_get_child_bus(host, "sd-bus"));
 +    }
 +
++    /* USB OTG SS (DWC3 + xHCI) at 0x4a030000, SPI 92 (QNX irq 124): io-usb-otg runs hcd-omap5-xhci there.
++     * Flash drives are plugged in at run time from the monitor (device_add usb-storage,...,port=1; web/server.py).
++     * The OMAP wrapper (0x4a020000) and the PHY registers stay in the catch-all register file. */
++    {
++        DeviceState *dwc3 = qdev_new(TYPE_USB_DWC3);
++        SysBusDevice *bus = SYS_BUS_DEVICE(dwc3);
++
++        object_property_set_link(OBJECT(&USB_DWC3(dwc3)->sysbus_xhci), "dma", OBJECT(sysmem), &error_abort);
++        qdev_prop_set_uint32(dwc3, "intrs", 1);
++        qdev_prop_set_uint32(dwc3, "slots", 4);
++        /* The firmware's driver maps only the first 0xb00 bytes, as on the real DWC3 (see hcd-xhci.c) */
++        Object *xhci = OBJECT(&USB_DWC3(dwc3)->sysbus_xhci);
++        object_property_set_bool(xhci, "dwc3-layout", true, &error_abort);
++        object_property_set_uint(xhci, "p2", 1, &error_abort);
++        object_property_set_uint(xhci, "p3", 1, &error_abort);
++        sysbus_realize_and_unref(bus, &error_fatal);
++        sysbus_mmio_map(bus, 0, 0x4a030000);
++        qdev_connect_gpio_out_named(DEVICE(&USB_DWC3(dwc3)->sysbus_xhci), SYSBUS_DEVICE_GPIO_IRQ, 0, pic[92]);
++    }
++
 +    /* UART3 (console) 16550, regshift 2, SPI 106 */
 +    serial_mm_init(sysmem, 0x48020000, 2, pic[74], 48000000 / 16,
 +                   serial_hd(0), DEVICE_LITTLE_ENDIAN);
@@ -1529,3 +1552,281 @@
 +        wl_irq_level(0);
 +    }
 +}
+--- a/hw/usb/hcd-xhci.h
++++ b/hw/usb/hcd-xhci.h
+@@ -188,6 +188,8 @@
+     uint32_t numports_2;
+     uint32_t numports_3;
+     uint32_t numintrs;
++    bool dwc3_layout;   /* register layout of the Synopsys DWC3 (see xhci_layout) */
++    MemoryRegion mem_extcap;
+     uint32_t numslots;
+     uint32_t flags;
+     uint32_t max_pstreams_mask;
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -291,6 +291,11 @@
+     unsigned int interval;
+     int64_t mfindex_last;
+     QEMUTimer *kick_timer;
++
++    /* control transfer queued one stage at a time (xhci_ctl_stage) */
++    XHCITRB ctl_setup;
++    bool ctl_setup_valid;
++    bool ctl_data_done;
+ };
+ 
+ typedef struct XHCIEvRingSeg {
+@@ -1451,6 +1456,7 @@
+         sctx = NULL;
+         xhci_ring_init(xhci, &epctx->ring, dequeue & ~0xF);
+         epctx->ring.ccs = dequeue & 1;
++        epctx->ctl_setup_valid = false;     /* a control transfer queued in stages is abandoned */
+     }
+ 
+     xhci_set_ep_state(xhci, epctx, sctx, EP_STOPPED);
+@@ -1750,6 +1756,87 @@
+     usb_handle_packet(xfer->packet.ep->dev, &xfer->packet);
+     xhci_try_complete_packet(xfer);
+     return 0;
++}
++
++/*
++ * Control transfers queued one stage at a time. QEMU runs a control transfer once its SETUP, DATA and STATUS
++ * stages are all on the ring (xhci_ring_chain_length), as Linux queues them. The xHCI spec lets software queue
++ * them separately, and QNX's driver does: SETUP alone with IOC, then DATA after the SETUP event, then STATUS.
++ * Here SETUP is remembered and reported, the request runs when its DATA stage arrives (or its STATUS stage, for
++ * requests without data), and a later STATUS stage is only reported.
++ */
++static void xhci_ctl_stage_event(XHCIState *xhci, XHCIEPContext *epctx, XHCITRB *trb)
++{
++    if (trb->control & TRB_TR_IOC) {
++        XHCIEvent ev = {ER_TRANSFER, CC_SUCCESS};
++        ev.slotid = epctx->slotid;
++        ev.epid = epctx->epid;
++        ev.ptr = trb->addr;
++        xhci_event(xhci, &ev, TRB_INTR(*trb));
++    }
++}
++
++/* Consume the next stage of a control transfer on ep0; true if one was consumed. */
++static bool xhci_ctl_stage(XHCIState *xhci, XHCIEPContext *epctx, XHCIRing *ring)
++{
++    XHCIRing peek = *ring;
++    XHCITRB td[17];
++    XHCITransfer *xfer;
++    int n = 0, i;
++
++    /* one TD: TRBs up to the first without the chain bit */
++    do {
++        if (n == ARRAY_SIZE(td) - 2 || !xhci_ring_fetch(xhci, &peek, &td[n], NULL)) {
++            return false;                       /* not all queued yet */
++        }
++        n++;
++    } while (TRB_TYPE(td[0]) == TR_DATA && (td[n - 1].control & TRB_TR_CH));
++
++    switch (TRB_TYPE(td[0])) {
++    case TR_SETUP:
++        *ring = peek;
++        epctx->ctl_setup = td[0];
++        epctx->ctl_setup_valid = true;
++        epctx->ctl_data_done = false;
++        xhci_ctl_stage_event(xhci, epctx, &td[0]);
++        return true;
++    case TR_DATA:
++    case TR_STATUS:
++        if (!epctx->ctl_setup_valid) {
++            return false;
++        }
++        *ring = peek;
++        if (TRB_TYPE(td[0]) == TR_STATUS && epctx->ctl_data_done) {
++            epctx->ctl_setup_valid = false;
++            xhci_ctl_stage_event(xhci, epctx, &td[0]);
++            return true;
++        }
++        /* run the request: saved SETUP (already reported), this stage, and a STATUS if this is DATA */
++        xfer = xhci_ep_alloc_xfer(epctx, n + (TRB_TYPE(td[0]) == TR_DATA ? 2 : 1));
++        if (!xfer) {
++            return false;
++        }
++        xfer->trbs[0] = epctx->ctl_setup;
++        xfer->trbs[0].control &= ~TRB_TR_IOC;
++        for (i = 0; i < n; i++) {
++            xfer->trbs[i + 1] = td[i];
++        }
++        if (TRB_TYPE(td[0]) == TR_DATA) {
++            memset(&xfer->trbs[n + 1], 0, sizeof(XHCITRB));
++            xfer->trbs[n + 1].control = TR_STATUS << TRB_TYPE_SHIFT;
++            epctx->ctl_data_done = true;
++        } else {
++            epctx->ctl_setup_valid = false;
++        }
++        xfer->streamid = 0;
++        xhci_fire_ctl_transfer(xhci, xfer);
++        if (xfer->complete) {
++            xhci_ep_free_xfer(xfer);
++        }
++        return true;
++    default:
++        return false;
++    }
+ }
+ 
+ static void xhci_calc_intr_kick(XHCIState *xhci, XHCITransfer *xfer,
+@@ -1969,6 +2056,16 @@
+     epctx->kick_active++;
+     while (1) {
+         length = xhci_ring_chain_length(xhci, ring);
++        if (epctx->epid == 1 && (length <= 0 || epctx->ctl_setup_valid)) {
++            if (!xhci_ctl_stage(xhci, epctx, ring)) {
++                break;
++            }
++            xhci_set_ep_state(xhci, epctx, NULL, epctx->state);     /* write back the dequeue pointer */
++            if (epctx->state == EP_HALTED || !xhci_slot_ok(xhci, epctx->slotid)) {
++                break;
++            }
++            continue;
++        }
+         if (length <= 0) {
+             if (epctx->type == ET_ISO_OUT || epctx->type == ET_ISO_IN) {
+                 /* 4.10.3.1 */
+@@ -2742,6 +2839,23 @@
+ 
+     xhci->mfindex_start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+     xhci_mfwrap_update(xhci);
++}
++
++/*
++ * Register layout. QEMU's own: capabilities and extended capabilities at 0 (0x40), operational at 0x40, runtime at
++ * 0x1000, doorbells at 0x2000. "dwc3-layout" uses the Synopsys DWC3's instead: CAPLENGTH 0x20, operational at
++ * 0x20 (ports at 0x420), runtime at 0x440, doorbells at 0x480 and extended capabilities at 0x8c0. Some drivers
++ * (QNX devu-hcd-omap5-xhci) map only the first 0xb00 bytes and so need it; they still read the offsets from the
++ * capability registers.
++ */
++#define DWC3_CAPLEN     0x20
++#define DWC3_RUNTIME    0x440
++#define DWC3_DOORBELL   0x480
++#define DWC3_EXTCAP     0x8c0
++
++static uint32_t xhci_caplen(XHCIState *xhci)
++{
++    return xhci->dwc3_layout ? DWC3_CAPLEN : LEN_CAP;
+ }
+ 
+ static uint64_t xhci_cap_read(void *ptr, hwaddr reg, unsigned size)
+@@ -2751,7 +2865,7 @@
+ 
+     switch (reg) {
+     case 0x00: /* HCIVERSION, CAPLENGTH */
+-        ret = 0x01000000 | LEN_CAP;
++        ret = 0x01000000 | xhci_caplen(xhci);
+         break;
+     case 0x04: /* HCSPARAMS 1 */
+         ret = ((xhci->numports_2+xhci->numports_3)<<24)
+@@ -2764,17 +2878,17 @@
+         ret = 0x00000000;
+         break;
+     case 0x10: /* HCCPARAMS */
+-        if (sizeof(dma_addr_t) == 4) {
+-            ret = 0x00080000 | (xhci->max_pstreams_mask << 12);
+-        } else {
+-            ret = 0x00080001 | (xhci->max_pstreams_mask << 12);
++        /* xECP (bits 31:16, in dwords): extended capabilities at 0x20, or 0x8c0 in the DWC3 layout */
++        ret = (xhci->dwc3_layout ? (DWC3_EXTCAP >> 2) << 16 : 0x00080000) | (xhci->max_pstreams_mask << 12);
++        if (sizeof(dma_addr_t) != 4) {
++            ret |= 1;
+         }
+         break;
+     case 0x14: /* DBOFF */
+-        ret = OFF_DOORBELL;
++        ret = xhci->dwc3_layout ? DWC3_DOORBELL : OFF_DOORBELL;
+         break;
+     case 0x18: /* RTSOFF */
+-        ret = OFF_RUNTIME;
++        ret = xhci->dwc3_layout ? DWC3_RUNTIME : OFF_RUNTIME;
+         break;
+ 
+     /* extended capabilities */
+@@ -3014,6 +3128,8 @@
+         } else {
+             dma_addr_t base = xhci_addr64(xhci->crcr_low & ~0x3f, val);
+             xhci_ring_init(xhci, &xhci->cmd_ring, base);
++            /* The ring's initial cycle state is RCS (bit 0); Linux always uses 1, QNX's driver starts with 0. */
++            xhci->cmd_ring.ccs = xhci->crcr_low & CRCR_RCS;
+         }
+         xhci->crcr_low &= ~(CRCR_CA | CRCR_CS);
+         break;
+@@ -3209,6 +3325,22 @@
+ 
+ static const MemoryRegionOps xhci_cap_ops = {
+     .read = xhci_cap_read,
++    .write = xhci_cap_write,
++    .valid.min_access_size = 1,
++    .valid.max_access_size = 4,
++    .impl.min_access_size = 4,
++    .impl.max_access_size = 4,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++/* DWC3 layout: the extended capabilities, read as the same registers at 0x20.. of QEMU's layout */
++static uint64_t xhci_extcap_read(void *ptr, hwaddr reg, unsigned size)
++{
++    return xhci_cap_read(ptr, reg + 0x20, size);
++}
++
++static const MemoryRegionOps xhci_extcap_ops = {
++    .read = xhci_extcap_read,
+     .write = xhci_cap_write,
+     .valid.min_access_size = 1,
+     .valid.max_access_size = 4,
+@@ -3434,24 +3566,34 @@
+     usb_xhci_init(xhci);
+     xhci->mfwrap_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, xhci_mfwrap_timer, xhci);
+ 
++    if (xhci->dwc3_layout && (DWC3_CAPLEN + 0x400 + 0x10 * xhci->numports > DWC3_RUNTIME ||
++                              DWC3_RUNTIME + 0x20 * (xhci->numintrs + 1) > DWC3_DOORBELL ||
++                              DWC3_DOORBELL + 4 * (xhci->numslots + 1) > DWC3_EXTCAP)) {
++        error_setg(errp, "xhci: dwc3-layout fits at most 2 ports, 1 interrupter and 127 slots");
++        return;
++    }
+     memory_region_init(&xhci->mem, OBJECT(dev), "xhci", XHCI_LEN_REGS);
+     memory_region_init_io(&xhci->mem_cap, OBJECT(dev), &xhci_cap_ops, xhci,
+-                          "capabilities", LEN_CAP);
++                          "capabilities", xhci_caplen(xhci));
+     memory_region_init_io(&xhci->mem_oper, OBJECT(dev), &xhci_oper_ops, xhci,
+                           "operational", 0x400);
+     memory_region_init_io(&xhci->mem_runtime, OBJECT(dev), &xhci_runtime_ops,
+-                           xhci, "runtime", LEN_RUNTIME);
++                           xhci, "runtime", xhci->dwc3_layout ? 0x20 * (xhci->numintrs + 1) : LEN_RUNTIME);
+     memory_region_init_io(&xhci->mem_doorbell, OBJECT(dev), &xhci_doorbell_ops,
+-                           xhci, "doorbell", LEN_DOORBELL);
++                           xhci, "doorbell", xhci->dwc3_layout ? 4 * (xhci->numslots + 1) : LEN_DOORBELL);
+ 
+-    memory_region_add_subregion(&xhci->mem, 0,            &xhci->mem_cap);
+-    memory_region_add_subregion(&xhci->mem, OFF_OPER,     &xhci->mem_oper);
+-    memory_region_add_subregion(&xhci->mem, OFF_RUNTIME,  &xhci->mem_runtime);
+-    memory_region_add_subregion(&xhci->mem, OFF_DOORBELL, &xhci->mem_doorbell);
++    memory_region_add_subregion(&xhci->mem, 0, &xhci->mem_cap);
++    memory_region_add_subregion(&xhci->mem, xhci_caplen(xhci), &xhci->mem_oper);
++    memory_region_add_subregion(&xhci->mem, xhci->dwc3_layout ? DWC3_RUNTIME : OFF_RUNTIME, &xhci->mem_runtime);
++    memory_region_add_subregion(&xhci->mem, xhci->dwc3_layout ? DWC3_DOORBELL : OFF_DOORBELL, &xhci->mem_doorbell);
++    if (xhci->dwc3_layout) {
++        memory_region_init_io(&xhci->mem_extcap, OBJECT(dev), &xhci_extcap_ops, xhci, "extended-capabilities", 0x20);
++        memory_region_add_subregion(&xhci->mem, DWC3_EXTCAP, &xhci->mem_extcap);
++    }
+ 
+     for (i = 0; i < xhci->numports; i++) {
+         XHCIPort *port = &xhci->ports[i];
+-        uint32_t offset = OFF_OPER + 0x400 + 0x10 * i;
++        uint32_t offset = xhci_caplen(xhci) + 0x400 + 0x10 * i;
+         port->xhci = xhci;
+         memory_region_init_io(&port->mem, OBJECT(dev), &xhci_port_ops, port,
+                               port->name, 0x10);
+@@ -3656,6 +3798,7 @@
+                     XHCI_FLAG_ENABLE_STREAMS, true),
+     DEFINE_PROP_UINT32("p2",    XHCIState, numports_2, 4),
+     DEFINE_PROP_UINT32("p3",    XHCIState, numports_3, 4),
++    DEFINE_PROP_BOOL("dwc3-layout", XHCIState, dwc3_layout, false),
+     DEFINE_PROP_LINK("host",    XHCIState, hostOpaque, TYPE_DEVICE,
+                      DeviceState *),
+ };

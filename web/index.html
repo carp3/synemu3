@@ -39,7 +39,8 @@
   .seg button + button { border-left: 1px solid var(--line); }
   .seg button.on { background: var(--acc); color: #fff; }
   .seg button:disabled { color: #555; cursor: default; }
-  .row { display: flex; justify-content: space-between; color: var(--dim); margin: 4px 0; }
+  .row { display: flex; justify-content: space-between; gap: 12px; color: var(--dim); margin: 4px 0; }
+  .row b { text-align: right; overflow-wrap: anywhere; }
   .row b { color: var(--fg); font-weight: 500; }
   .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .gps { display: flex; gap: 8px; }
@@ -121,6 +122,11 @@
     <div class="seg" style="margin-top:6px"><button id="g-set">Set location</button><button id="g-here">Use my location</button></div>
     <div class="row">Current <b id="g-cur">–</b></div>
     <div class="note" id="g-note">Fed to the unit as its GPS fix; stays on this computer (out/glctl/gps.json). "Use my location" asks the browser for your position.</div>
+    <h2>USB stick</h2>
+    <div class="row">Stick <b id="u-name">none</b></div>
+    <div class="seg" style="margin-top:6px"><button id="u-pick">Choose zip…</button><button id="u-ins" disabled>Insert</button><button id="u-ej" disabled>Eject</button></div>
+    <input type="file" id="u-file" accept=".zip,application/zip" hidden>
+    <div class="note" id="u-note">The zip's folders and files become a FAT32 flash drive in the unit's USB port (music, pictures, software updates). The zip itself isn't changed; files the unit writes to the stick are lost when you choose a new zip.</div>
     <h2>Radio (emulated head unit)</h2>
     <div class="row">Station <b id="r-st">–</b></div>
     <div class="seg" style="margin-top:6px"><button id="r-spk">Speaker off</button></div>
@@ -284,6 +290,29 @@ $('#g-here').onclick = () => {
     gSet(p.coords.latitude, p.coords.longitude); },
     e => { $('#g-note').textContent = 'Could not get your location: ' + e.message; }, { enableHighAccuracy: true, timeout: 15000 }); };
 gLoad();
+// USB stick: web/server.py builds a FAT32 image from the zip (tools/usbdisk.py) and plugs it in through QEMU
+const uSize = n => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : (n / (1 << 20)).toFixed(1) + ' MB';
+function uShow(st) {
+  const im = st.image;
+  $('#u-name').textContent = im ? `${im.name} (${im.files} files, ${uSize(im.bytes)})${st.plugged ? ' · inserted' : ''}` : 'none';
+  $('#u-ins').disabled = !im || st.plugged !== false; $('#u-ej').disabled = !st.plugged;
+}
+async function uLoad() { try { uShow(await (await fetch('/api/usb')).json()); } catch (e) {} }
+async function uCall(r, busy) {
+  $('#u-note').textContent = busy; ['#u-pick', '#u-ins', '#u-ej'].forEach(s => $(s).disabled = true);
+  try { const j = await r; const st = await j.json(); if (!j.ok) throw new Error(st.error || j.statusText);
+        uShow(st); $('#u-note').textContent = st.plugged ? 'Inserted. SYNC shows it as a USB media source.' : 'Ejected.'; }
+  catch (e) { $('#u-note').textContent = e.message; uLoad(); }
+  $('#u-pick').disabled = false;
+}
+$('#u-pick').onclick = () => $('#u-file').click();
+$('#u-file').onchange = () => { const f = $('#u-file').files[0]; if (!f) return;
+  uCall(fetch('/api/usb/upload?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f }),
+        `Building the stick from ${f.name}…`);
+  $('#u-file').value = ''; };
+$('#u-ins').onclick = () => uCall(post('/api/usb', { action: 'insert' }), 'Inserting…');
+$('#u-ej').onclick = () => uCall(post('/api/usb', { action: 'eject' }), 'Ejecting…');
+uLoad(); setInterval(uLoad, 5000);
 // Instrument cluster: LBP packets SYNC sends over CAN display TP (vmcu stand-in -> out/cluster.jsonl -> /api/cluster),
 // rendered like the cluster's centre display: navigation, media, phone. Raw packets stay under "raw".
 const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));

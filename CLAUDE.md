@@ -34,14 +34,14 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 |---|---|
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
-| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI fixes |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI and xHCI fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
 | `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
-| `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), AsBuilt cache (`oidcache.py`) |
+| `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), AsBuilt cache (`oidcache.py`), USB stick images (`usbdisk.py`) |
 | `web/` | web interface (`server.py`, standard library only) |
 | `sh.py`, `mon.py`, `door.py` | root shell in the guest, QEMU monitor, door GPIO |
 
@@ -124,6 +124,23 @@ Pick the lowest layer that is still simple, in this order:
   logging to slog; `e`, `p 2001` to trigger a driver recovery).
 - Logs: `out/qemu.out` and `out/logs/wilink.log`.
 
+### USB (DWC3 / xHCI)
+
+- `io-usb-otg -dhcd-omap5-xhci ioport=0x4a030000,irq=124` drives the controller; `usblauncher_otg` starts
+  `devb-umass` for mass storage (rules in `/fs/mp/etc/usblauncher/rules.lua`), which mounts FAT at `/fs/usb0`.
+  The board model puts QEMU's `usb_dwc3` there, interrupt SPI 92.
+- Three QEMU xHCI changes (in the patch) were needed for the QNX driver:
+  - `dwc3-layout`: the driver maps only 0xb00 bytes, so capability, operational, port, runtime, doorbell and
+    extended-capability registers sit where the real DWC3 has them (CAPLENGTH 0x20, runtime 0x440, doorbells
+    0x480, extended capabilities 0x8c0).
+  - The command ring's initial cycle state comes from CRCR.RCS (QNX uses 0; QEMU assumed 1).
+  - Control transfers queued one stage at a time (`xhci_ctl_stage`): the driver queues SETUP alone and waits for
+    its event before queuing DATA, then STATUS.
+- Plug-in: `drive_add 0 if=none,id=usbstick,format=raw,file=IMG`, then
+  `device_add usb-storage,drive=usbstick,id=usbstick,removable=on,port=1`; unplug with `device_del usbstick`.
+  `port=1` matters: with one free port QEMU would add a hub first. `web/server.py` does this (`/api/usb`) with an
+  image from `tools/usbdisk.py` (zip to MBR + FAT32, standard library) in `out/usb/`.
+
 ### eMMC (MMC2)
 
 - The QNX driver uses DMA only if CAPA bit 22 (SDMA) is set, and ADMA2 if HL_HWINFO bit 0 (wrapper register at
@@ -198,8 +215,8 @@ described above.
 - **An ECU on CAN (for example a TCU / modem module, climate, parking aid):** emulate it in `vmcu.py`, like the
   audio head unit (`AHU`) and the clock. Watch what the unit sends (CAN page, `vmcu.log`), answer with the frames
   the real ECU would send, and decode bytes against the handler in `VS_CANShadow`. If the module also has a data
-  path (the TCU's network connection uses USB or Ethernet on some units), that is a separate task: the board
-  model has no USB yet (see "Networking" below).
+  path (the TCU's network connection uses USB or Ethernet on some units), that is a separate task (see
+  "Networking" below).
 - **An I²C chip:** the board model's I²C controllers (`omap5_i2c_init`) treat every slave as a 256-byte register
   file. Add initial register values with `OMAP5_I2C_PRESET="bus:addr:reg=val,..."` (in `run.py`) or in code, and
   add behaviour (status bits, auto-increment) where the driver needs it, as done for the gyro and accelerometer.
@@ -211,8 +228,8 @@ described above.
   as `vmcu.py` does.
 - **A coprocessor with its own firmware (DSP, Wi-Fi/BT chip, GPU):** replace the user-space library or
   resource manager interface the apps use, and do the work on the host (`dce.c` and `agnss.c` are the models).
-- **Networking:** the unit reaches the internet over the emulated Wi-Fi (see "Wi-Fi" above). A wired path (USB
-  xHCI plus QEMU's `usb-net`, with the firmware's `devnp-usbdnet.so`) is not done.
+- **Networking:** the unit reaches the internet over the emulated Wi-Fi (see "Wi-Fi" above). A wired path (the
+  xHCI port plus QEMU's `usb-net`, with the firmware's `devnp-usbdnet.so`) is not done.
 
 Whatever you add: show its state in the web interface if a user would want to see or change it, add a row to the
 feature table in `README.md`, and say how it is implemented.

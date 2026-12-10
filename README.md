@@ -102,6 +102,10 @@ it immediately, but loses whatever was changed since the last boot.
   a track from `media/` while SYNC has the Demo FM or Demo DAB station on. Click "Speaker" to allow sound. Put
   your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/`: a name containing `fm` or `dab` is picked for that
   station.
+- **USB stick:** choose a `.zip` file and its folders and files become a flash drive in the unit's USB port
+  (FAT32). SYNC lists it as a USB audio source and indexes its music. Eject and Insert unplug and replug it. The
+  stick is built in `out/usb/` and kept until you choose another zip; your zip is never changed. Large zips
+  take a moment to copy. There is no sound yet (see Limitations), but tracks play and their names show.
 - **AsBuilt** (link at the top of the side panel): the unit's configuration blocks (APIM 7D0). Import a
   Forscan/UCDS `.ab` file, edit lines, export, and apply (SYNC restarts twice to store it). Your configuration
   is kept in `config/asbuilt.json`. The first install starts from `config/asbuilt.example.json` (a Fiesta with
@@ -168,13 +172,15 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
 | Wi-Fi | Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
 | Bluetooth and phone | Missing | |
-| USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
+| USB flash drive (media) | Works | Board model: QEMU's DWC3/xHCI controller in the OMAP5 layout, with fixes in QEMU's xHCI for the stock QNX driver (register layout, command ring cycle bit, control transfers queued one stage at a time). The web interface turns a zip into a FAT32 image (`tools/usbdisk.py`) and plugs it in as a `usb-storage` device. |
+| USB phone projection (CarPlay, Android Auto) | Missing | |
 | Rear camera | Missing | |
 
 ## Limitations
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
-- No phone, Bluetooth, USB media, CarPlay/Android Auto, camera or sound output from the unit itself yet. Wi-Fi
+- No phone, Bluetooth, CarPlay/Android Auto, camera or sound output from the unit itself yet. A USB stick is
+  read from a copy: what the unit writes to it is not saved back to your zip. Wi-Fi
   connects only to open access points.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
   matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
@@ -192,7 +198,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | `src/shim/` | libraries the emulator adds to the unit: graphics (Screen, EGL, OpenGL ES), video decode, GPS |
 | `src/glhost/` | the host renderer that draws the unit's screen |
 | `qemu/` | the QEMU patch (board model) and its build script |
-| `tools/` | image tools: QNX6 filesystem, boot image unpacking and patching, eMMC overlay, maps, AsBuilt cache |
+| `tools/` | image tools: QNX6 filesystem, boot image unpacking and patching, eMMC overlay, maps, AsBuilt cache, USB stick images |
 | `web/` | the web interface |
 | `sh.py`, `mon.py`, `door.py` | developer helpers: a root shell on the unit, the QEMU monitor, the door switch |
 | `out/` | everything built from your firmware (never commit or share it) |

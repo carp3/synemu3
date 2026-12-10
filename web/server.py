@@ -13,7 +13,7 @@ Serves web/index.html and:
 Only the Python standard library is used (portable to Windows; there glhost's input socket is replaced by
 its glinput.cmd file fallback).
 """
-import argparse, json, mmap, os, socket, struct, subprocess, sys, threading, time, zlib
+import argparse, json, mmap, os, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import asbuilt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 from wifi_ap import AccessPoint, load_access_points, save_access_points
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import usbdisk
 
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
@@ -46,8 +48,8 @@ def glinput(line):
         f.write(line + '\n')
 
 HMP_LOCK = threading.Lock()
-def hmp(cmd):
-    """one QEMU human-monitor command; returns its last output line (reads until the next (qemu) prompt)"""
+def hmp_all(cmd):
+    """one QEMU human-monitor command; its output lines (reads until the next (qemu) prompt)"""
     with HMP_LOCK:
         s = socket.socket(socket.AF_UNIX); s.settimeout(2.0)
         s.connect(os.path.join(OUT, 'monitor.sock'))
@@ -63,8 +65,66 @@ def hmp(cmd):
         finally:
             s.close()
     out = out.replace('\r', '')
-    lines = [l for l in out.split('\n')[1:] if l.strip() and '\x1b' not in l and not l.startswith('(qemu)')]
-    return lines[-1].strip() if lines else ''
+    return [l.strip() for l in out.split('\n')[1:] if l.strip() and '\x1b' not in l and not l.startswith('(qemu)')]
+
+def hmp(cmd):
+    """one monitor command; its last output line"""
+    lines = hmp_all(cmd)
+    return lines[-1] if lines else ''
+
+# USB flash drive: a zip becomes a FAT32 image (tools/usbdisk.py) that QEMU plugs into the unit's USB port
+# (xHCI on the board, port 1). out/usb/stick.json describes the last image.
+USB_DIR = os.path.join(OUT, 'usb')
+USB_IMG, USB_INFO = os.path.join(USB_DIR, 'stick.img'), os.path.join(USB_DIR, 'stick.json')
+USB_LOCK = threading.Lock()
+USB_MAX = 32 << 30
+
+def usb_plugged():
+    try: return 'ID: usbstick' in '\n'.join(hmp_all('info usb'))
+    except OSError: return None                   # unit not running
+
+def usb_state():
+    try: info = json.load(open(USB_INFO))
+    except (OSError, ValueError): info = None
+    if info and not os.path.exists(USB_IMG): info = None
+    return {'image': info, 'plugged': usb_plugged()}
+
+def usb_eject():
+    if usb_plugged():
+        hmp('device_del usbstick')
+        for _ in range(50):                       # the guest acknowledges the removal; the drive goes with it
+            if not usb_plugged() and 'usbstick' not in '\n'.join(hmp_all('info block')): break
+            time.sleep(0.1)
+
+def usb_insert():
+    usb_eject()
+    path = USB_IMG.replace(',', ',,')            # QEMU option syntax: a comma in a value is doubled
+    out = hmp(f'drive_add 0 if=none,id=usbstick,format=raw,file={path}')
+    if out != 'OK': raise OSError(out or 'drive_add failed')
+    out = hmp('device_add usb-storage,drive=usbstick,id=usbstick,removable=on,port=1')
+    if out: hmp('drive_del usbstick'); raise OSError(out)
+
+def usb_upload(handler, name):
+    """Store the uploaded zip, build the image and plug it in."""
+    n = int(handler.headers.get('Content-Length') or 0)
+    if not 0 < n <= USB_MAX: raise ValueError('Choose a zip file (up to 32 GB).')
+    os.makedirs(USB_DIR, exist_ok=True)
+    tmp = os.path.join(USB_DIR, 'upload.zip')
+    try:
+        with open(tmp, 'wb') as f:
+            while n:
+                d = handler.rfile.read(min(n, 1 << 20))
+                if not d: raise ValueError('Upload interrupted.')
+                f.write(d); n -= len(d)
+        with USB_LOCK:
+            usb_eject()                           # the image is replaced: never under a plugged stick
+            try: st = usbdisk.build(tmp, USB_IMG, os.path.splitext(name)[0][:11] or 'SYNCUSB')
+            except (zipfile.BadZipFile, OSError) as e: raise ValueError(f'Not a usable zip file ({e}).')
+            st['name'] = name
+            with open(USB_INFO, 'w') as f: json.dump(st, f)
+            usb_insert()
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 WAKING = [0.0]                  # time of the last wake request (cold boot in progress)
 def read(name):
@@ -331,6 +391,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.lower().endswith(('.mp3', '.ogg', '.m4a', '.wav')))).encode())
         if u.path == '/api/asbuilt':
             return self.send(200, json.dumps(asbuilt_state()).encode())
+        if u.path == '/api/usb':
+            return self.send(200, json.dumps(usb_state()).encode())
         if u.path == '/api/asbuilt/export':
             cfg = asbuilt.load(); name = 'synemu3_APIM.ab'
             return self.send(200, asbuilt.to_ab(cfg).encode(), 'application/xml',
@@ -341,6 +403,12 @@ class H(BaseHTTPRequestHandler):
         self.send(404, b'{}')
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == '/api/usb/upload':                   # body: the zip file itself (?name=...)
+            name = os.path.basename(parse_qs(u.query).get('name', ['stick.zip'])[0]) or 'stick.zip'
+            try: usb_upload(self, name)
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(503, json.dumps({'error': f'The unit is not running ({e}).'}).encode())
+            return self.send(200, json.dumps(usb_state()).encode())
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
         if u.path == '/api/wifi':
@@ -403,6 +471,14 @@ class H(BaseHTTPRequestHandler):
             with open(tmp, 'w') as f: f.write(json.dumps(g))
             os.replace(tmp, os.path.join(CTL, 'gps.json'))   # glhost answers the guest's GPS queries from it
             return self.send(200, json.dumps(g).encode())
+        if u.path == '/api/usb':                          # {"action": "insert" | "eject"} for the last image
+            try:
+                with USB_LOCK:
+                    if req.get('action') == 'eject': usb_eject()
+                    elif req.get('action') == 'insert' and os.path.exists(USB_IMG): usb_insert()
+                    else: return self.send(400, b'{"error":"Upload a zip file first."}')
+            except OSError as e: return self.send(503, json.dumps({'error': f'The unit is not running ({e}).'}).encode())
+            return self.send(200, json.dumps(usb_state()).encode())
         if u.path == '/api/restart':                      # apply: full restart of the unit (AsBuilt is read at boot)
             restart(); return self.send(200, json.dumps({'ok': True}).encode())
         if u.path == '/state':
