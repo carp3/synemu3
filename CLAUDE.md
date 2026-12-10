@@ -34,7 +34,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 |---|---|
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
-| `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `synemu.bat`); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
+| `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |

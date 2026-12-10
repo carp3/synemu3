@@ -7,6 +7,8 @@ import json
 import os
 import struct
 import tempfile
+
+import hostipc
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -101,6 +103,6 @@ def save_access_points(access_points, path=AP_FILE):
             json.dump(data, file, ensure_ascii=False, indent=2)
             file.write('\n')
             file.close()
-            os.replace(temporary, path)
+            hostipc.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)

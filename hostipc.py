@@ -67,3 +67,15 @@ def exe(root, name):
     """bin/<name>, with .exe on Windows; the bare name (PATH) when not built"""
     p = os.path.join(root, 'bin', name + ('.exe' if WINDOWS else ''))
     return p if os.path.exists(p) else name
+
+
+def replace(src, dst, tries=50):
+    """os.replace that waits for readers on Windows, where a file open in another process (the web server reading
+    can_state.json, glhost reading gps.json) cannot be replaced: PermissionError (WinError 5) until it is closed"""
+    import time
+    for i in range(tries):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if i == tries - 1: raise
+            time.sleep(0.01)

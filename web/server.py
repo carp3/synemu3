@@ -472,7 +472,7 @@ class H(BaseHTTPRequestHandler):
             g = {'lat': round(lat, 7), 'lon': round(lon, 7)}
             os.makedirs(CTL, exist_ok=True); tmp = os.path.join(CTL, 'gps.json.tmp')
             with open(tmp, 'w') as f: f.write(json.dumps(g))
-            os.replace(tmp, os.path.join(CTL, 'gps.json'))   # glhost answers the guest's GPS queries from it
+            hostipc.replace(tmp, os.path.join(CTL, 'gps.json'))   # glhost answers the guest's GPS queries from it
             return self.send(200, json.dumps(g).encode())
         if u.path == '/api/usb':                          # {"action": "insert" | "eject"} for the last image
             try:

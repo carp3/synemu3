@@ -49,9 +49,9 @@ usually inside `SyncMyRide/` on the prepared USB stick. Only use firmware you ha
 
 A ready-made package for 64-bit Windows 10/11 is attached to the GitHub release (`synemu3-windows.zip`): QEMU, the
 renderer and Python are included, nothing to install. Unzip it, then drag your firmware package onto
-`synemu.bat`. The first start prepares `out\` (a few minutes); every later start just runs `synemu.bat`, which
-starts the unit and opens the web interface in your browser. Closing that window, or `stop.bat`, shuts the unit
-down. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
+`sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes); later starts just run
+`sync3-start.bat`, which starts the unit and opens the web interface in your browser. Ctrl+C in its window, or
+`sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
 the macOS version; the welcome animation is missing (no video decoder on Windows yet).
 
 ## Installing
@@ -209,7 +209,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 |---|---|
 | `install.sh`, `prepare.py` | installer; builds `out/` from your firmware |
 | `start.sh`, `stop.sh`, `web.sh` | run, stop, web interface |
-| `synemu.py` | the same in one command on every OS (Windows: `synemu.bat`): prepare, start, web interface, stop |
+| `synemu.py` | the same in one command on every OS (Windows: `sync3-start.bat`, `sync3-stop.bat`): prepare, start, web interface, stop |
 | `run.py` | starts QEMU with the emulated board (`out/logs/console.log` = the unit's console) |
 | `vmcu.py`, `vmcu_oidmap.json` | stand-in for the vehicle micro (power, CAN signals, AsBuilt) |
 | `src/shim/` | libraries the emulator adds to the unit: graphics (Screen, EGL, OpenGL ES), video decode, GPS |

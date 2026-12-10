@@ -224,7 +224,8 @@ def write_can_state(extra):
           'ovr': {'%03X' % k: v.hex().upper() for k, v in OVR.items()}, **extra}
     tmp = os.path.join(here, 'out', 'can_state.json.tmp')
     with open(tmp, 'w') as f: json.dump(st, f)
-    os.replace(tmp, os.path.join(here, 'out', 'can_state.json'))
+    try: hostipc.replace(tmp, os.path.join(here, 'out', 'can_state.json'))
+    except PermissionError: pass                         # status only: the next cycle writes it again
 
 def csum(p): s = sum(p) & 0xffff; return bytes([s & 0xff, s >> 8])
 
@@ -400,7 +401,7 @@ def main():
             last_state = time.time()
             try:
                 with open(lpath + '.tmp', 'w') as f: json.dump({'link': link_up, 'sub': sorted(subscribed), 'txseq': txseq, 'sock': qemu_id()}, f)
-                os.replace(lpath + '.tmp', lpath)
+                hostipc.replace(lpath + '.tmp', lpath)
             except OSError: pass
             write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
                              'subscribed': sorted('%03X' % (i & 0xffff) for i in subscribed if i >> 24 == 1),

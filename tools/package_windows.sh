@@ -7,31 +7,51 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PYVER=${PYVER:-3.12.8}
 P=dist/synemu3-windows
-rm -rf dist; mkdir -p "$P/bin" "$P/python" "$P/src/shim/prebuilt"
-if git rev-parse --git-dir >/dev/null 2>&1; then git archive HEAD | tar -x -C "$P"
-else tar -c --exclude=./build --exclude=./out --exclude=./bin --exclude=./dist --exclude=./src/shim/out --exclude=./src/shim/lib . | tar -x -C "$P"; fi
-rm -rf "$P/.github" "$P/qemu" "$P/src/glhost" "$P"/*.sh
-cp bin/*.exe "$P/bin/"
+A=$P/app                                      # the program; data/ (= app/out, a junction) is the user's
+rm -rf dist; mkdir -p "$A/bin" "$A/python" "$A/src/shim/prebuilt" "$P/data"
+SRC=$(mktemp -d)
+if git rev-parse --git-dir >/dev/null 2>&1; then git archive HEAD | tar -x -C "$SRC"
+else tar -c --exclude=./build --exclude=./out --exclude=./bin --exclude=./dist --exclude=./src/shim/out --exclude=./src/shim/lib . | tar -x -C "$SRC"; fi
+# only what runs: the Python host programs, web interface, image tools, default config
+cp "$SRC"/*.py "$SRC/vmcu_oidmap.json" "$A/"
+cp -r "$SRC/web" "$SRC/config" "$A/"
+mkdir -p "$A/tools" "$A/media"; cp "$SRC"/tools/*.py "$A/tools/"
+cp "$SRC/src/shim/agnss_orig.py" "$A/src/shim/"
+cp "$SRC/LICENSE" "$SRC/NOTICE" "$P/"
+rm -rf "$SRC"
+cp bin/*.exe "$A/bin/"
 # the DLLs the programs need from MSYS2
-for f in bin/*.exe; do ldd "$f"; done | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$P/bin/"
-cp src/shim/out/*.so* "$P/src/shim/prebuilt/"
-rm -f "$P/src/shim/prebuilt/libagnsT.so.1"     # never built without firmware; extracted by prepare.py
+for f in bin/*.exe; do ldd "$f"; done | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$A/bin/"
+cp src/shim/out/*.so* "$A/src/shim/prebuilt/"
+rm -f "$A/src/shim/prebuilt/libagnsT.so.1"     # never built without firmware; extracted by prepare.py
 curl -fsSL -o dist/py.zip "https://www.python.org/ftp/python/$PYVER/python-$PYVER-embed-amd64.zip"
-unzip -q dist/py.zip -d "$P/python"
-rm -f "$P"/python/python*._pth                 # normal sys.path (script folder first), like a regular install
-cat > "$P/synemu.bat" <<'BAT'
+unzip -q dist/py.zip -d "$A/python"
+rm -f "$A"/python/python*._pth                 # normal sys.path (script folder first), like a regular install
+cat > "$P/sync3-start.bat" <<'BAT'
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-or-later
-rem First start: drag the firmware package onto this file (or give its path when asked).
+rem First start: drag the firmware package (NU5T-14G381-AD.tar.gz) onto this file, or give its path when asked.
 cd /d "%~dp0"
-python\python.exe synemu.py %*
+if not exist app\out mklink /J app\out data >nul
+app\python\python.exe app\synemu.py %*
 pause
 BAT
-cat > "$P/stop.bat" <<'BAT'
+cat > "$P/sync3-stop.bat" <<'BAT'
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-or-later
 cd /d "%~dp0"
-python\python.exe synemu.py stop %*
+app\python\python.exe app\synemu.py stop %*
 BAT
+cat > "$P/README.txt" <<'TXT'
+synemu3 for Windows (64-bit). Nothing to install.
+
+First start: drag your firmware package (NU5T-14G381-AD.tar.gz) onto sync3-start.bat. It prepares the unit
+(a few minutes), starts it and opens the web interface in your browser. Later starts: double-click sync3-start.bat.
+Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
+
+app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's
+saved state: never share it. Delete data\state.qcow2 for a factory reset.
+Source code and license: https://github.com/carp3/synemu3 (GPL-2.0-or-later, see LICENSE and NOTICE).
+TXT
 (cd dist && zip -qr synemu3-windows.zip synemu3-windows)
 ls -l dist/synemu3-windows.zip

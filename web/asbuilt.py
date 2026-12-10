@@ -10,7 +10,9 @@ Privacy: no VIN is ever stored or shown. Imports drop <VIN> and VIN-like text in
 the placeholder VIN below. The AsBuilt bytes themselves hold no VIN.
 Only the Python standard library is used (portable to Windows).
 """
-import datetime, json, os, re
+import datetime, json, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import hostipc
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF = os.path.join(ROOT, 'config')
@@ -61,7 +63,7 @@ def save(cfg):
     os.makedirs(CONF, exist_ok=True)
     tmp = PATH + '.tmp'
     with open(tmp, 'w') as f: json.dump(cfg, f, indent=1, sort_keys=True)
-    os.replace(tmp, PATH)                                 # atomic: a crash never leaves half a file
+    hostipc.replace(tmp, PATH)                                 # atomic: a crash never leaves half a file
     return cfg
 
 def lines(cfg):
