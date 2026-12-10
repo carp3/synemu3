@@ -34,10 +34,12 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 |---|---|
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
+| `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `synemu.bat`); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
+| `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
-| `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
+| `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
 | `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
@@ -67,7 +69,7 @@ Pick the lowest layer that is still simple, in this order:
 ### GL bridge (guest libraries ↔ glhost)
 
 - Shared memory window at guest physical `0x7e000000` (16 MiB: request half, reply half at +8 MiB), registers at
-  `0x7ff00000`. The board model forwards each request to glhost over a Unix socket (`OMAP5_GLSOCK`).
+  `0x7ff00000`. The board model forwards each request to glhost over a Unix socket (`OMAP5_GLSOCK`; TCP on Windows).
 - Protocol: `src/shim/gbproto.h`. Records are `GB_HDR(op, words)`; each batch starts with `GB_CLIENT(pid)`.
   Plain GL calls come from the `GB_PLAIN_CALLS` X-macro. To add a call or service: add an op in `gbproto.h`,
   encode it in the shim (`gb_call` for a reply, queued otherwise), and handle it in `glhost.c`.
@@ -216,7 +218,7 @@ Pick the lowest layer that is still simple, in this order:
    byte pattern, never by a fixed address alone.
 3. Boot-image patches in `tools/build_ifs.py` (`mount_ifs`, `disp_rsrmgr`, RAM layout) use virtual addresses:
    port each one and update its comment.
-4. Guest libraries: rebuild with the new `libc.so.3`. If a program fails to load with a missing symbol, add the
+4. Guest libraries: if a program fails to load with a missing symbol, add the
    function to the shim. Check `ss_launch_config.cfg` for new rows that need the runmask or `waitfor` fixes.
 5. AsBuilt: OIDs may change. Check `VS_DiagService`'s request in `out/logs/vmcu.log`. `vmcu_oidmap.json` must be
    remapped if the OID list differs (one boot per bit: answer 0x01 for OIDs whose index has bit k set, read the

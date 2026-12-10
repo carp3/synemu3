@@ -19,7 +19,8 @@ if [[ ! -f $WORK/$TARBALL ]]; then
   curl -fL --retry 3 -o "$WORK/$TARBALL.part" "$URL"
   mv "$WORK/$TARBALL.part" "$WORK/$TARBALL"
 fi
-echo "$SHA256  $WORK/$TARBALL" | shasum -a 256 -c - >/dev/null || { echo "QEMU tarball checksum mismatch: delete $WORK/$TARBALL and retry" >&2; exit 1; }
+SHACHECK="shasum -a 256"; command -v shasum >/dev/null || SHACHECK=sha256sum
+echo "$SHA256  $WORK/$TARBALL" | $SHACHECK -c - >/dev/null || { echo "QEMU tarball checksum mismatch: delete $WORK/$TARBALL and retry" >&2; exit 1; }
 
 SRC=$WORK/qemu-$VER
 if [[ ! -f $SRC/.synemu3-patched ]] || [[ synemu3-qemu-$VER.patch -nt $SRC/.synemu3-patched ]]; then
@@ -38,9 +39,10 @@ if command -v brew >/dev/null; then
   EXTRA_LDFLAGS=(--extra-ldflags="-L$DTC/lib")
 fi
 # Sound output: the host's own audio system (a system library, nothing to download)
+EXE=
 case "$(uname -s)" in
   Darwin) AUDIO=coreaudio ;;
-  MINGW*|MSYS*|CYGWIN*) AUDIO=dsound ;;
+  MINGW*|MSYS*|CYGWIN*) AUDIO=dsound; EXE=.exe ;;   # MSYS2 UCRT64 (see .github/workflows/windows.yml)
   *) AUDIO=pa ;;
 esac
 B=$WORK/build-$VER
@@ -55,9 +57,9 @@ else
   grep -qi "CONFIG_AUDIO_$AUDIO 1" "$B/config-host.h" || "$B/pyvenv/bin/meson" configure "$B" -D$AUDIO=enabled -Daudio_drv_list=$AUDIO
 fi
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
-ninja -C "$B" -j "$JOBS" qemu-system-arm qemu-img qemu-io
+ninja -C "$B" -j "$JOBS" qemu-system-arm$EXE qemu-img$EXE qemu-io$EXE
 # Replace (rm + cp), never overwrite in place: macOS kills a signed binary whose file was modified.
 for t in qemu-system-arm qemu-img qemu-io; do
-  rm -f "$ROOT/bin/$t"; cp "$B/$t" "$ROOT/bin/$t"
+  rm -f "$ROOT/bin/$t$EXE"; cp "$B/$t$EXE" "$ROOT/bin/$t$EXE"
 done
 echo "QEMU built: $ROOT/bin/qemu-system-arm"

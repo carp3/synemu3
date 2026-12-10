@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Windows package: QEMU (with the synemu3 patch), glhost, the prebuilt guest libraries and an embedded Python in one
+# zip. Runs on demand and for published releases (the zip is attached to the release).
+name: windows
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git patch tar xz zip unzip curl diffutils make
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-pixman
+            mingw-w64-ucrt-x86_64-dtc mingw-w64-ucrt-x86_64-libslirp mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-freeglut mingw-w64-ucrt-x86_64-glew
+            mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
+      - name: QEMU
+        run: bash qemu/build.sh
+      - name: glhost
+        run: CC=gcc bash src/glhost/build.sh
+      - name: guest libraries
+        run: bash src/shim/build.sh
+      - name: package
+        run: bash tools/package_windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synemu3-windows
+          path: dist/synemu3-windows.zip
+      - name: attach to release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/synemu3-windows.zip --clobber

@@ -28,7 +28,7 @@ TABLE_JSON = os.path.join(ROOT, 'out', 'oidcache.json')
 
 
 def tool(name):
-    p = os.path.join(ROOT, 'bin', name)
+    p = os.path.join(ROOT, 'bin', name + ('.exe' if os.name == 'nt' else ''))
     return p if os.path.exists(p) else name
 
 

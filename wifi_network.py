@@ -2,6 +2,8 @@
 """The local Ethernet stream between the WiLink model and QEMU user networking."""
 
 import socket
+
+import hostipc
 import struct
 import time
 
@@ -11,8 +13,8 @@ MAX_QUEUE = 64 * 1024
 
 
 class EthernetStream:
-    def __init__(self, path):
-        self.path = str(path)
+    def __init__(self, name):
+        self.name = name
         self.sock = None
         self.received = bytearray()
         self.outgoing = bytearray()
@@ -22,13 +24,10 @@ class EthernetStream:
         if self.sock or time.monotonic() < self.next_attempt:
             return
         self.next_attempt = time.monotonic() + 1
-        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            connection.settimeout(0.1)
-            connection.connect(self.path)
+            connection = hostipc.connect(self.name, 0.1)
             connection.setblocking(False)
         except OSError:
-            connection.close()
             return
         self.sock = connection
 

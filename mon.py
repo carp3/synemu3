@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 import socket,time,sys,re,os
-s=socket.socket(socket.AF_UNIX); s.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)),'out/monitor.sock')); s.settimeout(1)
+import hostipc
+s=hostipc.connect('monitor', 1)
 def cmd(c):
     s.sendall((c+'\n').encode()); time.sleep(0.6); o=b''
     try:

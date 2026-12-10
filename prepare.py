@@ -138,11 +138,14 @@ def main():
             (OUT / stale).unlink()
 
     print('Building the guest libraries ...')
-    plain = ifs_patch.unpack(data)
-    libc = ROOT / 'src' / 'shim' / 'lib' / 'libc.so.3'
-    libc.parent.mkdir(parents=True, exist_ok=True)
-    libc.write_bytes(ifs_patch.read_file(plain, 'proc/boot/libc.so.3'))
-    subprocess.run(['bash', str(ROOT / 'src' / 'shim' / 'build.sh'), str(libc), str(raw)], check=True)
+    shim = ROOT / 'src' / 'shim'
+    prebuilt = shim / 'prebuilt'                 # Windows package: built by CI (src/shim/build.sh needs no firmware)
+    if prebuilt.is_dir():
+        (shim / 'out').mkdir(exist_ok=True)
+        for f in prebuilt.iterdir(): shutil.copy(f, shim / 'out' / f.name)
+        subprocess.run([sys.executable, str(shim / 'agnss_orig.py'), str(raw), str(shim / 'out' / 'libagnsT.so.1')], check=True)
+    else:
+        subprocess.run(['bash', str(shim / 'build.sh'), str(raw)], check=True)
 
     print('Building the boot image ...')
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'build_ifs.py')], check=True)

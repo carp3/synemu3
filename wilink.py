@@ -21,6 +21,7 @@ from pathlib import Path
 
 from wifi_ap import CHANNEL, HEADER, RATES, load_access_points, station_ethernet
 from wifi_network import EthernetStream
+import hostipc
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -561,17 +562,13 @@ def control(chip):
             log('control:', line)
 
 
-def serve(path, net_path, trace):
-    if os.path.exists(path):
-        os.unlink(path)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(path)
-    srv.listen(1)
-    log('listening on', path)
+def serve(name, net_name, trace):
+    srv = hostipc.listen(name)
+    log('listening on', hostipc.env_addr(name))
     while True:
         c, _ = srv.accept()
         log('QEMU connected')
-        ethernet = EthernetStream(net_path)
+        ethernet = EthernetStream(net_name)
         chip = Chip(trace, ethernet)         # a new boot: the chip starts from power-on
         chip.sock = c
         try:
@@ -615,8 +612,8 @@ def serve(path, net_path, trace):
 T0 = time.time()
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--sock', default=str(OUT / 'wifi.sock'))
-    ap.add_argument('--net-sock', default=str(OUT / 'wifi-net.sock'))
+    ap.add_argument('--sock', default='wifi', help='endpoint name (hostipc)')
+    ap.add_argument('--net-sock', default='wifi-net', help='endpoint name (hostipc)')
     ap.add_argument('--trace', action='store_true', help='log every register access')
     a = ap.parse_args()
     serve(a.sock, a.net_sock, a.trace)

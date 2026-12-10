@@ -7,6 +7,8 @@ serial1 (0x4806c000, /dev/ser3 Ford console)            -> out/logs/console.log
 import argparse, os, struct, subprocess, sys
 from pathlib import Path
 here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+import hostipc
 IMAGE = 0x80100000
 # Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
 # and maps 1:1. Keep in sync with OMAP5_STUB_VBAR in qemu/omap5-uevm.c.
@@ -22,7 +24,7 @@ CLRBITS = {a + 0x10: 1 for a in (0x48032000, 0x48034000, 0x48036000, 0x4803E000,
 ap = argparse.ArgumentParser()
 ap.add_argument('--ifs', default=str(here / 'out' / 'QNX-IFS-emu'))
 ap.add_argument('--disk', default=str(here / 'out' / 'emmc.qcow2'))   # overlay from tools/emmc_patch.py; --disk out/ford-emmc.raw for stock
-ap.add_argument('--qemu', default=str(here / 'bin' / 'qemu-system-arm'))
+ap.add_argument('--qemu', default=hostipc.exe(str(here), 'qemu-system-arm'))
 ap.add_argument('--mem', default='2048')
 ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
 ap.add_argument('--trace', action='store_true')
@@ -47,7 +49,7 @@ disk, snap = a.disk, ',snapshot=on'
 # Nav: emmc_grow.py adds out/maps.qcow2 (64 GiB eMMC with map images) between emmc.qcow2 and the state overlay.
 if a.disk.endswith('emmc.qcow2') and (out / 'maps.qcow2').exists(): a.disk = str(out / 'maps.qcow2')
 if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
-    state = out / 'state.qcow2'; qimg = str(here / 'bin' / 'qemu-img') if (here / 'bin' / 'qemu-img').exists() else 'qemu-img'
+    state = out / 'state.qcow2'; qimg = hostipc.exe(str(here), 'qemu-img')
     if state.exists() and (state.stat().st_mtime < os.path.getmtime(a.disk) or
                            os.path.abspath(a.disk) not in subprocess.run([qimg, 'info', str(state)], capture_output=True, text=True).stdout):
         state.unlink()                                  # base changed (rebuilt, or maps layer added) -> start clean
@@ -85,26 +87,23 @@ def boot_stub(base, entry):
     code += ret0
     return struct.pack('<%dI' % len(code), *code).ljust(512, b'\0')
 (out / 'stub.bin').write_bytes(boot_stub(STUB, IMAGE))
-sock = out / 'shell.sock'
-if sock.exists(): sock.unlink()
-if (out / 'vmcu.sock').exists(): (out / 'vmcu.sock').unlink()
+for n in ('shell', 'vmcu', 'shell2', 'monitor'): hostipc.clear(n)
 env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBITS.items()),
            OMAP5_CLRBITS=','.join(f'{k:#x}={v:#x}' for k, v in CLRBITS.items()),
-           OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', str(out / 'glbridge.sock')),
-           OMAP5_WLSOCK=os.environ.get('OMAP5_WLSOCK', str(out / 'wifi.sock')),      # WiLink stand-in (wilink.py)
+           OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', hostipc.env_addr('glbridge')),
+           OMAP5_WLSOCK=os.environ.get('OMAP5_WLSOCK', hostipc.env_addr('wifi')),      # WiLink stand-in (wilink.py)
            # I2C slave presets (bus:addr:reg=val): DS90UB925 SERDES on I2C3 @0x15, reg 0x0C General Status:
            # bit0 link detect, bit2 PCLK detect -> display link up
            OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))
 if a.trace: env['OMAP5_TRACE'] = '1'
-wifi_net = out / 'wifi-net.sock'
 net_help = subprocess.run([a.qemu, '-M', 'none', '-netdev', 'help'], capture_output=True, text=True, check=False)
 netdevs = (net_help.stdout + net_help.stderr).split()
 wifi_network = []
 if 'user' in netdevs and 'stream' in netdevs:
-    wifi_net.unlink(missing_ok=True)
+    hostipc.clear('wifi-net')
     wifi_network = [
         '-netdev', 'user,id=wifi-uplink,ipv6=off',
-        '-netdev', f'stream,id=wifi-frames,server=on,addr.type=unix,addr.path={wifi_net}',
+        '-netdev', f'stream,id=wifi-frames,server=on,{hostipc.qemu_stream("wifi-net")}',
         '-netdev', 'hubport,id=wifi-hub-uplink,hubid=97,netdev=wifi-uplink',
         '-netdev', 'hubport,id=wifi-hub-frames,hubid=97,netdev=wifi-frames',
     ]
@@ -121,13 +120,14 @@ if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice comm
     env['OMAP5_AUDIO_NOMIC'] = '1'
 cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,thread=multi',
        '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
-       '-display', 'none', '-monitor', f'unix:{out/"monitor.sock"},server=on,wait=off', '-nic', 'none', '-no-reboot',
-       '-chardev', f'socket,id=s0,path={sock},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
+       '-display', 'none', '-monitor', hostipc.qemu_monitor(), '-nic', 'none', '-no-reboot',
+       '-chardev', f'socket,id=s0,{hostipc.qemu_addr("shell")},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
        '-serial', f'file:{logs/"console.log"}',
-       '-chardev', f'socket,id=vmcu,path={out/"vmcu.sock"},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,path={out/"shell2.sock"},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
+       '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{hostipc.qemu_addr("shell2")},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',
        '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + wifi_network + ['-audiodev', f'{audio_dev},id=snd0'] + a.extra
 print(' '.join(cmd), flush=True)
+if hostipc.WINDOWS: sys.exit(subprocess.call(cmd, env=env))   # no exec on Windows: wait for QEMU
 os.execvpe(cmd[0], cmd, env)

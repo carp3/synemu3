@@ -24,7 +24,7 @@ GiB, MiB, SECT = 1 << 30, 1 << 20, 512
 EXT_START, DISK = 4 * GiB, 64 * GiB
 TYPES = {'map_': 183, 'voice_nav_': 184}
 
-def tool(n): p = os.path.join(HERE, 'bin', n); return p if os.path.exists(p) else n
+def tool(n): p = os.path.join(HERE, 'bin', n + ('.exe' if os.name == 'nt' else '')); return p if os.path.exists(p) else n
 def write(img, off, data):
     with tempfile.NamedTemporaryFile(delete=False) as t: t.write(data)
     try: subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {t.name} {off} {len(data)}', img], check=True, capture_output=True)

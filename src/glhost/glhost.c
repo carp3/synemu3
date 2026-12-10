@@ -18,21 +18,35 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <OpenGL/OpenGL.h>
+#elif defined(_WIN32)
+/* Windows: freeglut + GLEW (GL beyond 1.1 is loaded at run time), WGL contexts, TCP instead of unix sockets */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <GL/glew.h>
+#include <GL/freeglut.h>
+#define poll WSAPoll
+#define CLOSESOCK closesocket
 #else
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/glut.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 #endif
+#ifndef CLOSESOCK
+#define CLOSESOCK close
+#endif
 #include <fcntl.h>
-#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 #include "../shim/gbproto.h"
@@ -96,6 +110,18 @@ static void make_current(CGLContextObj c)
         active_ctx = c;
     }
 }
+#elif defined(_WIN32)
+static HGLRC main_ctx, active_ctx;
+static HDC main_dc;
+static void make_current(HGLRC c)
+{
+    if (!c) c = main_ctx;
+    if (c && c != active_ctx) {
+        glFlush();
+        wglMakeCurrent(main_dc, c);
+        active_ctx = c;
+    }
+}
 #endif
 
 static void surface_size(Client *c, int w, int h)
@@ -144,13 +170,28 @@ static void enter_client(void)
         return;
     }
     make_current(cl->ctx);
+#elif defined(_WIN32)
+    if (cl != &clients[0] && !cl->ctx && main_ctx) {
+        HGLRC c = wglCreateContext(main_dc);
+        if (!c || !wglShareLists(main_ctx, c)) {
+            fprintf(stderr, "[glhost] pid %d: no own GL context, sharing the main one\n", cl->pid);
+            if (c) wglDeleteContext(c);
+            cl->ctx = main_ctx;
+        } else {
+            cl->ctx = c;
+        }
+        make_current(cl->ctx);
+        surface_size(cl, disp_w, disp_h);
+        return;
+    }
+    make_current(cl->ctx);
 #endif
     if (!cl->fbo) surface_size(cl, disp_w, disp_h);
 }
 
 static void enter_main(void)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     make_current(main_ctx);
 #endif
 }
@@ -568,8 +609,10 @@ static void poll_input(void)
     char line[256];
     ssize_t n;
     FILE *f;
+#ifndef _WIN32
     if (input_fd >= 0)
         while ((n = recv(input_fd, line, sizeof line - 1, MSG_DONTWAIT)) > 0) { line[n] = 0; input_line(line); }
+#endif
     if (access(ctl("glinput.cmd"), F_OK)) return;
     f = fopen(ctl("glinput.cmd"), "r");
     if (!f) return;
@@ -1005,7 +1048,7 @@ static int io_all(int fd, void *buf, size_t n, int out)
 static void drop_guest(const char *why)
 {
     fprintf(stderr, "[glhost] guest %s\n", why);
-    close(guest_fd);
+    CLOSESOCK(guest_fd);
     guest_fd = -1;
 }
 /* one request: [u32 length][batch] -> [u32 length][reply] */
@@ -1043,10 +1086,13 @@ static void idle(void)
         if (guest_fd >= 0) { pf[1].fd = guest_fd; pf[1].events = POLLIN; n = 2; }
         if (poll(pf, n, frame_pending ? 1 : 4) <= 0) return;
         if (pf[0].revents & POLLIN) {
-            int fd = accept(listen_fd, NULL, NULL);
+            int fd = (int)accept(listen_fd, NULL, NULL);
             if (fd >= 0) {
-                if (guest_fd >= 0) close(guest_fd);
+                if (guest_fd >= 0) CLOSESOCK(guest_fd);
                 guest_fd = fd;
+#ifdef _WIN32
+                { int on = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on); }
+#endif
                 fprintf(stderr, "[glhost] guest connected\n");
             }
         }
@@ -1057,6 +1103,21 @@ static void idle(void)
 static void on_display(void) { need_present = 1; }
 static void on_reshape(int w, int h) { win_w = w; win_h = h; need_present = 1; }
 
+#ifdef _WIN32
+static int open_frame_file(const char *path)
+{
+    HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL), m;
+    frame_len = 32 + (size_t)1920 * 1080 * 3;
+    if (f == INVALID_HANDLE_VALUE) return -1;
+    m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, (DWORD)frame_len, NULL);   /* grows the file */
+    CloseHandle(f);
+    if (!m) return -1;
+    frame_map = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, frame_len);
+    CloseHandle(m);
+    return frame_map ? 0 : -1;
+}
+#else
 static int open_frame_file(const char *path)
 {
     int fd = open(path, O_RDWR | O_CREAT, 0644);
@@ -1067,10 +1128,17 @@ static int open_frame_file(const char *path)
     if (frame_map == MAP_FAILED) { frame_map = NULL; return -1; }
     return 0;
 }
+#endif
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+    struct sockaddr_in sa = {.sin_family = AF_INET};
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
+#endif
     const char *e;
     glutInit(&argc, argv);
     if ((e = getenv("GLHOST_SOCK"))) sock_path = e;
@@ -1093,10 +1161,23 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
     main_ctx = active_ctx = CGLGetCurrentContext();
     { GLint zero = 0; CGLSetParameter(main_ctx, kCGLCPSwapInterval, &zero); }
+#elif defined(_WIN32)
+    if (glewInit() != GLEW_OK) { fprintf(stderr, "[glhost] glewInit failed\n"); return 1; }
+    main_ctx = active_ctx = wglGetCurrentContext();
+    main_dc = wglGetCurrentDC();
 #endif
     clients[0].used = 1; clients[0].visible = 1; clients[0].alpha = 255;
     surface_size(&clients[0], disp_w, disp_h);
 
+#ifdef _WIN32
+    {   /* GLHOST_SOCK = "tcp:127.0.0.1:PORT"; touch input comes through glinput.cmd */
+        const char *colon = strrchr(sock_path, ':');
+        sa.sin_port = htons((unsigned short)(colon ? atoi(colon + 1) : 18454));
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        listen_fd = (int)socket(AF_INET, SOCK_STREAM, 0);
+        if (listen_fd >= 0) { int on = 1; setsockopt(listen_fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on); }
+    }
+#else
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ctl("input.sock"));
     unlink(sa.sun_path);
     input_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
@@ -1105,6 +1186,7 @@ int main(int argc, char **argv)
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock_path);
     unlink(sock_path);
     listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
     if (listen_fd < 0 || bind(listen_fd, (struct sockaddr *)&sa, sizeof sa) || listen(listen_fd, 1)) {
         perror("[glhost] socket");
         return 1;

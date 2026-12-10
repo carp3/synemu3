@@ -22,6 +22,10 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+import hostipc
+# (re)start the unit; this server keeps running
+START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
+         else ['bash', os.path.join(ROOT, 'start.sh')])
 from wifi_ap import AccessPoint, load_access_points, save_access_points
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import usbdisk
@@ -51,8 +55,7 @@ HMP_LOCK = threading.Lock()
 def hmp_all(cmd):
     """one QEMU human-monitor command; its output lines (reads until the next (qemu) prompt)"""
     with HMP_LOCK:
-        s = socket.socket(socket.AF_UNIX); s.settimeout(2.0)
-        s.connect(os.path.join(OUT, 'monitor.sock'))
+        s = hostipc.connect('monitor', 2.0)
         def until_prompt():
             b = b''
             while not b.rstrip().endswith(b'(qemu)'):
@@ -147,7 +150,7 @@ def wake(ign):
     WAKING[0] = time.time()
     with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
     with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
-        subprocess.Popen(['bash', os.path.join(ROOT, 'start.sh'), '--ign', ign], cwd=ROOT, stdout=log, stderr=log,
+        subprocess.Popen(START + ['--ign', ign], cwd=ROOT, stdout=log, stderr=log,
                          start_new_session=True)
 
 def set_state(req):
@@ -272,7 +275,7 @@ def restart():
     def boot():
         with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
         with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
-            subprocess.run(['bash', os.path.join(ROOT, 'start.sh'), '--ign', read('vmcu_ign.cur') or 'run'], cwd=ROOT,
+            subprocess.run(START + ['--ign', read('vmcu_ign.cur') or 'run'], cwd=ROOT,
                            stdout=log, stderr=log, start_new_session=True)
     def run():
         APPLYING[0] = 'restarting (1/2)'; boot(); t = time.time()

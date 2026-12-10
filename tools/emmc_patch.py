@@ -20,7 +20,7 @@ STAMP = os.path.join(ROOT, 'out', 'emmc.qcow2.patches')
 
 
 def tool(name):
-    p = os.path.join(ROOT, 'bin', name)
+    p = os.path.join(ROOT, 'bin', name + ('.exe' if os.name == 'nt' else ''))
     return p if os.path.exists(p) else name
 
 # (description, context bytes before the patch, original bytes, new bytes)

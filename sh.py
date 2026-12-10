@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run commands in the guest root shell: sh.py 'cmd' ['cmd2' ...]  (timeout via SH_TIMEOUT)"""
 import socket, sys, time, os, re
-s = socket.socket(socket.AF_UNIX); s.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out', os.environ.get('SH_SOCK', 'shell2.sock')))
+import hostipc
+s = hostipc.connect(os.environ.get('SH_SOCK', 'shell2.sock').replace('.sock', ''))
 s.settimeout(0.3); T = float(os.environ.get('SH_TIMEOUT', '30'))
 def drain(until=None, t=T):
     buf = b''; end = time.time() + t

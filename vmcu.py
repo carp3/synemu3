@@ -36,6 +36,7 @@ IPC_PORTS = (0, 4, 8, 24, 28, 33, 34, 38, 63)
 
 # AsBuilt: the VMCU owns the vehicle configuration and the CCPU (VS_DiagService) reads it at boot as OIDs on port 38.
 sys.path.insert(0, os.path.join(here, 'web'))
+import hostipc
 import asbuilt                                            # config/asbuilt.json store (shared with the web UI)
 _OIDMAP = {}
 def oid_fields():
@@ -92,7 +93,7 @@ def set_power(v):
     P['s'] = v; open(os.path.join(here, 'out', 'vmcu_power'), 'w').write(v); print(f'[vmcu] power -> {v}', flush=True)
 def monitor(cmd):
     try:
-        m = socket.socket(socket.AF_UNIX); m.connect(os.path.join(here, 'out', 'monitor.sock'))
+        m = hostipc.connect('monitor')
         m.sendall(cmd.encode() + b'\n'); time.sleep(0.3); m.close()
     except OSError as e: print('[vmcu] monitor:', e, flush=True)
 def schedule(after, then): P['at'] = time.time() + after if after is not None else 0; P['then'] = then
@@ -238,9 +239,11 @@ def main():
     def send(p, quiet=False):
         p = bytes(p); p += csum(p); s.sendall(b'\0' + zpe_encode(p) + b'\0')
         if not quiet: print(f'[vmcu] {time.time()-t0:7.2f} tx {p.hex(" ")}', flush=True)
-    path = os.path.join(here, 'out', 'vmcu.sock')
+    # which QEMU run this is: its socket's inode (Windows, TCP: the boot stub run.py writes at every start)
+    qemu_id = lambda: (os.stat(os.path.join(here, 'out', 'stub.bin')).st_mtime_ns if hostipc.WINDOWS
+                       else os.stat(hostipc.path('vmcu')).st_ino)
     while True:
-        try: s = socket.socket(socket.AF_UNIX); s.connect(path); break
+        try: s = hostipc.connect('vmcu'); break
         except OSError: time.sleep(0.5)
     print('[vmcu] connected', flush=True)
     buf = bytearray(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
@@ -249,7 +252,7 @@ def main():
     lpath = os.path.join(here, 'out', 'vmcu_link.json')
     try:
         ls = json.load(open(lpath))
-        if ls.get('sock') == os.stat(path).st_ino:     # same QEMU (socket inode) only
+        if ls.get('sock') == qemu_id():     # same QEMU (socket inode) only
             link_up = ls['link']; subscribed = set(ls['sub'])
             txseq = {int(k): v for k, v in ls['txseq'].items()}; pm_sent[0] = True; grant_at = time.time()
             print(f'[vmcu] resumed link state: {len(subscribed)} subscriptions', flush=True)
@@ -396,7 +399,7 @@ def main():
         if time.time() - last_state >= 0.5:
             last_state = time.time()
             try:
-                with open(lpath + '.tmp', 'w') as f: json.dump({'link': link_up, 'sub': sorted(subscribed), 'txseq': txseq, 'sock': os.stat(path).st_ino}, f)
+                with open(lpath + '.tmp', 'w') as f: json.dump({'link': link_up, 'sub': sorted(subscribed), 'txseq': txseq, 'sock': qemu_id()}, f)
                 os.replace(lpath + '.tmp', lpath)
             except OSError: pass
             write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
