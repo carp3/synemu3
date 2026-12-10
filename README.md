@@ -105,17 +105,16 @@ it immediately, but loses whatever was changed since the last boot.
 - **AsBuilt** (link at the top of the side panel): the unit's configuration blocks (APIM 7D0). Import a
   Forscan/UCDS `.ab` file, edit lines, export, and apply (SYNC restarts twice to store it). Your configuration
   is kept in `config/asbuilt.json`. The first install starts from `config/asbuilt.example.json` (a Fiesta with
-  an 8" screen and navigation).
-  - Optional field descriptions: put a field database as `config/apim_db.json` (format: `{"items": [...]}`,
-    as in the CyanLabs SYNC 3 APIM AsBuilt database) to get a searchable editor with named options. Without
-    it, edit the raw lines.
+  an 8" screen and navigation). The page links the CyanLabs SYNC 3 APIM AsBuilt database, which explains what
+  each bit means.
 - **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
   cluster.
-- **Wi-Fi** (link at the top): configure virtual access points by SSID and optional WPA2 passphrase. The
+- **Wi-Fi** (link at the top): configure virtual open access points by SSID. The
   networks appear in SYNC scans on 2.4 GHz channel 1. To put the unit on the internet through an open access
-  point (no passphrase), run `python3 wifi_connect.py [SSID]` once the unit has booted. It connects with the
-  unit's own Wi-Fi software and gets an address from QEMU's user network (the unit is `10.0.2.15`, behind your
-  computer's connection). Connecting from the SYNC screen and WPA2 connections are not done yet.
+  point (no passphrase), connect on the SYNC screen: Settings › Wi-Fi › View available networks, then tap the
+  network. The unit remembers it and reconnects at the next start. It gets an address from QEMU's user network
+  (the unit is `10.0.2.15`, behind your computer's connection). From a terminal, `python3 wifi_connect.py
+  [SSID]` does the same. WPA2 connections are not done yet.
 
 ### Resetting the unit
 
@@ -167,7 +166,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
 | Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
-| Wi-Fi | Internet through an open access point (`wifi_connect.py`) | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Sometimes the driver restarts the chip during a slow boot and its scans then stay stuck until the next start. |
+| Wi-Fi | Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
 | Bluetooth and phone | Missing | |
 | USB (media, CarPlay, Android Auto) | Missing | The board model has no USB controller |
 | Rear camera | Missing | |
@@ -176,7 +175,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
 - No phone, Bluetooth, USB media, CarPlay/Android Auto, camera or sound output from the unit itself yet. Wi-Fi
-  connects only through `wifi_connect.py` and only to open access points.
+  connects only to open access points.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
   matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
   the home screen, but switching screens (Navigation, Audio) often stalls on a new unit.

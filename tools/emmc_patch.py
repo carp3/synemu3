@@ -2,14 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Build out/emmc.qcow2: a copy-on-write overlay over out/ford-emmc.raw (made by prepare.py from the firmware)
 with small binary patches to files on the eMMC (qnx6 stores these files contiguously).
-The raw image itself is never written.  Usage: emmc_patch.py [RAW]"""
-import os, subprocess, sys, tempfile, mmap
+The raw image itself is never written.  Usage: emmc_patch.py [--update] [RAW]
+
+--update: apply patches that an existing out/emmc.qcow2 lacks, in place, and keep its time stamp. Rebuilding it
+would make run.py discard out/state.qcow2 (the unit's settings); the patched blocks are firmware files the unit
+never writes, so its own writes on top stay valid. run.py calls this when the patch list changes (STAMP)."""
+import hashlib, os, subprocess, sys, tempfile, mmap
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qnx6
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RAW = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'out', 'ford-emmc.raw')
+ARGS = [x for x in sys.argv[1:] if x != '--update']
+UPDATE = '--update' in sys.argv[1:]
+RAW = ARGS[0] if ARGS else os.path.join(ROOT, 'out', 'ford-emmc.raw')
 OUT = os.path.join(ROOT, 'out', 'emmc.qcow2')
+STAMP = os.path.join(ROOT, 'out', 'emmc.qcow2.patches')
 
 
 def tool(name):
@@ -34,6 +41,19 @@ PATCHES = [
                         '2c209fe5 cd0100e3'),
      bytes.fromhex('0100a0e3 1eff2fe1 03308fe0 10402de9 021093e7 142f02e3 0040a0e1 022091e7 020b12e3 0600000a'
                    '2c209fe5 cd0100e3')),
+    # Wi-Fi driver devnp-ti18xx_omap5.so (inside the UCL-compressed /fs/mp/ifs/second-ifs), cmdMbox_SendCommand
+    # @0x68cf4: movw r3,#0x3a98 (15000) -> #0xfa98 (64152), the ms the driver waits for a firmware command to
+    # complete. Its interrupt and timer pulses run at priority 21; while the unit boots, the HMI (30), the eMMC
+    # driver working for it and SS_SCM_IPC (60) keep both emulated CPUs busy for longer than that. The driver then
+    # resets the chip, often several times in a row ("Recovery already in progress, run again!"), and its scan
+    # concentrator is left with a request that never completes: wpa_supplicant stays in SCANNING and the HMI's
+    # network list stays empty until the next boot. The changed byte (imm4 of the movw) is a literal in the
+    # NRV2B stream, so it is patched in place; the second byte keeps the image's 32-bit word checksum at zero
+    # (the trailer checksum byte in the same lane, 0x1a - 0x0c).
+    ('wifi driver: firmware command timeout 15 s -> 64 s',
+     bytes.fromhex('da10cbabb7ba983a'), bytes.fromhex('03'), bytes.fromhex('0f')),
+    ('wifi driver: keep second-ifs checksum (for the timeout change)',
+     bytes.fromhex('731b3708fe00e664'), bytes.fromhex('1a'), bytes.fromhex('0e')),
 ]
 
 # Whole-file edits: (description, path on the /fs/mp partition, [(old, new), ...]).  The file
@@ -73,15 +93,44 @@ def main():
         if i < 0 or m.find(ctx + old, i + 1) >= 0:
             sys.exit(f'{desc}: pattern not found exactly once')
         edits.append((desc, i + len(ctx), new))
-    if os.path.exists(OUT): os.unlink(OUT)
-    subprocess.run([tool('qemu-img'), 'create', '-q', '-f', 'qcow2', '-b', raw, '-F', 'raw', OUT], check=True)
+    times = None
+    if UPDATE and os.path.exists(OUT):
+        times = os.stat(OUT)
+        apply(OUT, edits)
+        # Layers above (maps.qcow2 from tools/emmc_grow.py, then run.py's state.qcow2) show the new bytes through
+        # their backing files unless they hold their own copy of that cluster: qcow2 copies a whole 64 KiB cluster
+        # when the guest writes any part of it. Patch those copies too.
+        for layer in ('maps.qcow2', 'state.qcow2'):
+            path = os.path.join(ROOT, 'out', layer)
+            if os.path.exists(path): apply(path, edits)
+    else:
+        if os.path.exists(OUT): os.unlink(OUT)
+        subprocess.run([tool('qemu-img'), 'create', '-q', '-f', 'qcow2', '-b', raw, '-F', 'raw', OUT], check=True)
+        apply(OUT, edits, check=False)
+    with open(STAMP, 'w') as f: f.write(patch_id() + '\n')
+    print('updated' if times else 'wrote', OUT)
+
+def apply(img, edits, check=True):
+    """Write the edits into img; with check, only those it doesn't show yet, keeping img's time stamp."""
+    times = os.stat(img)
+    if check: edits = [e for e in edits if read(img, e[1], len(e[2])) != e[2]]
     for desc, off, new in edits:
         with tempfile.NamedTemporaryFile(delete=False) as t: t.write(new)
-        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {t.name} {off} {len(new)}', OUT],
+        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {t.name} {off} {len(new)}', img],
                        check=True, capture_output=True)
         os.unlink(t.name)
-        print(f'{off:#x}: {desc}')
-    print('wrote', OUT)
+        print(f'{os.path.basename(img)} {off:#x}: {desc}')
+    if check: os.utime(img, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+def read(img, off, n):
+    """n bytes at off of a qcow2 image (qemu-io prints them as hex)."""
+    r = subprocess.run([tool('qemu-io'), '-r', '-U', '-f', 'qcow2', '-c', f'read -v {off} {n}', img],
+                       check=True, capture_output=True, text=True).stdout
+    return bytes.fromhex(''.join(l.split(':', 1)[1].split('  ')[1] for l in r.splitlines() if l[:8].isalnum() and ':  ' in l))
+
+def patch_id():
+    """Identifies this patch list; run.py compares it with STAMP."""
+    return hashlib.sha256(repr((PATCHES, FILE_PATCHES)).encode()).hexdigest()
 
 if __name__ == '__main__':
     main()

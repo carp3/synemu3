@@ -29,8 +29,15 @@ ap.add_argument('--trace', action='store_true')
 ap.add_argument('--fresh', action='store_true')    # throw guest writes away at exit (old behaviour: snapshot=on)
 ap.add_argument('extra', nargs='*')
 a = ap.parse_args()
-if a.disk.endswith('emmc.qcow2') and not os.path.exists(a.disk):
-    subprocess.run([sys.executable, str(here / 'tools' / 'emmc_patch.py')], check=True)
+if a.disk.endswith('emmc.qcow2'):
+    if not os.path.exists(a.disk):
+        subprocess.run([sys.executable, str(here / 'tools' / 'emmc_patch.py')], check=True)
+    else:                                               # patches added since emmc.qcow2 was built: apply in place
+        sys.path.insert(0, str(here / 'tools'))
+        import emmc_patch
+        stamp = here / 'out' / 'emmc.qcow2.patches'
+        if not stamp.exists() or stamp.read_text().strip() != emmc_patch.patch_id():
+            subprocess.run([sys.executable, str(here / 'tools' / 'emmc_patch.py'), '--update'], check=True)
 out = here / 'out'; logs = out / 'logs'; logs.mkdir(parents=True, exist_ok=True)
 # Persistent unit state: guest writes (DPS / AsBuilt copy, settings, pairings, /fs/rwdata) go to out/state.qcow2 on
 # top of the patched eMMC, like a real unit keeps them across ignition cycles. Without it every boot started blank and

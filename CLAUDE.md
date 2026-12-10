@@ -103,13 +103,21 @@ Pick the lowest layer that is still simple, in this order:
   forwarded by user networking; test with TCP.
 - The FW status block must carry the per-link TX thresholds (bytes 0xe0..0xe6). Left at zero, the driver lets
   every link queue zero packets and never transmits a data or management frame.
-- The driver's command timeout is 15 s; after it, the driver resets the chip. During a slow boot its worker
-  thread can be starved long enough for this (the very first command after the firmware starts is the usual one).
-  The driver recovers, but a scan requested meanwhile stays queued forever (`wpa_state=SCANNING`, `wpa_cli scan`
-  says OK, no command 7 reaches the model). Restarting the unit clears it. The eMMC ADMA fix made this rarer.
+- The driver's interrupt and timer pulses run at priority 21. During boot the HMI (30), the eMMC driver working
+  for it, and `SS_SCM_IPC` (60) keep both emulated CPUs busy, so that thread can wait more than 15 s, the driver's
+  stock command timeout. It then resets the chip, often several times ("Recovery already in progress, run
+  again!" in `sloginfo`), and its scan concentrator keeps a request that never completes: `wpa_state=SCANNING`,
+  `wpa_cli scan` gives FAIL-BUSY, no command 7 reaches the model, and neither a later recovery nor a reconnect
+  clears it. `tools/emmc_patch.py` therefore raises the timeout to 64 s. The driver sits in the UCL-compressed
+  `/fs/mp/ifs/second-ifs`; the changed byte happens to be a literal in the NRV2B stream, and a second byte keeps
+  the image checksum. `emmc_patch.py --update` applies new patches to an existing `emmc.qcow2` (run.py does this
+  when the patch list changes) without discarding `state.qcow2`.
+- Connecting from the HMI: Settings › Wi-Fi › View available networks asks the supplicant to scan and lists the
+  results; tapping an open network connects and runs DHCP. The network is saved and reconnects at the next boot.
+  The unit then asks whether to send usage data to Ford; answer No when testing.
 - `NET_WifiConnectionMgr` only scans on its own when the gear changes into park from a known gear (CAN 0x109,
   read in `WifiGearPosCB`). The value layout `vmcu.py` sends for 0x109 has not been verified, so the manager logs
-  "Skip SCAN due to unknown gear pos" at boot. The supplicant's own scans are not affected.
+  "Skip SCAN due to unknown gear pos" at boot. Scans from the HMI and the supplicant are not affected.
 - Debugging: `WILINK_TRACE=1` logs register reads (it slows the model enough to cause the restarts above);
   `OMAP5_WLTRACE=1` traces SDIO in QEMU; lines `event <vector> [payload hex]` in `out/wilink_ctl` publish a
   firmware event at run time. In the guest, `wlan_cu_ti18xx -itiw_sta0` has debug menus (`r`, `l 2` for INFO
@@ -145,11 +153,22 @@ Pick the lowest layer that is still simple, in this order:
   print to `out/qemu.out`, and show which disk offsets the guest really reads. Guest debugging:
   `python3 mon.py "gdbserver tcp::1234"`.
 - Screen: `touch out/glctl/glshot.req` makes glhost write `out/glctl/glshot.ppm` (800×480 RGB). Touch: send
-  `"110 X Y"` (down) and `"111 X Y"` (up) as datagrams to `out/glctl/input.sock`. GPS: `out/glctl/gps.json`.
+  `"110 X Y"` (down), `"111 X Y"` (move) and `"112 X Y"` (up) as datagrams to `out/glctl/input.sock`. GPS: `out/glctl/gps.json`.
 - Logs: `out/logs/console.log` (unit console), `glhost.log`, `vmcu.log`, `uart1.log` (raw VMCU bytes).
 - Process-matching commands (`pkill -f`) must not contain the literal script names of the emulator in their
   own command line, or they match the shell running them. Use the patterns in `stop.sh`.
 - Don't accept the HMI's "turn on features / connectivity" dialog when testing; "Ask Me Later" is fine.
+- A tap is a down and an up. If the up never arrives (for example `111` sent where `112` was meant), the HMI keeps
+  the button pressed: it highlights, but no page opens and later taps are ignored until a real release.
+- HMI debug log: Qt's own messages (view loading, state machine, QML warnings) are off by default. Point
+  `Launch22` in `ss_launch_config.cfg` (after `mount -uw /fs/mp`) at a script in `/fs/rwdata` that sets
+  `QT_LOGGING_RULES="*.debug=true"` and execs `/fs/mp/fordhmi/bin/fordhmi` with output to `/fs/tmpfs`. Restore the
+  file afterwards: the change lives in `state.qcow2`.
+- After writing to `/fs/mp` in the guest, `sync` and stop with `./stop.sh` (graceful). A `--hard` stop soon after
+  can leave the file with its size but no content. If `ss_launch_config.cfg` is hit, the screen stays black and
+  nothing from the launcher (HMI, Wi-Fi manager) starts. Copy the file back from `out/emmc.qcow2` (patched copy)
+  through the shell.
+- `ls`, `grep` and most tools live in `/fs/mp/bin`, not `/bin`; a missing `/bin/ls` is normal.
 
 ## Supporting another firmware version
 

@@ -32,7 +32,7 @@
   aside { width: 300px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; align-self: center; max-height: 100%; overflow-y: auto; }
   aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 8px; font-weight: 600; }
   aside h2:first-child { margin-top: 0; }
-  #canlink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
+  #canlink, #wifilink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
   #asblink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { flex: 1; padding: 8px 0; background: none; border: 0; color: var(--fg); font: inherit; cursor: pointer; }
@@ -92,7 +92,7 @@
  </div>
   <aside>
     <a id="asblink" href="/asbuilt">AsBuilt config →</a> <a id="canlink" href="/can">CAN / car →</a>
-    <a href="/wifi">Wi-Fi →</a>
+    <a id="wifilink" href="/wifi">Wi-Fi →</a>
     <h2>Power</h2>
     <div class="seg" id="pwr1"><button data-v="shutdown">Shutdown</button><button data-v="wakeup">Wakeup</button></div>
     <div class="seg" id="pwr2" style="margin-top:6px"><button data-v="suspend">Suspend</button><button data-v="resume">Resume</button></div>

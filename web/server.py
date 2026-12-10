@@ -331,10 +331,6 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.lower().endswith(('.mp3', '.ogg', '.m4a', '.wav')))).encode())
         if u.path == '/api/asbuilt':
             return self.send(200, json.dumps(asbuilt_state()).encode())
-        if u.path == '/api/asbuilt/db':
-            fp = os.path.join(ROOT, 'config', 'apim_db.json')   # optional field descriptions (see README)
-            if not os.path.isfile(fp): return self.send(200, b'{"items": [], "missing": true}')
-            return self.send(200, open(fp, 'rb').read())
         if u.path == '/api/asbuilt/export':
             cfg = asbuilt.load(); name = 'synemu3_APIM.ab'
             return self.send(200, asbuilt.to_ab(cfg).encode(), 'application/xml',

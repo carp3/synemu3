@@ -39,20 +39,6 @@
   .cs { color: var(--dim); }
   .de { color: var(--dim); font-size: 12px; }
   #rawtext { width: 100%; height: 120px; font: 12px ui-monospace, Menlo, monospace; margin-top: 14px; }
-  /* editor */
-  .group { margin: 18px 0 6px; color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
-  .item { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 6px 0; display: grid; grid-template-columns: 1fr 380px; gap: 10px; }
-  .item.chg { border-color: var(--chg); }
-  .item .names { font-weight: 500; }
-  .item .names span { display: block; }
-  .item .loc { font: 12px ui-monospace, Menlo, monospace; color: var(--dim); margin-top: 4px; }
-  .item .loc em { color: var(--acc); font-style: normal; font-weight: 700; }
-  .item .notes { color: var(--dim); font-size: 12px; margin-top: 4px; }
-  .item select { width: 100%; }
-  .item .desc { color: var(--dim); font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
-  .item .hexin { width: 8ch; font-family: ui-monospace, Menlo, monospace; }
-  .cats { margin-top: 4px; }
-  .cats span { display: inline-block; font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; margin: 2px 4px 0 0; }
   footer { color: var(--dim); font-size: 12px; margin-top: 30px; }
   footer a { color: var(--dim); }
 </style>
@@ -64,7 +50,6 @@
   <select id="model" title="Target vehicle"></select>
   <span class="meta">saved <b id="saved">–</b> · from <b id="source">–</b></span>
   <span class="sp"></span>
-  <div class="seg" id="tabs"><button data-t="editor" class="on">Editor</button><button data-t="raw">Raw</button></div>
   <button id="import">Import .ab…</button>
   <a href="/api/asbuilt/export"><button>Export .ab</button></a>
   <button id="revert" disabled>Revert</button>
@@ -74,25 +59,17 @@
 <div id="banner"><span>Saved. The firmware reads its AsBuilt at boot, so restart SYNC for the change to take effect.</span><button id="restart" class="pri">Restart now</button></div>
 <div id="msg"></div>
 <main>
-  <section id="editor">
-    <div class="tools">
-      <input type="search" id="q" placeholder="Search features (e.g. camera, DAB, splash)">
-      <select id="cat"><option value="">All categories</option></select>
-      <label class="meta"><input type="checkbox" id="onlychg"> changed only</label>
-    </div>
-    <div id="items"></div>
-  </section>
-  <section id="raw" hidden>
+  <section id="raw">
     <table class="raw"><thead><tr><th>Address</th><th>Data</th><th>Checksum</th><th>DE block</th></tr></thead><tbody id="rows"></tbody></table>
     <div class="meta" style="margin-top:14px">Paste lines (<code>7D0-01-01 8A6A-049A-50BB</code>) or a whole .ab file here and press Apply; the checksum byte is checked and recalculated.</div>
     <textarea id="rawtext" spellcheck="false"></textarea>
     <div><button id="applytext">Apply</button></div>
   </section>
-  <footer>Field descriptions: <a href="https://cyanlabs.net/asbuilt-db/sync3-apim/" target="_blank" rel="noopener">CyanLabs Sync 3 APIM AsBuilt database</a> (decoder by consp), for SYNC 3.4. Fields can differ by APIM vintage, model and region.</footer>
+  <footer>What the bits mean: <a href="https://cyanlabs.net/asbuilt-db/sync3-apim/" target="_blank" rel="noopener">CyanLabs Sync 3 APIM AsBuilt database</a> (decoder by consp), for SYNC 3.4. Fields can differ by APIM vintage, model and region.</footer>
 </main>
 <script>
 const $ = s => document.querySelector(s);
-let ST = null, DB = null, cur = {}, saved = {};          // blocks: addr -> data hex (no checksum)
+let ST = null, cur = {}, saved = {};          // blocks: addr -> data hex (no checksum)
 
 function cs(addr, hex) {                                // Forscan checksum: 07 + D0 + block + line + data
   const [, b, l] = addr.split('-'); let s = 0x07 + 0xD0 + parseInt(b, 16) + parseInt(l, 16);
@@ -116,7 +93,7 @@ function setState(st) {
   $('#banner').classList.toggle('show', !!st.restart_needed);
   render();
 }
-function render() { renderRaw(); renderItems(); $('#save').disabled = $('#revert').disabled = !dirty(); }
+function render() { renderRaw(); $('#save').disabled = $('#revert').disabled = !dirty(); }
 
 /* ---- raw ---- */
 function renderRaw() {
@@ -144,62 +121,9 @@ $('#applytext').onclick = () => {
   render();
 };
 
-/* ---- editor ---- */
-function positions(mask) { const p = []; [...mask.replace(/-/g, '')].forEach((c, i) => { if (c === '*' || c === '^') p.push(i); }); return p; }
-function getVal(it) { const h = lineHex(it.addr); return it.pos.map(i => h[i] || '?').join(''); }
-function setVal(it, v) {
-  const h = [...lineHex(it.addr)]; it.pos.forEach((i, k) => { h[i] = v[k]; });
-  cur[it.addr] = h.join('').slice(0, ST.layout[it.addr] * 2);
-}
-function prep() {
-  DB.items.forEach(it => {
-    it.pos = positions(it.mask);
-    it.width = it.pos.length;
-    it.opts = it.values.filter(([c]) => c.length === it.width && /^[0-9A-F]+$/.test(c));
-    it.text = it.values.filter(([c]) => !(c.length === it.width && /^[0-9A-F]+$/.test(c))).map(([c, t]) => c ? `${c} = ${t}` : t).join('\n');
-    it.ok = it.addr.split('-').length === 3 && it.addr in ST.layout && it.pos.every(i => i < ST.layout[it.addr] * 2);
-    it.key = (it.names.join(' ') + ' ' + it.notes + ' ' + it.cats.join(' ') + ' ' + it.addr).toLowerCase();
-  });
-  const cats = [...new Set(DB.items.flatMap(i => i.cats))].sort();
-  $('#cat').innerHTML += cats.map(c => `<option>${c}</option>`).join('');
-}
-function renderItems() {
-  if (DB.missing) { $('#items').innerHTML = '<div class="meta">No field descriptions installed (config/apim_db.json, see the README). Use the Raw tab to edit lines directly.</div>'; return; }
-  const q = $('#q').value.trim().toLowerCase(), cat = $('#cat').value, only = $('#onlychg').checked;
-  let html = '', group = '';
-  DB.items.forEach((it, idx) => {
-    if (!it.ok) return;
-    if (q && !it.key.includes(q)) return;
-    if (cat && !it.cats.includes(cat)) return;
-    const v = getVal(it), sv = (() => { const s = cur[it.addr]; cur[it.addr] = saved[it.addr]; const r = getVal(it); cur[it.addr] = s; return r; })();
-    const chg = v !== sv; if (only && !chg) return;
-    const g = `${it.de} · ${it.addr}`; if (g !== group) { html += `<div class="group">${g}</div>`; group = g; }
-    const loc = [...it.mask].map(c => c === '*' || c === '^' ? `<em>${c}</em>` : c).join('');
-    const known = it.opts.find(([c]) => c === v);
-    const ctl = it.opts.length
-      ? `<select data-i="${idx}">${known ? '' : `<option selected>${v} — not in list</option>`}${it.opts.map(([c, t]) => `<option value="${c}" ${c === v ? 'selected' : ''}>${c} — ${esc(t)}</option>`).join('')}</select>`
-      : `<input class="hexin" data-i="${idx}" value="${v}" maxlength="${it.width}"> <span class="meta">hex</span>`;
-    html += `<div class="item ${chg ? 'chg' : ''}"><div><div class="names">${it.names.map(n => `<span>${esc(n)}</span>`).join('')}</div>
-      <div class="loc">${it.de}/${it.addr} ${loc}${chg ? ` · was ${sv}` : ''}</div>${it.notes ? `<div class="notes">${esc(it.notes)}</div>` : ''}
-      <div class="cats">${it.cats.map(c => `<span>${esc(c)}</span>`).join('')}</div></div>
-      <div>${ctl}${it.text ? `<div class="desc">${esc(it.text)}</div>` : ''}</div></div>`;
-  });
-  $('#items').innerHTML = html || '<div class="meta">No matching fields.</div>';
-}
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-$('#items').addEventListener('change', e => {
-  const it = DB.items[e.target.dataset.i]; if (!it) return;
-  const v = e.target.value.toUpperCase().padStart(it.width, '0');
-  if (!/^[0-9A-F]+$/.test(v) || v.length !== it.width) { msg(`Enter ${it.width} hex digit(s).`, true); return; }
-  setVal(it, v); msg(''); render();
-});
-['#q', '#cat', '#onlychg'].forEach(s => $(s).addEventListener('input', renderItems));
 
 /* ---- actions ---- */
 function msg(t, bad) { $('#msg').textContent = t; $('#msg').style.color = bad ? 'var(--bad)' : 'var(--dim)'; }
-$('#tabs').onclick = e => { const t = e.target.dataset.t; if (!t) return;
-  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-  $('#editor').hidden = t !== 'editor'; $('#raw').hidden = t !== 'raw'; };
 $('#revert').onclick = () => { cur = { ...saved }; msg(''); render(); };
 $('#save').onclick = async () => {
   const blocks = {}; Object.keys(cur).filter(changed).forEach(a => blocks[a] = cur[a]);
@@ -225,7 +149,7 @@ $('#file').onchange = async () => {
 };
 window.addEventListener('beforeunload', e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
 
-(async () => { DB = await api('/api/asbuilt/db'); const st = await api('/api/asbuilt'); ST = st; prep(); setState(st); })();
+(async () => { setState(await api('/api/asbuilt')); })();
 </script>
 </body>
 </html>

@@ -551,13 +551,13 @@ static void push_event(u32 type, u32 code, u32 value, u32 unit)
     e[0] = type; e[1] = code; e[2] = value; e[3] = unit;
     nevents++;
 }
-/* "TYPE A B [UNIT]": 110/111/112 = touch down/up/move at display pixel A,B; other types are passed through */
+/* "TYPE A B [UNIT]": 110/111/112 = touch down/move/up at display pixel A,B; other types are passed through */
 static void input_line(const char *line)
 {
     u32 type, a, b, unit = 0xffff;
     if (sscanf(line, "%u %u %u %u", &type, &a, &b, &unit) < 3) return;
     if (type >= 110 && type <= 112) {
-        static const u32 map[] = {GB_EV_TOUCH_DOWN, GB_EV_TOUCH_UP, GB_EV_TOUCH_MOVE};
+        static const u32 map[] = {GB_EV_TOUCH_DOWN, GB_EV_TOUCH_MOVE, GB_EV_TOUCH_UP};
         push_event(map[type - 110], a, b, 0);
     } else {
         push_event(type, a, b, unit);

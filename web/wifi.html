@@ -6,11 +6,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>synemu3 · Wi-Fi</title>
 <style>
-  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #73adf2; }
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
-  header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 16px; }
-  h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
   a { color: var(--accent); text-decoration: none; }
   main { max-width: 700px; margin: auto; padding: 24px 20px; }
   h2 { font-size: 16px; margin: 0 0 10px; }
@@ -18,10 +18,11 @@
   form, ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
   form { padding: 16px; display: grid; gap: 12px; }
   label { display: grid; gap: 5px; }
-  input, button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; color: var(--fg); background: var(--bg); }
+  input, button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; color: var(--fg); background: var(--panel); }
+  form input { background: var(--bg); }
   button { cursor: pointer; }
   button:disabled { opacity: .6; cursor: wait; }
-  button[type=submit] { justify-self: start; color: #101923; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  button[type=submit] { justify-self: start; color: #fff; background: var(--accent); border-color: var(--accent); }
   ul { padding: 0; list-style: none; margin: 0 0 20px; }
   li { padding: 10px 16px; display: flex; align-items: center; gap: 12px; }
   li + li { border-top: 1px solid var(--line); }
@@ -38,16 +39,11 @@
 </header>
 <main>
   <h2>Virtual access points</h2>
-  <p>Access points appear on the next SYNC scan. Connections are in development.</p>
+  <p>Open access points (no password). They appear on the next SYNC scan; connect on the unit in Settings › Wi-Fi ›
+    View available networks. The unit reaches the internet through your computer.</p>
   <ul id="access-points" aria-label="Configured access points"></ul>
   <form id="access-point-form">
     <label>SSID <input name="ssid" autocomplete="off" required></label>
-    <div>
-      <label>WPA2 passphrase
-        <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="63" aria-describedby="password-help">
-      </label>
-      <small id="password-help">Leave blank for an open network.</small>
-    </div>
     <button type="submit">Save access point</button>
   </form>
   <p id="status" role="status"></p>

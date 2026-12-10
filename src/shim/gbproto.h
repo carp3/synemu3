@@ -85,7 +85,8 @@ enum { GB_PLAIN_CALLS(GB_PLAIN_ENUM) GB_P_COUNT };
 #undef GB_PLAIN_ENUM
 
 /* GB_INPUT event types */
-enum { GB_EV_TOUCH_DOWN = 200, GB_EV_TOUCH_UP = 201, GB_EV_TOUCH_MOVE = 202 };
+/* Same order as QNX Screen's SCREEN_EVENT_MTOUCH_TOUCH / MOVE / RELEASE (100..102); the guest adds -100. */
+enum { GB_EV_TOUCH_DOWN = 200, GB_EV_TOUCH_MOVE = 201, GB_EV_TOUCH_UP = 202 };
 
 #define GB_WINDOW       0x01000000u        /* shared memory window: 16 MiB at guest physical 0x7e000000 */
 #define GB_HALF         (GB_WINDOW / 2)     /* request half | reply half */
