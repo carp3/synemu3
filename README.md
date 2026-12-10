@@ -52,7 +52,7 @@ renderer and Python are included, nothing to install. Unzip it, then drag your f
 `sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes); later starts just run
 `sync3-start.bat`, which starts the unit and opens the web interface in your browser. Ctrl+C in its window, or
 `sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
-the macOS version; the welcome animation is missing (no video decoder on Windows yet).
+the macOS version; the welcome animation uses the H.264 decoder built into Windows (Windows "N" editions need the free Media Feature Pack).
 
 ## Installing
 

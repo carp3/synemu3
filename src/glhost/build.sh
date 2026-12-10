@@ -14,8 +14,8 @@ case "$(uname -s)" in
     "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_none.c -lglut -lGL -lm \
       -o ../../bin/glhost ;;
   MINGW*|MSYS*)   # MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-{gcc,freeglut,glew}
-    "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_none.c -lfreeglut -lglew32 -lopengl32 \
-      -lws2_32 -lm -o ../../bin/glhost.exe ;;
+    "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_mf.c -lfreeglut -lglew32 -lopengl32 \
+      -lws2_32 -lmfplat -lmfuuid -lstrmiids -lole32 -loleaut32 -lm -o ../../bin/glhost.exe ;;
   *) echo "unsupported host: $(uname -s)" >&2; exit 1 ;;
 esac
 echo "built bin/glhost"

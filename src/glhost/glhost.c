@@ -582,7 +582,9 @@ static void present(void)
  * Input (touch from the web UI or the window) and GPS
  * ------------------------------------------------------------------------------------------------------------ */
 static u32 events[1024 * 4], nevents;
+#ifndef _WIN32
 static int input_fd = -1;
+#endif
 
 static void push_event(u32 type, u32 code, u32 value, u32 unit)
 {
@@ -607,9 +609,9 @@ static void input_line(const char *line)
 static void poll_input(void)
 {
     char line[256];
-    ssize_t n;
     FILE *f;
 #ifndef _WIN32
+    ssize_t n;
     if (input_fd >= 0)
         while ((n = recv(input_fd, line, sizeof line - 1, MSG_DONTWAIT)) > 0) { line[n] = 0; input_line(line); }
 #endif

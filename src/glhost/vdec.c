@@ -32,6 +32,8 @@ typedef struct sess {
     int cur_poc, cur_type, cur_valid;
     pic_t q[QMAX]; int nq;
     int depth;
+    /* per access unit, by tag: what its picture is (backends may deliver pictures later / reordered) */
+    int64_t tag; struct { int poc, type; uint32_t epoch; } meta[64];
 } sess_t;
 static sess_t *S[16];
 
@@ -98,12 +100,12 @@ static void scan_au(sess_t *s, const uint8_t *d, size_t n) {
     }
 }
 
-static void on_frame(void *user, const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int h) {
-    sess_t *s = (sess_t *)user; pic_t *p; int r;
+static void on_frame(void *user, int64_t tag, const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int h) {
+    sess_t *s = (sess_t *)user; pic_t *p; int r, m = (int)(tag & 63);
     if (s->nq >= QMAX) { fprintf(stderr, "[vdec] reorder queue full\n"); return; }
     w &= ~1;
-    p = &s->q[s->nq++]; p->w = w; p->h = h; p->type = s->cur_type;
-    p->poc = s->cur_valid ? s->cur_poc : 0; p->key_hi = s->epoch;
+    p = &s->q[s->nq++]; p->w = w; p->h = h; p->type = s->meta[m].type;
+    p->poc = s->meta[m].poc; p->key_hi = s->meta[m].epoch;
     p->nv12 = malloc((size_t)w * h + (size_t)w * ((h + 1) / 2));
     for (r = 0; r < h; r++) memcpy(p->nv12 + (size_t)r * w, y + (size_t)r * ys, w);
     for (r = 0; r < (h + 1) / 2; r++) memcpy(p->nv12 + (size_t)w * h + (size_t)r * w, uv + (size_t)r * uvs, w);
@@ -143,10 +145,13 @@ uint32_t vdec_op(const uint32_t *a, uint32_t n, uint32_t *rep, uint32_t cap) {
         if (!(s = find(id, 0)) || !s->be) { rep[0] = (uint32_t)-1; break; }
         if (nb) {
             int before = s->nq;
+            int m = (int)(++s->tag & 63);
             scan_au(s, (const uint8_t *)(a + 4), nb);
-            if (vdec_backend_decode(s->be, (const uint8_t *)(a + 4), nb, on_frame, s) < 0) { static int ne; if (ne++ < 8) fprintf(stderr, "[vdec] decode error (%u bytes)\n", nb); }
+            s->meta[m].poc = s->cur_valid ? s->cur_poc : 0; s->meta[m].type = s->cur_type; s->meta[m].epoch = s->epoch;
+            if (vdec_backend_decode(s->be, (const uint8_t *)(a + 4), nb, s->tag, on_frame, s) < 0) { static int ne; if (ne++ < 8) fprintf(stderr, "[vdec] decode error (%u bytes)\n", nb); }
             { static int nl; if (nl++ < 12) fprintf(stderr, "[vdec] au %u bytes type %d poc %d -> %d queued\n", nb, s->cur_type, s->cur_poc, s->nq - before); }
         }
+        else if (fl & VDEC_F_FLUSH) vdec_backend_decode(s->be, NULL, 0, 0, on_frame, s);   /* end of stream: drain */
         if (s->nq && ((fl & VDEC_F_FLUSH) || s->nq > s->depth)) return pop(s, rep, cap);
         rep[5] = s->nq;
         break;

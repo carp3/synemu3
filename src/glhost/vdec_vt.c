@@ -11,7 +11,7 @@ struct vdec_backend {
     VTDecompressionSessionRef ses; CMVideoFormatDescriptionRef fmt;
     uint8_t sps[512], pps[512]; size_t spsn, ppsn; int changed;
     uint8_t *buf; size_t cap;
-    vdec_frame_cb cb; void *user;
+    vdec_frame_cb cb; void *user; int64_t tag;
 };
 
 const char *vdec_backend_name(void) { return "VideoToolbox"; }
@@ -27,7 +27,7 @@ static void out_cb(void *ref, void *src, OSStatus st, VTDecodeInfoFlags fl, CVIm
     vdec_backend *b = (vdec_backend *)ref; (void)src; (void)fl; (void)pts; (void)dur;
     if (st != noErr || !img || !b->cb) { if (st != noErr) fprintf(stderr, "[vdec/vt] frame status %d\n", (int)st); return; }
     CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
-    b->cb(b->user,
+    b->cb(b->user, b->tag,
           CVPixelBufferGetBaseAddressOfPlane(img, 0), (int)CVPixelBufferGetBytesPerRowOfPlane(img, 0),
           CVPixelBufferGetBaseAddressOfPlane(img, 1), (int)CVPixelBufferGetBytesPerRowOfPlane(img, 1),
           (int)CVPixelBufferGetWidthOfPlane(img, 0), (int)CVPixelBufferGetHeightOfPlane(img, 0));
@@ -51,7 +51,7 @@ static int setup(vdec_backend *b) {
     return 0;
 }
 
-int vdec_backend_decode(vdec_backend *b, const uint8_t *d, size_t n, vdec_frame_cb cb, void *user) {
+int vdec_backend_decode(vdec_backend *b, const uint8_t *d, size_t n, int64_t tag, vdec_frame_cb cb, void *user) {
     size_t i = 0, len = 0; OSStatus st; CMBlockBufferRef bb = 0; CMSampleBufferRef sb = 0; VTDecodeInfoFlags info = 0;
     if (b->cap < n + 64) { b->cap = n + 4096; b->buf = realloc(b->buf, b->cap); }
     /* Annex-B -> AVCC (4-byte lengths); parameter sets go to the format description */
@@ -80,7 +80,7 @@ int vdec_backend_decode(vdec_backend *b, const uint8_t *d, size_t n, vdec_frame_
     if (st == noErr) st = CMBlockBufferReplaceDataBytes(b->buf, bb, 0, len);
     if (st == noErr) st = CMSampleBufferCreateReady(NULL, bb, b->fmt, 1, 0, NULL, 1, &len, &sb);
     if (st == noErr) {
-        b->cb = cb; b->user = user;
+        b->cb = cb; b->user = user; b->tag = tag;   /* synchronous: pictures come out of this call */
         st = VTDecompressionSessionDecodeFrame(b->ses, sb, 0, NULL, &info);
         VTDecompressionSessionWaitForAsynchronousFrames(b->ses);
         b->cb = 0;
