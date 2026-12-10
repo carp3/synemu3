@@ -34,7 +34,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 |---|---|
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
-| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`) plus small SD/SDHCI and xHCI fixes |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, built with clang + lld against the firmware's own `libc.so.3`) |
@@ -140,6 +140,26 @@ Pick the lowest layer that is still simple, in this order:
   `device_add usb-storage,drive=usbstick,id=usbstick,removable=on,port=1`; unplug with `device_del usbstick`.
   `port=1` matters: with one free port QEMU would add a hub first. `web/server.py` does this (`/api/usb`) with an
   image from `tools/usbdisk.py` (zip to MBR + FAT32, standard library) in `out/usb/`.
+
+### Sound (McBSP + sDMA, `omap5-audio.c`)
+
+- The boot script starts three `io-audio` instances with `deva-ctrl-mcbsp-omap4.so`: card 0 = McBSP1 (16 kHz,
+  playback and capture), card 1 = McBSP3 (48 kHz, playback only; media plays here), card 2 = McBSP2 (48 kHz,
+  playback and capture, clock slave). The driver uses the L3 addresses 0x49022000/24000/26000.
+- Each stream is a ring of fragments moved by an sDMA channel: packet sync, CEN elements per fragment, CFN
+  fragments, linked to itself (`CLNK_CTRL = ch | 0x8000`), a frame interrupt per fragment. The interrupt handler
+  insists that exactly one more fragment finished (CFN - CCFN), so the model finishes the next fragment only after
+  the driver has written CSR. Position comes from CCFN/CCEN, which the model keeps.
+- The sDMA sets a channel's IRQSTATUS bit whether or not IRQENABLE has it: QNX masks the channel there while its
+  handler runs, and an interrupt raised in that window would otherwise be lost (io-audio then waits forever, the
+  media player gives up on the track).
+- Playback is paced by the host audio callback, capture by a timer (host input, padded with silence).
+- `-audiodev <driver>,id=snd0` comes from `run.py` (`SYNEMU_AUDIO` overrides it; `wav,path=FILE` records what the
+  unit plays, handy for checking). `SYNEMU_MIC=0` (`OMAP5_AUDIO_NOMIC`) gives capture silence;
+  `OMAP5_AUDIO_TRACE=1` logs stream starts and stops to `out/qemu.out`.
+- In the guest, `/fs/mp/usr/bin/wave -a<card>:1 FILE.wav` and `waverec -a<card>:0` (with `/lib` in
+  `LD_LIBRARY_PATH`) play and record on one card.
+- Not modelled: the codec on I²C (a register file), the McBSP FIFO and its interrupts, volume (the car's amplifier).
 
 ### eMMC (MMC2)
 

@@ -81,6 +81,12 @@ unit.
 **First start:** a new unit sets itself up on its first boot and stays on a black screen. Run `./start.sh`
 again once (it shuts the unit down properly and boots it again). From then on it starts normally.
 
+**Sound:** what the unit plays comes out of your computer's speakers: USB music, and any prompt or chime, since
+they use the same audio ports. SYNC's own volume control acts on the car's amplifier, which isn't emulated, so set the level on your
+computer. When the unit listens (voice commands), it records from your computer's microphone; your system may ask
+you to allow that the first time. `SYNEMU_MIC=0 ./start.sh` gives it silence instead, and `SYNEMU_AUDIO=none
+./start.sh` turns sound off.
+
 To stop:
 
 ```bash
@@ -105,7 +111,7 @@ it immediately, but loses whatever was changed since the last boot.
 - **USB stick:** choose a `.zip` file and its folders and files become a flash drive in the unit's USB port
   (FAT32). SYNC lists it as a USB audio source and indexes its music. Eject and Insert unplug and replug it. The
   stick is built in `out/usb/` and kept until you choose another zip; your zip is never changed. Large zips
-  take a moment to copy. There is no sound yet (see Limitations), but tracks play and their names show.
+  take a moment to copy.
 - **AsBuilt** (link at the top of the side panel): the unit's configuration blocks (APIM 7D0). Import a
   Forscan/UCDS `.ab` file, edit lines, export, and apply (SYNC restarts twice to store it). Your configuration
   is kept in `config/asbuilt.json`. The first install starts from `config/asbuilt.example.json` (a Fiesta with
@@ -169,7 +175,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Navigation and maps | Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`tools/emmc_grow.py`). Full-screen navigation can't be opened yet (see Limitations). |
 | Radio (FM, DAB) | Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | Works | Stand-in: the car's clock CAN message, from your computer's time |
-| Sound output from the unit | Missing | The audio hardware (McASP, codec) isn't emulated |
+| Sound from the unit and microphone | Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
 | Wi-Fi | Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
 | Bluetooth and phone | Missing | |
 | USB flash drive (media) | Works | Board model: QEMU's DWC3/xHCI controller in the OMAP5 layout, with fixes in QEMU's xHCI for the stock QNX driver (register layout, command ring cycle bit, control transfers queued one stage at a time). The web interface turns a zip into a FAT32 image (`tools/usbdisk.py`) and plugs it in as a `usb-storage` device. |
@@ -179,7 +185,8 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 ## Limitations
 
 - Only the firmware version above, the 8" display and the Fiesta configuration have been tested.
-- No phone, Bluetooth, CarPlay/Android Auto, camera or sound output from the unit itself yet. A USB stick is
+- No phone, Bluetooth, CarPlay/Android Auto or camera yet. There is no way yet to press the steering wheel's voice
+  button, so voice commands can't be started. A USB stick is
   read from a copy: what the unit writes to it is not saved back to your zip. Wi-Fi
   connects only to open access points.
 - Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the

@@ -20,7 +20,7 @@
  arm_common_ss.add(when: 'CONFIG_STRONGARM', if_true: files('strongarm.c'))
  arm_common_ss.add(when: 'CONFIG_SX1', if_true: files('omap_sx1.c'))
  arm_common_ss.add(when: 'CONFIG_VERSATILE', if_true: files('versatilepb.c'))
-+arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c', 'omap5-wlan.c'))
++arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c', 'omap5-wlan.c', 'omap5-audio.c'))
  arm_common_ss.add(when: 'CONFIG_VEXPRESS', if_true: files('vexpress.c'))
  
  arm_common_ss.add(files('boot.c'))
@@ -152,7 +152,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,793 @@
+@@ -0,0 +1,811 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -213,6 +213,19 @@
 +    bool trace;
 +    bool dmm_acked;     /* synemu3: DMM PAT refill handshake state */
 +} Omap5Regs;
++
++static Omap5Regs *omap5_regs;
++
++/* value last written to a register of the catch-all file (omap5-audio.c reads the McBSP setup from it) */
++uint32_t omap5_regs_peek(hwaddr addr);
++uint32_t omap5_regs_peek(hwaddr addr)
++{
++    uint32_t v = 0;
++    if (omap5_regs && addr >= OMAP5_L4_BASE && addr + 4 <= OMAP5_L4_BASE + OMAP5_L4_SIZE) {
++        memcpy(&v, omap5_regs->store + (addr - OMAP5_L4_BASE), 4);
++    }
++    return v;
++}
 +
 +/* OMAP5_SETBITS="addr=mask,addr=mask" / OMAP5_CLRBITS: force bits in reads */
 +static uint32_t omap5_env_mask(const char *var, hwaddr a)
@@ -650,6 +663,7 @@
 +}
 +void omap5_gpio_set(int bank, int bit, int level);
 +void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus);
++void omap5_audio_init(void);
 +void omap5_gpio_set(int bank, int bit, int level)
 +{
 +    OmapGpio *s; uint32_t old, now;
@@ -771,6 +785,7 @@
 +    MemoryRegion *sysmem = get_system_memory();
 +    MemoryRegion *ram = g_new(MemoryRegion, 1);
 +    Omap5Regs *regs = g_new0(Omap5Regs, 1);
++    omap5_regs = regs;
 +    DeviceState *gic;
 +    SysBusDevice *gicbus;
 +    qemu_irq pic[OMAP5_NUM_IRQ];
@@ -884,6 +899,9 @@
 +        omap5_wlan_init(sysmem, pic, qdev_get_child_bus(host, "sd-bus"));
 +    }
 +
++    /* sound: McBSP streams played through the sDMA model (omap5-audio.c) */
++    omap5_audio_init();
++
 +    /* USB OTG SS (DWC3 + xHCI) at 0x4a030000, SPI 92 (QNX irq 124): io-usb-otg runs hcd-omap5-xhci there.
 +     * Flash drives are plugged in at run time from the monitor (device_add usb-storage,...,port=1; web/server.py).
 +     * The OMAP wrapper (0x4a020000) and the PHY registers stay in the catch-all register file. */
@@ -948,7 +966,7 @@
 +type_init(omap5_uevm_register)
 --- a/hw/arm/omap5-wlan.c
 +++ b/hw/arm/omap5-wlan.c
-@@ -0,0 +1,603 @@
+@@ -0,0 +1,639 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -963,7 +981,8 @@
 + *    functions 1 and 2 is forwarded over a socket to the chip model on the host (wilink.py), which also drives the
 + *    interrupt line.
 + *  - a small sDMA model (0x4a056000): an enabled channel that moves data to or from MMC3 copies its whole block at
-+ *    once, then raises the channel's interrupt. Other channels are only stored, as before.
++ *    once, then raises the channel's interrupt. Channels to a McBSP are played by omap5-audio.c. Other channels
++ *    are only stored, as before.
 + *
 + * Socket protocol (stream, little endian), header = u8 type, u8 fn, u8 flags, u8 0, u32 addr, u32 len:
 + *   QEMU -> model: 1 READ (reply 0x81 + len bytes), 2 WRITE + len bytes (reply 0x82), 3 RESET (reply 0x83)
@@ -1436,11 +1455,31 @@
 +    uint32_t ch[SDMA_NCH][CH_NREG];
 +} Sdma;
 +
++static Sdma *sdma;
++
++bool omap5_audio_dma_ccr(int c, bool enable);
++void omap5_audio_dma_ack(int c);
++uint32_t *omap5_sdma_channel(int c);
++void omap5_sdma_raise(int c, uint32_t csr);
++
 +static void sdma_update(Sdma *s)
 +{
 +    for (int l = 0; l < 4; l++) {
 +        qemu_set_irq(s->irq[l], (s->irqstatus[l] & s->irqenable[l]) != 0);
 +    }
++}
++
++/* A channel event: its IRQSTATUS bit is set on every line whether or not the line enables it (IRQENABLE only
++ * gates the interrupt output). QNX masks the channel in IRQENABLE while its handler runs; an event in that window
++ * must still be seen when the channel is unmasked. */
++static void sdma_channel_irq(Sdma *s, int c)
++{
++    if (s->ch[c][CSR] & s->ch[c][CICR]) {
++        for (int l = 0; l < 4; l++) {
++            s->irqstatus[l] |= 1u << c;
++        }
++    }
++    sdma_update(s);
 +}
 +
 +static void sdma_run(Sdma *s, int c)
@@ -1470,14 +1509,21 @@
 +    r[CSAC] = src;
 +    r[CDAC] = dst;
 +    r[CCR] &= ~0x80u;                         /* ENABLE clears at the end of the block */
-+    if (r[CSR] & r[CICR]) {
-+        for (int l = 0; l < 4; l++) {
-+            if (s->irqenable[l] & (1u << c)) {
-+                s->irqstatus[l] |= 1u << c;
-+            }
-+        }
-+    }
-+    sdma_update(s);
++    sdma_channel_irq(s, c);
++}
++
++/* for omap5-audio.c: a channel's registers, and a channel event (CSR bits) with its interrupt */
++uint32_t *omap5_sdma_channel(int c)
++{
++    return sdma->ch[c];
++}
++
++void omap5_sdma_raise(int c, uint32_t csr)
++{
++    uint32_t *r = sdma->ch[c];
++
++    r[CSR] |= csr;
++    sdma_channel_irq(sdma, c);
 +}
 +
 +static uint64_t sdma_read(void *opaque, hwaddr off, unsigned size)
@@ -1507,11 +1553,18 @@
 +        int c = (off - 0x80) / 0x60, i = ((off - 0x80) % 0x60) / 4;
 +        if (i == CSR) {
 +            s->ch[c][CSR] &= ~v;              /* write 1 to clear */
++            omap5_audio_dma_ack(c);
++            return;
++        }
++        if (i == CCFN || i == CCEN) {         /* read-only counters (the audio model keeps them) */
 +            return;
 +        }
 +        s->ch[c][i] = v;
-+        /* Only transfers to or from MMC3 run (the WLAN data port); other users of the sDMA (audio, ...) keep the
-+         * old behaviour of a register file that never completes, so nothing changes for them. */
++        /* Transfers to or from MMC3 (the WLAN data port) run at once; transfers to a McBSP play through the audio
++         * model (omap5-audio.c) at the sample rate. Other users of the sDMA only see a register file. */
++        if (i == CCR && omap5_audio_dma_ccr(c, v & 0x80)) {
++            return;
++        }
 +        if (i == CCR && (v & 0x80) && (SDMA_IS_MMC3(s->ch[c][CSSA]) || SDMA_IS_MMC3(s->ch[c][CDSA]))) {
 +            sdma_run(s, c);
 +        }
@@ -1540,6 +1593,7 @@
 +void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus)
 +{
 +    Sdma *s = g_new0(Sdma, 1);
++    sdma = s;
 +    for (int l = 0; l < 4; l++) {
 +        s->irq[l] = pic[12 + l];              /* DMA_SYSTEM_IRQ_0..3 = SPI 12..15 */
 +    }
@@ -1830,3 +1884,331 @@
      DEFINE_PROP_LINK("host",    XHCIState, hostOpaque, TYPE_DEVICE,
                       DeviceState *),
  };
+--- a/hw/arm/omap5-audio.c
++++ b/hw/arm/omap5-audio.c
+@@ -0,0 +1,325 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * synemu3: sound of the OMAP5 board (playback and microphone).
++ *
++ * The SYNC 3 APIM runs three io-audio instances with the stock deva-ctrl-mcbsp-omap4.so driver, one per McBSP
++ * (multichannel buffered serial port, I2S): McBSP1 at 16 kHz, McBSP2 and McBSP3 at 48 kHz. The driver keeps each
++ * stream in a ring of fragments in RAM and moves it to the port's transmit register (DXR), or from its receive
++ * register (DRR), with a system DMA (sDMA) channel: packet-synchronised, one frame per fragment, linked to itself
++ * so the ring repeats, and a frame interrupt per fragment. The interrupt handler checks that the channel finished
++ * exactly one more fragment (CFN - CCFN), and computes the position from CCFN and CCEN.
++ *
++ * Here a channel to a McBSP transmit register plays through a QEMU audio voice (the -audiodev with id "snd0";
++ * "none" keeps the timing without sound). The host audio callback pulls the fragment that is playing, keeps
++ * CCFN/CCEN current, and raises the frame interrupt when a fragment ends. A channel from a receive register is
++ * paced by a timer at the fragment rate and filled from the host's audio input, padded with silence when the host
++ * gives less (or has no input). A stream finishes its next fragment only after the driver has acknowledged the
++ * previous interrupt (written CSR), so a slow guest causes a short gap rather than a "missed interrupts" error.
++ * The McBSP registers themselves stay in the board's catch-all register file; rate and channels are read from them
++ * (SRGR, XCR/RCR, PCR) when a stream starts.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/log.h"
++#include "qemu/timer.h"
++#include "qemu/audio.h"
++#include "system/address-spaces.h"
++#include "system/memory.h"
++
++#define MCBSP_L3(n)     (0x49022000u + 0x2000u * ((n) - 1))   /* McBSP1..3, ABE L3 view (the driver's addresses) */
++#define MCBSP_NPORT     3
++#define MCBSP_MCLK      12288000                              /* mclk= in the boot script */
++
++/* sDMA channel registers (index into the channel's register array, see omap5-wlan.c) */
++enum { CCR, CLNK, CICR, CSR, CSDP, CEN, CFN, CSSA, CDSA, CSEI, CSFI, CDEI, CDFI, CSAC, CDAC, CCEN, CCFN };
++#define CCR_ENABLE      (1u << 7)
++#define CLNK_ENABLE     (1u << 15)
++#define CSR_FRAME       (1u << 3)
++#define CSR_BLOCK       (1u << 5)
++
++uint32_t *omap5_sdma_channel(int c);
++void omap5_sdma_raise(int c, uint32_t csr);
++uint32_t omap5_regs_peek(hwaddr addr);
++bool omap5_audio_dma_ccr(int c, bool enable);
++void omap5_audio_dma_ack(int c);
++void omap5_audio_init(void);
++
++typedef struct McbspStream {
++    int port;                       /* 1..3 */
++    bool in;                        /* receive (microphone) */
++    int ch;                         /* sDMA channel, -1 if stopped */
++    SWVoiceOut *out;
++    SWVoiceIn *inv;
++    QEMUTimer *timer;               /* receive pacing */
++    int rate, nchan;
++    uint32_t frame_bytes, nframes;
++    uint32_t frame, offset;         /* fragment in progress, bytes of it done */
++    bool wait_ack;                  /* a fragment ended; the driver has not acknowledged its interrupt yet */
++    uint64_t bytes;
++} McbspStream;
++
++static McbspStream streams[MCBSP_NPORT][2];
++static AudioBackend *audio_be;
++static bool audio_trace, mic_off;
++
++static McbspStream *stream_by_addr(uint32_t *r)
++{
++    for (int i = 0; i < MCBSP_NPORT; i++) {
++        if (r[CDSA] == MCBSP_L3(i + 1) + 0x08) {                    /* DXR */
++            return &streams[i][0];
++        }
++        if (r[CSSA] == MCBSP_L3(i + 1) + 0x00) {                    /* DRR */
++            return &streams[i][1];
++        }
++    }
++    return NULL;
++}
++
++/* Rate and channels from the McBSP registers: master ports divide MCLK by CLKGDV + 1 and the frame period; a slave
++ * port (McBSP2, clocked by the codec) is taken as 48 kHz, as configured in the boot script. */
++static void stream_format(McbspStream *s)
++{
++    uint32_t base = MCBSP_L3(s->port);
++    uint32_t cr1 = omap5_regs_peek(base + (s->in ? 0x1c : 0x24)), cr2 = omap5_regs_peek(base + (s->in ? 0x18 : 0x20));
++    uint32_t srgr1 = omap5_regs_peek(base + 0x2c), srgr2 = omap5_regs_peek(base + 0x28);
++    uint32_t pcr = omap5_regs_peek(base + 0x48);
++
++    s->nchan = ((cr1 >> 8) & 0x7f) + 1 + ((cr2 & 0x8000) ? ((cr2 >> 8) & 0x7f) + 1 : 0);
++    if (s->nchan < 1 || s->nchan > 2) {
++        s->nchan = 2;
++    }
++    s->rate = 48000;
++    if ((pcr & (1u << (s->in ? 10 : 11))) && (srgr2 & 0xfff)) {   /* FSRM / FSXM: frame sync from the generator */
++        s->rate = MCBSP_MCLK / ((srgr1 & 0xff) + 1) / ((srgr2 & 0xfff) + 1);
++    }
++}
++
++static void stream_out_cb(void *opaque, int free);
++static void stream_in_cb(void *opaque, int avail) { }
++static void stream_in_tick(void *opaque);
++
++static int64_t fragment_ns(McbspStream *s)
++{
++    return (int64_t)s->frame_bytes * NANOSECONDS_PER_SECOND / (s->rate * s->nchan * 2);
++}
++
++static void stream_start(McbspStream *s, int c)
++{
++    uint32_t *r = omap5_sdma_channel(c);
++    int es = 1 << (r[CSDP] & 3);
++    int old_rate = s->rate, old_nchan = s->nchan;
++    struct audsettings as;
++    char name[16];
++
++    s->ch = c;
++    s->frame_bytes = (r[CEN] & 0xffffff) * es;
++    s->nframes = r[CFN] & 0xffff;
++    s->frame = s->offset = 0;
++    s->wait_ack = false;
++    r[CCFN] = s->nframes;
++    r[CCEN] = r[CEN] & 0xffffff;
++    stream_format(s);
++    if (audio_trace) {
++        qemu_log("mcbsp%d: %s start ch %d, %u x %u bytes at 0x%08x, %d Hz, %d ch\n", s->port, s->in ? "rx" : "tx",
++                 c, s->nframes, s->frame_bytes, s->in ? r[CDSA] : r[CSSA], s->rate, s->nchan);
++    }
++    if (!s->frame_bytes || !s->nframes || es != 2) {
++        return;
++    }
++    as = (struct audsettings) { .freq = s->rate, .nchannels = s->nchan, .fmt = AUDIO_FORMAT_S16, .big_endian = false };
++    snprintf(name, sizeof(name), "mcbsp%d.%s", s->port, s->in ? "in" : "out");
++    if (s->in) {
++        if (audio_be && !mic_off && (!s->inv || s->rate != old_rate || s->nchan != old_nchan)) {
++            s->inv = audio_be_open_in(audio_be, s->inv, name, s, stream_in_cb, &as);
++        }
++        if (s->inv) {
++            audio_be_set_active_in(audio_be, s->inv, true);
++        }
++        if (!s->timer) {
++            s->timer = timer_new_ns(QEMU_CLOCK_REALTIME, stream_in_tick, s);
++        }
++        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s));
++    } else if (audio_be) {
++        if (!s->out || s->rate != old_rate || s->nchan != old_nchan) {
++            s->out = audio_be_open_out(audio_be, s->out, name, s, stream_out_cb, &as);
++        }
++        if (s->out) {
++            audio_be_set_active_out(audio_be, s->out, true);
++        }
++    }
++}
++
++static void stream_stop(McbspStream *s)
++{
++    if (audio_trace) {
++        qemu_log("mcbsp%d: %s stop ch %d after %" PRIu64 " bytes\n", s->port, s->in ? "rx" : "tx", s->ch, s->bytes);
++    }
++    s->ch = -1;
++    if (s->timer) {
++        timer_del(s->timer);
++    }
++    if (s->out) {
++        audio_be_set_active_out(audio_be, s->out, false);
++    }
++    if (s->inv) {
++        audio_be_set_active_in(audio_be, s->inv, false);
++    }
++}
++
++/* Account for `n` more bytes of the current fragment; at its end raise the frame interrupt (and the block
++ * interrupt at the end of the ring). Returns false if the channel stopped. */
++static bool stream_advance(McbspStream *s, uint32_t *r, uint32_t n)
++{
++    int es = 1 << (r[CSDP] & 3);
++    uint32_t addr;
++
++    if (s->frame == 0 && s->offset == 0) {
++        r[CCFN] = s->nframes;                     /* a new pass through the ring */
++    }
++    s->offset += n;
++    s->bytes += n;
++    r[CCEN] = (s->frame_bytes - s->offset) / es;
++    addr = (s->in ? r[CDSA] : r[CSSA]) + s->frame * s->frame_bytes + s->offset;
++    r[s->in ? CDAC : CSAC] = addr;
++    if (s->offset < s->frame_bytes) {
++        return true;
++    }
++    s->offset = 0;
++    s->frame++;
++    r[CCFN] = s->nframes - s->frame;
++    r[CCEN] = r[CEN] & 0xffffff;
++    s->wait_ack = true;
++    if (s->frame < s->nframes) {
++        omap5_sdma_raise(s->ch, CSR_FRAME);
++        return true;
++    }
++    s->frame = 0;
++    if (!(r[CLNK] & CLNK_ENABLE) || (r[CLNK] & 0x1f) != (uint32_t)s->ch) {
++        r[CCR] &= ~CCR_ENABLE;                    /* end of the block, no link back: the channel stops */
++        omap5_sdma_raise(s->ch, CSR_FRAME | CSR_BLOCK);
++        stream_stop(s);
++        return false;
++    }
++    omap5_sdma_raise(s->ch, CSR_FRAME | CSR_BLOCK);
++    return true;
++}
++
++/* Host audio wants up to `free` bytes: play from the current fragment. */
++static void stream_out_cb(void *opaque, int free)
++{
++    McbspStream *s = opaque;
++    uint8_t buf[4096];
++
++    while (free > 0 && s->ch >= 0 && !s->wait_ack) {
++        uint32_t *r = omap5_sdma_channel(s->ch);
++        uint32_t n = MIN(MIN((uint32_t)free, sizeof(buf)), s->frame_bytes - s->offset);
++        size_t done;
++
++        if (!(r[CCR] & CCR_ENABLE)) {
++            stream_stop(s);
++            break;
++        }
++        address_space_read(&address_space_memory, r[CSSA] + s->frame * s->frame_bytes + s->offset,
++                           MEMTXATTRS_UNSPECIFIED, buf, n);
++        done = audio_be_write(audio_be, s->out, buf, n);
++        done -= done % (2 * s->nchan);
++        if (!done) {
++            break;
++        }
++        free -= done;
++        if (!stream_advance(s, r, done)) {
++            break;
++        }
++    }
++}
++
++/* Receive: one fragment per tick (once the previous one is acknowledged), from the host input or silence. */
++static void stream_in_tick(void *opaque)
++{
++    McbspStream *s = opaque;
++    uint8_t buf[4096];
++
++    if (s->ch < 0) {
++        return;
++    }
++    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s));
++    if (s->wait_ack) {
++        return;
++    }
++    while (s->ch >= 0) {
++        uint32_t *r = omap5_sdma_channel(s->ch);
++        uint32_t n = MIN(sizeof(buf), s->frame_bytes - s->offset);
++        size_t got = s->inv ? audio_be_read(audio_be, s->inv, buf, n) : 0;
++        bool last = n == s->frame_bytes - s->offset;
++
++        if (!(r[CCR] & CCR_ENABLE)) {
++            stream_stop(s);
++            break;
++        }
++        memset(buf + got, 0, n - got);
++        address_space_write(&address_space_memory, r[CDSA] + s->frame * s->frame_bytes + s->offset,
++                            MEMTXATTRS_UNSPECIFIED, buf, n);
++        if (!stream_advance(s, r, n) || last) {
++            break;
++        }
++    }
++}
++
++/* Called by the sDMA model when CCR is written. Returns true if channel c is (or was) an audio channel. */
++bool omap5_audio_dma_ccr(int c, bool enable)
++{
++    uint32_t *r = omap5_sdma_channel(c);
++    McbspStream *s = stream_by_addr(r);
++
++    for (int i = 0; i < MCBSP_NPORT; i++) {
++        for (int d = 0; d < 2; d++) {
++            if (streams[i][d].ch == c && (!enable || &streams[i][d] != s)) {
++                stream_stop(&streams[i][d]);
++            }
++        }
++    }
++    if (!s) {
++        return false;
++    }
++    if (enable && s->ch != c) {
++        stream_start(s, c);
++    }
++    return true;
++}
++
++/* The driver wrote CSR (acknowledging the channel's interrupt). */
++void omap5_audio_dma_ack(int c)
++{
++    for (int i = 0; i < MCBSP_NPORT; i++) {
++        for (int d = 0; d < 2; d++) {
++            if (streams[i][d].ch == c) {
++                streams[i][d].wait_ack = false;
++            }
++        }
++    }
++}
++
++void omap5_audio_init(void)
++{
++    Error *err = NULL;
++
++    audio_trace = getenv("OMAP5_AUDIO_TRACE") != NULL;
++    mic_off = getenv("OMAP5_AUDIO_NOMIC") != NULL;            /* microphone streams get silence */
++    for (int i = 0; i < MCBSP_NPORT; i++) {
++        for (int d = 0; d < 2; d++) {
++            streams[i][d].port = i + 1;
++            streams[i][d].in = d;
++            streams[i][d].ch = -1;
++        }
++    }
++    audio_be = audio_be_by_name("snd0", &err);
++    if (!audio_be) {
++        error_free(err);
++        err = NULL;
++        audio_be = audio_get_default_audio_be(&err);
++        if (!audio_be) {
++            warn_report_err(err);
++        }
++    }
++}

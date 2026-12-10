@@ -37,14 +37,22 @@ if command -v brew >/dev/null; then
   EXTRA_CFLAGS=(--extra-cflags="-I$DTC/include")
   EXTRA_LDFLAGS=(--extra-ldflags="-L$DTC/lib")
 fi
+# Sound output: the host's own audio system (a system library, nothing to download)
+case "$(uname -s)" in
+  Darwin) AUDIO=coreaudio ;;
+  MINGW*|MSYS*|CYGWIN*) AUDIO=dsound ;;
+  *) AUDIO=pa ;;
+esac
 B=$WORK/build-$VER
 mkdir -p "$B"
 if [[ ! -f $B/build.ninja ]]; then
   (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt --enable-slirp \
+     --enable-$AUDIO --audio-drv-list=$AUDIO \
      --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
      --disable-guest-agent --disable-rust)
-elif ! grep -qx '#define CONFIG_SLIRP 1' "$B/config-host.h"; then
-  "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
+else
+  grep -qx '#define CONFIG_SLIRP 1' "$B/config-host.h" || "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
+  grep -qi "CONFIG_AUDIO_$AUDIO 1" "$B/config-host.h" || "$B/pyvenv/bin/meson" configure "$B" -D$AUDIO=enabled -Daudio_drv_list=$AUDIO
 fi
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 ninja -C "$B" -j "$JOBS" qemu-system-arm qemu-img qemu-io

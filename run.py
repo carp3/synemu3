@@ -110,6 +110,15 @@ if 'user' in netdevs and 'stream' in netdevs:
     ]
 else:
     print('[run] Wi-Fi internet access requires the QEMU build from ./install.sh', flush=True)
+# Sound: the unit's McBSP streams play through the host's audio system (qemu/build.sh enables it). SYNEMU_AUDIO
+# overrides the -audiodev driver and options, e.g. "none" (no sound, same timing) or "wav,path=out/unit.wav".
+audio_help = subprocess.run([a.qemu, '-audiodev', 'help'], capture_output=True, text=True, check=False).stdout.split()
+audio_dev = os.environ.get('SYNEMU_AUDIO') or next((d for d in ('coreaudio', 'dsound', 'pa', 'pipewire', 'alsa')
+                                                    if d in audio_help), 'none')
+if audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
+    print('[run] no sound output: rebuild QEMU with ./install.sh to enable it', flush=True)
+if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
+    env['OMAP5_AUDIO_NOMIC'] = '1'
 cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,thread=multi',
        '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
        '-display', 'none', '-monitor', f'unix:{out/"monitor.sock"},server=on,wait=off', '-nic', 'none', '-no-reboot',
@@ -119,6 +128,6 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,th
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',
-       '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + wifi_network + a.extra
+       '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + wifi_network + ['-audiodev', f'{audio_dev},id=snd0'] + a.extra
 print(' '.join(cmd), flush=True)
 os.execvpe(cmd[0], cmd, env)
