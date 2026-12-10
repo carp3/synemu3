@@ -30,7 +30,7 @@ jobs:
             mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
       # QEMU takes ~10 min: keep its source and build tree (incremental rebuild when the patch changes) and the
       # binaries; an exact hit (same qemu/ folder) skips the step
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: qemu-cache
         with:
           path: |
@@ -41,6 +41,13 @@ jobs:
       - name: QEMU
         if: steps.qemu-cache.outputs.cache-hit != 'true'
         run: bash qemu/build.sh
+      - uses: actions/cache/save@v4          # right away, so a failure in a later step does not lose it
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/qemu
+            bin/qemu-*.exe
+          key: ${{ steps.qemu-cache.outputs.cache-primary-key }}
       - name: glhost
         run: CC=gcc bash src/glhost/build.sh
       - name: guest libraries

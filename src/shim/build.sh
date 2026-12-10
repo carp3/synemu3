@@ -19,7 +19,7 @@ find_lld() {
 }
 LLD=$(find_lld || true)
 [[ -n $LLD && -x $LLD ]] || { echo "need ld.lld (brew install lld)" >&2; exit 1; }
-FLAVOR=(-flavor gnu)   # explicit: MSYS2's ld.lld would otherwise link for Windows (MinGW)
+FLAVOR=(-flavor gnu -m armelf_linux_eabi)   # explicit: MSYS2's lld picks its MinGW (PE) driver when no ELF emulation is given
 mkdir -p lib out
 CF=(-target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access
     -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -Wno-int-conversion -Wno-pointer-sign -Wno-deprecated-non-prototype)
