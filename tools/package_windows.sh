@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 PYVER=${PYVER:-3.12.8}
 P=dist/synemu3-windows
 rm -rf dist; mkdir -p "$P/bin" "$P/python" "$P/src/shim/prebuilt"
-git archive HEAD | tar -x -C "$P"
+if git rev-parse --git-dir >/dev/null 2>&1; then git archive HEAD | tar -x -C "$P"
+else tar -c --exclude=./build --exclude=./out --exclude=./bin --exclude=./dist --exclude=./src/shim/out --exclude=./src/shim/lib . | tar -x -C "$P"; fi
 rm -rf "$P/.github" "$P/qemu" "$P/src/glhost" "$P"/*.sh
 cp bin/*.exe "$P/bin/"
 # the DLLs the programs need from MSYS2
