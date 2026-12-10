@@ -26,7 +26,23 @@
  arm_common_ss.add(files('boot.c'))
 --- a/hw/sd/sd.c
 +++ b/hw/sd/sd.c
-@@ -359,6 +359,7 @@
+@@ -165,6 +165,15 @@
+     uint64_t boot_part_size;
+     uint64_t rpmb_part_size;
+     BlockBackend *blk;
++    /* synemu3: read-ahead cache. The card reads one 512-byte block per request; each is a block-layer
++     * coroutine + thread-pool round trip in the main loop, which on Windows hosts costs enough to starve the
++     * vCPUs (they wait for the BQL). Misses fetch SD_RA_LEN bytes; any write empties the cache. */
++    uint8_t *ra_buf;
++    /* synemu3: blk_is_inserted() is a coroutine round trip, too slow for every data-port access on Windows
++     * hosts (fiber switches); remembered until reset or a medium change */
++    bool ins_valid, ins;
++    uint64_t ra_start;
++    uint32_t ra_len;
+     uint8_t boot_config;
+ 
+     const SDProto *proto;
+@@ -359,6 +368,7 @@
      case sd_receivingdata_state:
      case sd_programming_state:
      case sd_disconnect_state:
@@ -34,7 +50,7 @@
          return sd_data_transfer_mode;
      default:
          g_assert_not_reached();
-@@ -420,6 +421,9 @@
+@@ -420,6 +430,9 @@
  {
      /* All voltages OK */
      sd->ocr = R_OCR_VDD_VOLTAGE_WIN_HI_MASK;
@@ -44,7 +60,7 @@
  
      if (sd_is_spi(sd)) {
          /*
-@@ -830,7 +834,12 @@
+@@ -830,7 +843,12 @@
          sd_response_r1_make(sd, response);
          response++;
      }
@@ -58,6 +74,129 @@
  }
  
  static void sd_response_r6_make(SDState *sd, uint8_t *response)
+@@ -919,6 +937,8 @@
+     uint64_t sect;
+ 
+     trace_sdcard_reset();
++    sd->ra_len = 0;                     /* synemu3 read-ahead cache */
++    sd->ins_valid = false;
+     if (sd->blk) {
+         blk_get_geometry(sd->blk, &sect);
+     } else {
+@@ -960,7 +980,14 @@
+ 
+ static bool sd_get_inserted(SDState *sd)
+ {
+-    return sd->blk && blk_is_inserted(sd->blk);
++    if (!sd->blk) {
++        return false;
++    }
++    if (!sd->ins_valid) {
++        sd->ins = blk_is_inserted(sd->blk);
++        sd->ins_valid = true;
++    }
++    return sd->ins;
+ }
+ 
+ static bool sd_get_readonly(SDState *sd)
+@@ -973,8 +1000,13 @@
+     SDState *sd = opaque;
+     DeviceState *dev = DEVICE(sd);
+     SDBus *sdbus;
+-    bool inserted = sd_get_inserted(sd);
+-    bool readonly = sd_get_readonly(sd);
++    bool inserted, readonly;
++
++    sd->ins_valid = false;              /* synemu3: medium changed */
++    inserted = sd_get_inserted(sd);
++    readonly = sd_get_readonly(sd);
++
++    sd->ra_len = 0;                     /* synemu3 read-ahead cache: new medium */
+ 
+     if (inserted) {
+         trace_sdcard_inserted(readonly);
+@@ -1113,10 +1145,38 @@
+     },
+ };
+ 
++#define SD_RA_LEN (256 * KiB)
++static void sd_ra_drop(SDState *sd)
++{
++    sd->ra_len = 0;
++}
++
+ static void sd_blk_read(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_read_block(addr, len);
+     addr += sd_part_offset(sd);
++    if (sd->blk && len <= SD_RA_LEN) {
++        if (!(sd->ra_len && addr >= sd->ra_start && addr + len <= sd->ra_start + sd->ra_len)) {
++            int64_t size = blk_getlength(sd->blk);
++            uint64_t start = addr & ~(uint64_t)(SD_RA_LEN - 1);
++            uint32_t n = SD_RA_LEN;
++            if (size > 0 && start + n > (uint64_t)size) {
++                n = (uint32_t)((uint64_t)size - start);
++            }
++            if (!sd->ra_buf) {
++                sd->ra_buf = g_malloc(SD_RA_LEN);
++            }
++            sd->ra_len = 0;
++            if (size <= 0 || addr + len > start + n || blk_pread(sd->blk, start, n, sd->ra_buf, 0) < 0) {
++                goto direct;
++            }
++            sd->ra_start = start;
++            sd->ra_len = n;
++        }
++        memcpy(sd->data, sd->ra_buf + (addr - sd->ra_start), len);
++        return;
++    }
++direct:
+     if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
+         fprintf(stderr, "sd_blk_read: read error on host side\n");
+     }
+@@ -1126,6 +1186,7 @@
+ {
+     trace_sdcard_write_block(addr, len);
+     addr += sd_part_offset(sd);
++    sd_ra_drop(sd);
+     if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
+         fprintf(stderr, "sd_blk_write: write error on host side\n");
+     }
+@@ -1292,6 +1353,7 @@
+         }
+         sd->rpmb.result.address = frame->address;
+         addr = lduw_be_p(&frame->address) * RPMB_DATA_LEN + sd_part_offset(sd);
++        sd_ra_drop(sd);
+         if (blk_pwrite(sd->blk, addr, RPMB_DATA_LEN, frame->data, 0) < 0) {
+             error_report("sd_blk_write: write error on host side");
+             stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
+@@ -2493,7 +2555,7 @@
+     sd_rsp_type_t rtype;
+     int rsplen;
+ 
+-    if (!sd->blk || !blk_is_inserted(sd->blk)) {
++    if (!sd_get_inserted(sd)) {
+         return 0;
+     }
+ 
+@@ -2665,7 +2727,7 @@
+     int i;
+     const uint8_t *value = buf;
+ 
+-    if (!sd->blk || !blk_is_inserted(sd->blk)) {
++    if (!sd_get_inserted(sd)) {
+         return length;
+     }
+ 
+@@ -2813,7 +2875,7 @@
+     uint32_t io_len;
+     uint8_t *value = buf;
+ 
+-    if (!sd->blk || !blk_is_inserted(sd->blk)) {
++    if (!sd_get_inserted(sd)) {
+         memset(buf, dummy_byte, length);
+         return length;
+     }
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -346,6 +346,17 @@

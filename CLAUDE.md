@@ -169,6 +169,10 @@ Pick the lowest layer that is still simple, in this order:
   0x480b4004) is set too. Without DMA every block goes through the data port and one guest CPU is busy for most
   of the boot. In ADMA mode the driver relies on Auto CMD23 (TRNMOD bit 3, block count in register 0), which the
   QEMU patch adds to `sdhci.c`.
+- The QEMU patch also gives the card model (`sd.c`) a 256 KiB read-ahead cache (dropped on any write, reset or
+  medium change) and remembers whether a card is inserted. Each block-layer call from the card model is a
+  coroutine round trip in QEMU's main loop. On Windows hosts that cost kept the main loop busy most of the time,
+  and the emulated CPUs waited for its lock, so the boot crawled and the HMI never appeared.
 
 ### AsBuilt and region
 
