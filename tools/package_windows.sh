@@ -32,6 +32,7 @@ cat > "$P/sync3-start.bat" <<'BAT'
 rem SPDX-License-Identifier: GPL-2.0-or-later
 rem First start: drag the firmware package (NU5T-14G381-AD.tar.gz) onto this file, or give its path when asked.
 cd /d "%~dp0"
+if not exist data mkdir data
 if not exist app\out mklink /J app\out data >nul
 app\python\python.exe app\synemu.py %*
 pause
