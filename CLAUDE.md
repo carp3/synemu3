@@ -85,6 +85,11 @@ Pick the lowest layer that is still simple, in this order:
 - CAN signals: the unit subscribes to IDs (`0x0180xxxx | CAN ID`) and sends its own. Push at most 4 changed
   records per cycle (the unit's receive window is 8). One record per message: the unit takes each record's
   length from its CAN database.
+- QEMU's 16550 UART writes each byte to the socket and drops it when the socket stays full (bytes queued meanwhile
+  overwrite its 16-byte FIFO). `vmcu.py` therefore reads the link in a thread of its own; when the main loop read
+  it between chores, slower PCs lost bytes, the unit's long AsBuilt request never got through and the HMI stayed
+  black. A few `BADSUM` frames are still normal (the unit resends them). A shutdown also ends after 45 s of
+  silence from the unit (its last PM message can be lost).
 - Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
   shows live traffic (`out/can_state.json`).
 

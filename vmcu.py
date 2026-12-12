@@ -463,6 +463,8 @@ def main():
                 pm(PM_SUSPEND); set_power('shutting_down'); schedule(SHUTDOWN_FALLBACK_S, 'off')
         if os.path.exists(os.path.join(here, 'out', 'vmcu_wake')):          # unlock (older web UI)
             os.unlink(os.path.join(here, 'out', 'vmcu_wake')); wake()
+        if P['s'] == 'shutting_down' and P['then'] == 'off' and time.time() - max(last_rx, P['at'] - SHUTDOWN_FALLBACK_S) > 45:
+            P['at'] = time.time()            # silent for 45 s: the unit has shut down (its last PM message was lost)
         if P['at'] and time.time() >= P['at']:
             then = P['then']; schedule(None, None)
             if then == 'off': set_power('off'); monitor('quit'); break
