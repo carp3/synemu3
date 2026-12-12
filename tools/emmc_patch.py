@@ -41,20 +41,41 @@ PATCHES = [
                         '2c209fe5 cd0100e3'),
      bytes.fromhex('0100a0e3 1eff2fe1 03308fe0 10402de9 021093e7 142f02e3 0040a0e1 022091e7 020b12e3 0600000a'
                    '2c209fe5 cd0100e3')),
-    # Wi-Fi driver devnp-ti18xx_omap5.so (inside the UCL-compressed /fs/mp/ifs/second-ifs), cmdMbox_SendCommand
-    # @0x68cf4: movw r3,#0x3a98 (15000) -> #0xfa98 (64152), the ms the driver waits for a firmware command to
-    # complete. Its interrupt and timer pulses run at priority 21; while the unit boots, the HMI (30), the eMMC
-    # driver working for it and SS_SCM_IPC (60) keep both emulated CPUs busy for longer than that. The driver then
-    # resets the chip, often several times in a row ("Recovery already in progress, run again!"), and its scan
-    # concentrator is left with a request that never completes: wpa_supplicant stays in SCANNING and the HMI's
-    # network list stays empty until the next boot. The changed byte (imm4 of the movw) is a literal in the
-    # NRV2B stream, so it is patched in place; the second byte keeps the image's 32-bit word checksum at zero
-    # (the trailer checksum byte in the same lane, 0x1a - 0x0c).
-    ('wifi driver: firmware command timeout 15 s -> 64 s',
-     bytes.fromhex('da10cbabb7ba983a'), bytes.fromhex('03'), bytes.fromhex('0f')),
-    ('wifi driver: keep second-ifs checksum (for the timeout change)',
-     bytes.fromhex('731b3708fe00e664'), bytes.fromhex('1a'), bytes.fromhex('0e')),
 ]
+
+# Wi-Fi driver devnp-ti18xx_omap5.so (inside the UCL-compressed /fs/mp/ifs/second-ifs), cmdMbox_SendCommand
+# @0x68cf4: movw r3,#0x3a98 (15000) -> #0xfa98 (64152), the ms the driver waits for a firmware command to
+# complete. Its interrupt and timer pulses run at priority 21; while the unit boots, the HMI (30), the eMMC
+# driver working for it and SS_SCM_IPC (60) keep both emulated CPUs busy for longer than that. The driver then
+# resets the chip, often several times in a row ("Recovery already in progress, run again!"), and its scan
+# concentrator is left with a request that never completes: wpa_supplicant stays in SCANNING and the HMI's
+# network list stays empty until the next boot. The changed byte (imm4 of the movw) is a literal in the
+# NRV2B stream, so it is patched in place; the image's 32-bit word checksum (its last word) is changed to keep the
+# sum at zero. wifi_timeout() finds both in the decoded stream, so any firmware with the same driver code works
+# (NU5T-14G381-AD and -AE place them differently). Both bytes must be literals in the stream (they are in both).
+def wifi_timeout(vol, m):
+    import struct, ucl
+    d = vol.read(vol.lookup('ifs/second-ifs'))
+    at = m.find(d)
+    if at < 0 or m.find(d, at + 1) >= 0:
+        sys.exit('wifi driver: /fs/mp/ifs/second-ifs not found exactly once (fragmented?)')
+    lit = {}; img = ucl.ifs_decompress(d, lit)
+    movw = bytes.fromhex('983a03e3')                        # movw r3, #0x3a98 (15000 ms)
+    hits = [i for i in range(0, len(img) - 3, 4) if img[i:i + 4] == movw]
+    if len(hits) != 1:
+        sys.exit(f'wifi driver: timeout instruction found {len(hits)} times (unsupported firmware?)')
+    t = hits[0] + 2                                         # byte holding imm4: 0x03 -> 0x0f = 0xfa98 (64152 ms)
+    total = struct.unpack_from('<I', img, 8)[0]             # imagefs size; its last word makes the word sum zero
+    old = struct.unpack_from('<I', img, total - 4)[0]
+    new = struct.pack('<I', (old - ((0x0f - 0x03) << 8 * (t % 4))) & 0xffffffff)
+    edits = [('wifi driver: firmware command timeout 15 s -> 64 s', t, bytes([0x0f]))]
+    edits += [('wifi driver: keep second-ifs checksum (for the timeout change)', total - 4 + k, new[k:k + 1])
+              for k in range(4) if new[k] != img[total - 4 + k]]
+    out = []
+    for desc, o, b in edits:
+        if o not in lit: sys.exit(f'{desc}: byte is not a literal in the compressed stream (unsupported firmware?)')
+        out.append((desc, at + lit[o], b))
+    return out
 
 # Whole-file edits: (description, path on the /fs/mp partition, [(old, new), ...]).  The file
 # must appear verbatim (contiguously) exactly once in the image; replacements keep its length.
@@ -93,6 +114,7 @@ def main():
         if i < 0 or m.find(ctx + old, i + 1) >= 0:
             sys.exit(f'{desc}: pattern not found exactly once')
         edits.append((desc, i + len(ctx), new))
+    edits += wifi_timeout(vol, m)
     times = None
     if UPDATE and os.path.exists(OUT):
         times = os.stat(OUT)
@@ -130,7 +152,7 @@ def read(img, off, n):
 
 def patch_id():
     """Identifies this patch list; run.py compares it with STAMP."""
-    return hashlib.sha256(repr((PATCHES, FILE_PATCHES)).encode()).hexdigest()
+    return hashlib.sha256(repr((PATCHES, FILE_PATCHES, 'wifi_timeout v1')).encode()).hexdigest()
 
 if __name__ == '__main__':
     main()

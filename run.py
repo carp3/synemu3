@@ -55,6 +55,9 @@ if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
         state.unlink()                                  # base changed (rebuilt, or maps layer added) -> start clean
     if not state.exists():
         subprocess.run([qimg, 'create', '-q', '-f', 'qcow2', '-b', os.path.abspath(a.disk), '-F', 'qcow2', str(state)], check=True)
+        # A new unit shows its HMI only from its second boot on (the first one stays black, cause unknown):
+        # start.sh / synemu.py see this marker, let the first boot finish, power off cleanly and start again.
+        (out / 'state.new').write_text('until the first graceful power-off (synemu.py / stop.sh discard it otherwise)\n')
     else:
         subprocess.run([qimg, 'check', '-q', '-r', 'leaks', str(state)])   # QEMU is killed, not shut down
     disk, snap = str(state), ''

@@ -30,8 +30,15 @@ rm -f "$A"/python/python*._pth                 # normal sys.path (script folder 
 cat > "$P/sync3-start.bat" <<'BAT'
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-or-later
-rem First start: drag the firmware package (NU5T-14G381-AD.tar.gz) onto this file, or give its path when asked.
+rem First start: drag the firmware package onto this file, or give its path when asked.
 cd /d "%~dp0"
+echo synemu3: Ford SYNC 3 head unit emulator
+echo.
+echo Supported firmware packages (APIM software part number, SYNC version), download from CyanLabs:
+echo   NU5T-14G381-AE  SYNC 3.4.26057  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AE
+echo   NU5T-14G381-AD  SYNC 3.4.23188  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AD
+echo First start: drag the package (for example NU5T-14G381-AE_1778770590000.TAR.GZ) onto sync3-start.bat.
+echo.
 if not exist data mkdir data
 if not exist app\out mklink /J app\out data >nul
 app\python\python.exe app\synemu.py %*
@@ -46,7 +53,11 @@ BAT
 cat > "$P/README.txt" <<'TXT'
 synemu3 for Windows (64-bit). Nothing to install.
 
-First start: drag your firmware package (NU5T-14G381-AD.tar.gz) onto sync3-start.bat. It prepares the unit
+Supported firmware packages (APIM software part number, SYNC version), Europe with navigation:
+  NU5T-14G381-AE  SYNC 3.4.26057  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AE
+  NU5T-14G381-AD  SYNC 3.4.23188  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AD
+
+First start: drag your firmware package (the .tar.gz / .TAR.GZ file) onto sync3-start.bat. It prepares the unit
 (a few minutes), starts it and opens the web interface in your browser. Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
 

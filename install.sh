@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # synemu3 installer (macOS on Apple silicon or Intel; Linux support is planned).
 #
-#   ./install.sh /path/to/NU5T-14G381-AD.tar.gz     (or the folder that contains it, e.g. your USB update folder)
+#   ./install.sh /path/to/NU5T-14G381-AE.tar.gz     (or the folder that contains it, e.g. your USB update folder)
 #
 # 1. checks the tools needed to build (and offers to install missing Homebrew packages),
 # 2. downloads and builds QEMU 11.1.2 with the synemu3 board patch (bin/qemu-system-arm),
@@ -72,7 +72,7 @@ if [[ -z $FW ]]; then
   if [[ -f out/QNX-IFS-emu && -f out/emmc.qcow2 ]]; then
     ok "firmware images already prepared (pass the firmware path to rebuild them)"
   else
-    die "Now run:  ./install.sh /path/to/NU5T-14G381-AD.tar.gz   (see README.md, \"Firmware\")"
+    die "Now run:  ./install.sh /path/to/NU5T-14G381-AE.tar.gz   (see README.md, \"Firmware\")"
   fi
 else
   python3 prepare.py "$FW"

@@ -18,24 +18,23 @@ The map needs the navigation map packages (see "Adding navigation maps").
 
 ## Supported firmware
 
-synemu3 was developed and tested with exactly one firmware version:
+synemu3 supports exactly these firmware versions (Europe, with navigation; 8" display, 800 × 480, as in the Ford
+Fiesta):
 
-| | |
-|---|---|
-| SYNC version | **SYNC 3.4.23188** |
-| APIM software | **NU5T-14G381-AD** (Europe, with navigation) |
-| Package file | `NU5T-14G381-AD.tar.gz` |
-| SHA-256 | `e80fdbd52eb199be57e2a8155d5244c23831852f32e650dd288d291806d753de` |
-| Display | 8" (800 × 480), as in the Ford Fiesta |
+| APIM software | SYNC version | SHA-256 of the package | Download |
+|---|---|---|---|
+| **NU5T-14G381-AE** | **SYNC 3.4.26057** | `59a7a0bbd40b835d016f89c1272303695706a223c09a5d565cc157771e3bbf58` | [CyanLabs](https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AE) |
+| **NU5T-14G381-AD** | **SYNC 3.4.23188** | `e80fdbd52eb199be57e2a8155d5244c23831852f32e650dd288d291806d753de` | [CyanLabs](https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AD) |
 
-The patches are made for this build: other versions are refused by the installer (`--force` lets you try one
+The patches are made for these builds: other versions are refused by the installer (`--force` lets you try one
 anyway, but expect it to fail). Other display sizes and vehicle models are not supported yet.
 
 ### Getting the firmware
 
-Download the SYNC 3.4.23188 update package for a vehicle you own, for example the USB update Ford offers for
-SYNC 3 units, or a tool that fetches the official packages. You need the file `NU5T-14G381-AD.tar.gz`; it is
-usually inside `SyncMyRide/` on the prepared USB stick. Only use firmware you have the right to use.
+Download one of the packages above for a vehicle you own (the CyanLabs links, the USB update Ford offers for
+SYNC 3 units, or a tool that fetches the official packages). The file is `NU5T-14G381-AE.tar.gz` (CyanLabs names
+it `NU5T-14G381-AE_<number>.TAR.GZ`; either name works); on a prepared USB stick it is inside `SyncMyRide/`.
+Only use firmware you have the right to use.
 
 ## Requirements
 
@@ -49,7 +48,8 @@ usually inside `SyncMyRide/` on the prepared USB stick. Only use firmware you ha
 
 A ready-made package for 64-bit Windows 10/11 is attached to the GitHub release (`synemu3-windows.zip`): QEMU, the
 renderer and Python are included, nothing to install. Unzip it, then drag your firmware package onto
-`sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes); later starts just run
+`sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes), boots it once to set it up and
+restarts it by itself; later starts just run
 `sync3-start.bat`, which starts the unit and opens the web interface in your browser. Ctrl+C in its window, or
 `sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
 the macOS version; the welcome animation uses the H.264 decoder built into Windows (Windows "N" editions need the free Media Feature Pack).
@@ -59,7 +59,7 @@ the macOS version; the welcome animation uses the H.264 decoder built into Windo
 ```bash
 git clone <this repository> synemu3
 cd synemu3
-./install.sh ~/Downloads/NU5T-14G381-AD.tar.gz
+./install.sh ~/Downloads/NU5T-14G381-AE.tar.gz
 ```
 
 You can also pass the folder that contains the package (for example the copy of your USB stick). The installer:
@@ -87,8 +87,10 @@ rebuild the images.
 (VMCU). `web.sh` opens the interface at <http://127.0.0.1:8333/>. Booting takes about two minutes, like a real
 unit.
 
-**First start:** a new unit sets itself up on its first boot and stays on a black screen. Run `./start.sh`
-again once (it shuts the unit down properly and boots it again). From then on it starts normally.
+**First start:** a new unit sets itself up on its first boot, during which the screen stays black. `start.sh`
+(and `sync3-start.bat` on Windows) waits for that boot, shuts the unit down properly and starts it again by itself;
+the HMI appears after that restart (about 5 minutes on a fast Mac, longer on a slow PC). Stopping it during this
+first boot discards the half set-up unit, so the next start begins anew.
 
 **Sound:** what the unit plays comes out of your computer's speakers: USB music, and any prompt or chime, since
 they use the same audio ports. SYNC's own volume control acts on the car's amplifier, which isn't emulated, so set the level on your
@@ -138,7 +140,7 @@ it immediately, but loses whatever was changed since the last boot.
 ### Resetting the unit
 
 The unit's own storage (settings, paired data, logs) is `out/state.qcow2`. Stop the emulator and delete that file
-for a factory-fresh unit. Remember the extra first start afterwards.
+for a factory-fresh unit; the next start sets it up again (see "First start").
 
 ### Adding navigation maps
 
@@ -151,8 +153,7 @@ python3 tools/emmc_grow.py build ~/Downloads/maps
 ```
 
 This grows the virtual eMMC to 64 GiB and adds each map and voice image as its own partition (`out/maps.qcow2`,
-about 40 GB on disk for Europe). The unit's state starts fresh afterwards, so the next start needs the extra
-first start again.
+about 40 GB on disk for Europe). The unit's state starts fresh afterwards, so the next start sets it up again.
 
 ## What works
 
@@ -222,10 +223,10 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 
 ## Troubleshooting
 
-- **Black screen after the first install:** run `./start.sh` once more (see "First start").
+- **Black screen on the first start:** that is the setup boot; wait for the automatic restart (see "First start").
 - **Nothing happens / the screen stays black later:** look at `out/logs/console.log` (unit), `out/logs/glhost.log`
   (graphics) and `out/logs/vmcu.log` (car link). `./stop.sh --hard && ./start.sh` restarts everything.
-- **"checksum does not match":** the package is not `NU5T-14G381-AD` or the download is damaged.
+- **"checksum does not match":** the package is not one of the supported versions, or the download is damaged.
 - **`ld.lld` not found:** `brew install lld`.
 
 ## License

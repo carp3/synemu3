@@ -91,6 +91,9 @@ STANDBY_S, SHUTDOWN_FALLBACK_S = 600, 300
 P = {'s': 'on', 'at': 0, 'then': None}
 def set_power(v):
     P['s'] = v; open(os.path.join(here, 'out', 'vmcu_power'), 'w').write(v); print(f'[vmcu] power -> {v}', flush=True)
+    if v == 'off':                                   # the unit shut down cleanly: a new unit's state is kept (synemu.py)
+        try: os.remove(os.path.join(here, 'out', 'state.new'))
+        except OSError: pass
 def monitor(cmd):
     try:
         m = hostipc.connect('monitor')

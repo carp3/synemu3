@@ -25,8 +25,8 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
    macOS-only commands in Python code; shell scripts are thin wrappers.
 4. **License:** GPL-2.0-or-later. Every source file starts with an `SPDX-License-Identifier` line. The board model
    is derived from IDEmu's GPL part; don't copy code from the rest of IDEmu (PolyForm Noncommercial).
-5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188, Europe with navigation, 8" display) is supported and
-   tested. Don't claim more in the docs.
+5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188) and `NU5T-14G381-AE` (SYNC 3.4.26057), Europe with
+   navigation, 8" display, are supported and tested (`prepare.py` `FIRMWARES`). Don't claim more in the docs.
 
 ## Layout
 
@@ -186,7 +186,10 @@ Pick the lowest layer that is still simple, in this order:
 ## Working with a running unit
 
 - `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gives a black
-  first boot; one more `./start.sh` fixes it.
+  first boot (cause not found: not the display-type flag, not `DE_BYTES.xml`; the HMI draws two frames and stops).
+  run.py marks a new unit with `out/state.new`; start.sh / synemu.py wait for `HMI_61441` in glhost.log plus 90 s,
+  power off cleanly (vmcu.py removes the marker at power-off) and start again. A stop while the marker is still
+  there discards `state.qcow2`. `SYNEMU_NO_FIRSTBOOT=1` skips the automatic restart.
 - Root shell: `python3 sh.py 'cmd' ...` (UART4). Commands in `/fs/mp/bin` need
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Logs inside the unit: `sloginfo`.
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
@@ -265,6 +268,6 @@ feature table in `README.md`, and say how it is implemented.
 There is no automated test suite. Verify on a running unit:
 
 1. `./install.sh <package>` still runs clean on a fresh clone (no files from `out/` needed).
-2. Boot to the HMI (second start on a new unit), check touch and the web interface.
+2. Boot a new unit to the HMI (the automatic restart), check touch and the web interface, with both firmwares.
 3. `stop.sh` shuts down gracefully ("unit powered off").
 4. Search the diff for personal data and firmware bytes before committing.

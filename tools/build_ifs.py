@@ -5,7 +5,7 @@
 The firmware boot image is UCL-compressed. It is unpacked, then files are added or replaced and a few
 instructions are changed in place (each change below says why). Nothing of the firmware is stored in this repo.
 """
-import struct, sys
+import re, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import ifs_patch
@@ -92,9 +92,20 @@ out = ifs_patch.patch(buf, {'etc/configure_console.sh': cc, 'root/.profile': pro
                             'etc/mount_all_images.sh': mai}, adds)
 # disp_rsrmgr probes the display over I2C (slaves 0x14/0x15, CPLD 0x18), which is not emulated, and
 # then loops in DISPLAY_DISCONNECTED forever. Make the probe call (bl detect) report 9 = SDM10_JDI so it
-# goes straight to DISPLAY_CONNECTED. main() state machine, NU5T-14G381-AD disp_rsrmgr.
-out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', 0x107ed8, bytes.fromhex('0900a0e3'),   # mov r0, #9
-                     expect=bytes.fromhex('b6faffeb'), vbase=0x100000)
+# goes straight to DISPLAY_CONNECTED. main() state machine; the call sits at 0x107ed8 in NU5T-14G381-AD and
+# 0x108088 in -AE, so it is found by the instructions around it (branch targets left out).
+def find_call(code, ctx):
+    pat = b''.join((b'...' + re.escape(w[3:])) if w[3] in (0xea, 0xeb) else re.escape(w)
+                   for w in (ctx[i:i + 4] for i in range(0, len(ctx), 4)))
+    hits = [m.start() for m in re.finditer(pat, code, re.S)]
+    if len(hits) != 1: raise SystemExit(f'disp_rsrmgr: display probe call found {len(hits)} times (unsupported firmware?)')
+    return hits[0]
+DETECT = bytes.fromhex('0010a0e3081022e5f0308de20c1023e510009de5301094e5'   # ... ldr r1,[r4,#0x30]
+                       'b6faffeb'                                         # bl detect  <- patched
+                       '0050a0e119efffeb00508de504008de50900a0e3')
+at = find_call(ifs_patch.read_file(out, 'proc/boot/disp_rsrmgr'), DETECT) + 24
+out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', at, bytes.fromhex('0900a0e3'),   # mov r0, #9
+                     expect=bytes.fromhex('b6faffeb'))
 # RAM size: startup-pasa-ford-sync3 init_raminfo() registers 0x80000000 + 1008 MB (or + 2032 MB when a bootloader tag
 # says 2 GB). The emulated stack (GL/video HLE copies, Nav) does not fit in 1 GB: fordhmi ran out of memory
 # (qBadAlloc -> abort) when the keyboard loaded all layouts. The single 2 GB range is not usable either: the boot

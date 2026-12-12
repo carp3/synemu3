@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import struct
-def nrv2b(src):
-    out = bytearray(); ip = 0; bb = 0; last_off = 1
+def nrv2b(src, out=None, lit=None, base=0):
+    """Decompress one NRV2B block (appending to out). With lit, record {output offset: base + input offset} for
+    every byte stored as a literal: such bytes can be changed in the compressed stream in place."""
+    out = bytearray() if out is None else out; ip = 0; bb = 0; last_off = 1
     def getbit():
         nonlocal bb, ip
         if bb & 0x7f: bb = bb*2
@@ -9,6 +11,7 @@ def nrv2b(src):
         return (bb >> 8) & 1
     while True:
         while getbit():
+            if lit is not None: lit[len(out)] = base + ip
             out.append(src[ip]); ip += 1
         m_off = 1
         while True:
@@ -30,12 +33,13 @@ def nrv2b(src):
         s = len(out) - m_off
         for k in range(m_len + 1): out.append(out[s + k])
     return bytes(out)
-def ifs_decompress(d):
+def ifs_decompress(d, lit=None):
+    """Image filesystem of a compressed IFS; lit as in nrv2b (input offsets relative to d)."""
     i = d.find(struct.pack('<I', 0x00ff7eeb))
     v = struct.unpack_from('<IHBBHHIIIIIIIII', d, i); ss = v[11]
     p = i + ss; img = bytearray()
     while p + 2 <= len(d):
         ln = (d[p] << 8) | d[p+1]; p += 2
         if ln == 0: break
-        img += nrv2b(d[p:p+ln]); p += ln
+        nrv2b(d[p:p+ln], img, lit, p); p += ln
     return bytes(img)

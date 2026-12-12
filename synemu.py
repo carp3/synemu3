@@ -43,6 +43,24 @@ def spawn(name, cmd, env=None, log=None):
     return p
 
 
+def kill(pid):
+    if hostipc.WINDOWS: subprocess.run(['taskkill', '/T', '/F', '/PID', str(pid)], capture_output=True)
+    else:
+        try: os.kill(pid, signal.SIGTERM)
+        except OSError: pass
+
+
+def discard_new(hard):
+    """A new unit (run.py wrote out/state.new) keeps its state only once it has powered off gracefully: a first boot
+    cut short leaves /fs/rwdata half set up, and the unit then stays black at every later start."""
+    new = os.path.join(OUT, 'state.new')
+    if not os.path.exists(new): return
+    if hard:
+        try: os.remove(os.path.join(OUT, 'state.qcow2')); print('first boot was cut short: the next start begins anew')
+        except OSError: pass
+    os.remove(new)
+
+
 def stop(hard=False, web=False):
     """shut the unit down; web=True also ends the web server (sync3-stop.bat, Ctrl+C). A restart from the web
     interface (start) keeps it running."""
@@ -61,6 +79,8 @@ def stop(hard=False, web=False):
             t0 = time.time(); limit = int(os.environ.get('STOP_TIMEOUT', '300'))
             while up('qemu') and time.time() - t0 < limit: time.sleep(2)
             print('no power-off: hard stop' if up('qemu') else f'unit powered off after {int(time.time() - t0)}s')
+            if not up('qemu'): discard_new(False)
+    if web and up('firstboot'): kill(d['firstboot'])
     for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
         if up(n):
             if hostipc.WINDOWS:                          # with its children (run.py waits for QEMU there)
@@ -68,6 +88,7 @@ def stop(hard=False, web=False):
             else:
                 try: os.kill(d[n], signal.SIGTERM)
                 except OSError: pass
+    discard_new(True)
     left = {k: v for k, v in d.items() if k == 'web' and not web and alive(v)}
     json.dump(left, open(PIDS, 'w'))
     time.sleep(1)
@@ -80,6 +101,9 @@ def start(vmcu_args):
     os.makedirs(os.path.join(OUT, 'logs'), exist_ok=True); os.makedirs(os.path.join(OUT, 'glctl'), exist_ok=True)
     stop(hard=bool(os.environ.get('BOOT_HARD')))
     hostipc.clear('glbridge')
+    new_unit = not os.path.exists(os.path.join(OUT, 'state.qcow2')) or os.path.exists(os.path.join(OUT, 'state.new'))
+    try: logpos = os.path.getsize(os.path.join(OUT, 'logs', 'glhost.log'))
+    except OSError: logpos = 0
     spawn('glhost', [hostipc.exe(ROOT, 'glhost')], dict(os.environ, GLHOST_SOCK=hostipc.env_addr('glbridge'),
           GLHOST_FRAME=os.path.join(OUT, 'glctl', 'frame.bin'), GLHOST_CTL=os.path.join(OUT, 'glctl'),
           GLHOST_W='800', GLHOST_H='480'))
@@ -89,15 +113,51 @@ def start(vmcu_args):
     time.sleep(1)
     spawn('vmcu', [PY, '-u', os.path.join(ROOT, 'vmcu.py')] + vmcu_args)
     print('started')
+    if new_unit and not os.environ.get('SYNEMU_NO_FIRSTBOOT'):
+        print('New unit: it boots once to set itself up, then restarts by itself. The HMI appears after that restart.')
+        spawn('firstboot', [PY, '-u', os.path.abspath(__file__), 'firstboot'] + vmcu_args,
+              dict(os.environ, FIRSTBOOT_LOGPOS=str(logpos)))
+
+
+def first_boot(vmcu_args):
+    """A new unit only shows its HMI from its second boot on (start.sh says the same): wait until the first boot
+    has started the HMI, let it settle, power the unit off cleanly and start it again."""
+    log = os.path.join(OUT, 'logs', 'glhost.log'); t0 = time.time()
+    seen = int(os.environ.get('FIRSTBOOT_LOGPOS', '0'))   # the log is appended to: this boot's part starts here
+    while not os.path.exists(os.path.join(OUT, 'state.new')):   # run.py marks a new unit (slow on a slow PC)
+        if time.time() - t0 > 180: return
+        time.sleep(2)
+    while time.time() - t0 < 3600:
+        try:
+            with open(log, 'rb') as f:
+                f.seek(seen)
+                if b'HMI_61441' in f.read(): break
+        except OSError: pass
+        if not alive(pids().get('qemu', 0)): return          # stopped meanwhile
+        time.sleep(5)
+    time.sleep(int(os.environ.get('FIRSTBOOT_SETTLE', '90')))
+    if not alive(pids().get('qemu', 0)): return
+    print('first boot done: restarting the unit', flush=True)
+    stop()                                   # clean power-off keeps the state; otherwise it is discarded and set up again
+    n = int(os.environ.get('FIRSTBOOT_TRY', '0')) + 1
+    os.environ['FIRSTBOOT_TRY'] = str(n)
+    if n >= 3: os.environ['SYNEMU_NO_FIRSTBOOT'] = '1'
+    start(vmcu_args)
 
 
 def main():
     a = sys.argv[1:]
     if a[:1] == ['start']: return start(a[1:])
+    if a[:1] == ['firstboot']: return first_boot(a[1:])
     if a[:1] == ['stop']: return stop('--hard' in a, web=True)
-    if not os.path.exists(os.path.join(OUT, 'QNX-IFS-emu')):
-        fw = a[0] if a else input('Firmware package (.tar.gz, drag the file here and press Enter): ').strip().strip('"')
-        subprocess.run([PY, os.path.join(ROOT, 'prepare.py'), fw], check=True)
+    if not all(os.path.exists(os.path.join(OUT, f)) for f in ('QNX-IFS-emu', 'emmc.qcow2', 'ford-emmc.raw')):
+        sys.path.insert(0, ROOT); from prepare import FIRMWARES
+        print('First start: the unit is built from a SYNC 3 firmware package. Supported (APIM software):')
+        for p, f in FIRMWARES.items():
+            print(f'  {p}  {f["version"]}  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu={p}')
+        fw = a[0] if a else input('Firmware package (.tar.gz; drag the file here and press Enter): ').strip().strip('"')
+        if subprocess.run([PY, os.path.join(ROOT, 'prepare.py'), fw]).returncode:
+            sys.exit('Preparing the unit failed (see above). Nothing was started.')
     media = os.path.join(ROOT, 'media')
     if not any(f.endswith(('.wav', '.mp3', '.ogg')) for f in (os.listdir(media) if os.path.isdir(media) else [])):
         subprocess.run([PY, os.path.join(ROOT, 'tools', 'demo_tunes.py')])
