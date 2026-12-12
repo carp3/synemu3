@@ -4,7 +4,7 @@
 Link framing: 0x00 <COBS/ZPE payload> 0x00. Packet = 14 bytes header+data + 16-bit LE byte-sum.
 Modes:  --echo   send every CCPU frame straight back (probe whether the link setup is symmetric)
 """
-import struct, socket, sys, time, os, argparse, select, json
+import struct, socket, sys, time, os, argparse, json, queue, threading
 here = os.path.dirname(os.path.abspath(__file__))
 
 def zpe_decode(b):
@@ -369,8 +369,20 @@ def main():
     def wake():
         if P['s'] == 'suspended': monitor('cont'); time.sleep(0.2)
         if P['s'] != 'on': pm(PM_ON); set_power('on'); schedule(None, None)
+    # A thread of its own reads the link as soon as the CCPU writes: QEMU's UART sends byte by byte and drops bytes
+    # once the socket stays full for a moment, which happened whenever this loop was busy elsewhere (often on slower
+    # PCs: the CCPU's long AsBuilt request then never got through, the link was torn down, and the HMI stayed black).
+    rxq = queue.Queue()
+    def reader():
+        while True:
+            try: d = s.recv(65536)
+            except OSError: d = b''
+            rxq.put(d)
+            if not d: return
+    threading.Thread(target=reader, daemon=True).start()
     while True:
-        r, _, _ = select.select([s], [], [], 0.1)
+        try: d = rxq.get(timeout=0.1); r = True
+        except queue.Empty: r = False
         asleep = P['s'] == 'suspended'                   # QEMU frozen: it reads nothing, so send nothing
         if link_up and grant_at and not asleep and time.time() >= grant_at:    # periodic credit refresh, as the CCPU does
             grant_at = time.time() + 1.0; first = not credit_logged; credit_logged = True
@@ -466,7 +478,10 @@ def main():
         if link_up and time.time() - last_wd >= 1.0:       # VMCU heartbeat on port 4: the CCPU tears the link
             last_wd = time.time(); send_data(4, [0x01, 0x00], quiet=True)  # down after 3000 ms without one (port cfg)
         if not r: continue
-        d = s.recv(65536)
+        while d and not rxq.empty():                      # and whatever else came meanwhile
+            more = rxq.get_nowait()
+            if not more: rxq.put(more); break             # end of the link: handled after this batch
+            d += more
         if not d: break
         buf += d
         while True:

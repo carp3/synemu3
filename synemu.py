@@ -80,9 +80,17 @@ def stop(hard=False, web=False):
             print(f'shutting down the unit (state: {state or "unknown"})')
             open(os.path.join(OUT, 'vmcu_cmd'), 'w').write('shutdown')
             t0 = time.time(); limit = int(os.environ.get('STOP_TIMEOUT', '300'))
-            while up('qemu') and time.time() - t0 < limit: time.sleep(2)
-            print('no power-off: hard stop' if up('qemu') else f'unit powered off after {int(time.time() - t0)}s')
-            if not up('qemu'): discard_new(False)
+            off_at = None
+            while up('qemu') and time.time() - t0 < limit:
+                # the VMCU says off once the unit has shut down; QEMU then quits (if its monitor took the 'quit')
+                try: off = open(os.path.join(OUT, 'vmcu_power')).read().strip() == 'off'
+                except OSError: off = False
+                off_at = (off_at or time.time()) if off else None
+                if off_at and time.time() - off_at > 15: break
+                time.sleep(2)
+            done = off_at or not up('qemu')
+            print(f'unit powered off after {int(time.time() - t0)}s' if done else 'no power-off: hard stop')
+            if done: discard_new(False)
     if web and up('firstboot'): kill(d['firstboot'])
     for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
         if up(n):
