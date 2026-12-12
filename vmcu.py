@@ -95,9 +95,21 @@ def set_power(v):
         try: os.remove(os.path.join(here, 'out', 'state.new'))
         except OSError: pass
 def monitor(cmd):
+    # Read QEMU's greeting and its answer before closing: on Windows (TCP) a close with unread data is a reset, and
+    # QEMU could drop the command it had not read yet ('quit' after power-off was lost; the stop then timed out).
     try:
-        m = hostipc.connect('monitor')
-        m.sendall(cmd.encode() + b'\n'); time.sleep(0.3); m.close()
+        m = hostipc.connect('monitor'); m.settimeout(3)
+        def until_prompt():
+            b, t0 = b'', time.time()
+            while b'(qemu)' not in b and time.time() - t0 < 3:
+                d = m.recv(4096)
+                if not d: break
+                b += d
+        until_prompt()
+        m.sendall(cmd.encode() + b'\n')
+        try: until_prompt()                         # 'quit' answers by closing the connection
+        except OSError: pass
+        m.close()
     except OSError as e: print('[vmcu] monitor:', e, flush=True)
 def schedule(after, then): P['at'] = time.time() + after if after is not None else 0; P['then'] = then
 CAN_DATA = {

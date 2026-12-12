@@ -80,6 +80,18 @@ def check(fw, name, digest, force):
     print('warning:', msg)
 
 
+def sparse(f):
+    """Windows: mark the image sparse. Otherwise NTFS fills every gap before a write with zeros on disk (4 GiB for
+    the backup superblocks at the partition ends; the first start took most of an hour on a slow PC)."""
+    if os.name != 'nt': return                      # APFS / ext4 files are sparse anyway
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    k = ctypes.windll.kernel32
+    k.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                  wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x900c4, None, 0, None, 0, ctypes.byref(wintypes.DWORD()), None)
+
+
 def progress(done, total, what):
     print(f'\r  {what}: {done * 100 // total:3d}%', end='', flush=True)
 
@@ -98,6 +110,7 @@ def build_raw(fw, pkg, force):
                 src = inner.extractfile(m)
                 h = hashlib.sha256()
                 with open(tmp, 'wb') as f:
+                    sparse(f)
                     f.truncate(4 * GiB)
                     f.seek(2048 * 512)
                     done = 0

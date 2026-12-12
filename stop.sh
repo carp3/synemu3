@@ -17,7 +17,11 @@ running() { pgrep -f "$1" >/dev/null; }
 if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
   state=$(cat out/vmcu_power 2>/dev/null)
   # link up AND a frame from the unit in the last 10 s (a crashed unit can leave the link flag set but go silent)
-  link=$(python3 -c "import json,time;d=json.load(open('out/can_state.json'));print(bool(d.get('link')) and time.time()-d.get('last_rx',0)<10)" 2>/dev/null)
+  # the link drops for a few seconds now and then (teardown and set-up again): give it up to a minute to return
+  for _ in $(seq 30); do
+    link=$(python3 -c "import json,time;d=json.load(open('out/can_state.json'));print(bool(d.get('link')) and time.time()-d.get('last_rx',0)<10)" 2>/dev/null)
+    [[ "$link" == "True" ]] && break; sleep 2
+  done
   if [[ "$link" != "True" ]]; then echo "VMCU link is down: the unit cannot be asked to shut down, hard stop"
   elif [[ "$state" != "off" ]]; then
     echo "shutting down the unit (state: ${state:-unknown}); ./stop.sh --hard skips this"

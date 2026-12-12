@@ -67,10 +67,13 @@ def stop(hard=False, web=False):
     d = pids()
     up = lambda n: n in d and alive(d[n])
     if not hard and up('vmcu') and up('qemu'):
-        try:
-            s = json.load(open(os.path.join(OUT, 'can_state.json')))
-            link = bool(s.get('link')) and time.time() - s.get('last_rx', 0) < 10
-        except (OSError, ValueError): link = False
+        for _ in range(30):                      # the link drops for a few seconds now and then: wait up to a minute
+            try:
+                s = json.load(open(os.path.join(OUT, 'can_state.json')))
+                link = bool(s.get('link')) and time.time() - s.get('last_rx', 0) < 10
+            except (OSError, ValueError): link = False
+            if link: break
+            time.sleep(2)
         state = open(os.path.join(OUT, 'vmcu_power')).read().strip() if os.path.exists(os.path.join(OUT, 'vmcu_power')) else ''
         if not link: print('VMCU link is down: the unit cannot be asked to shut down, hard stop')
         elif state != 'off':
