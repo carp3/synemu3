@@ -54,6 +54,8 @@ restarts it by itself; later starts just run
 `sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
 the macOS version; the welcome animation uses the H.264 decoder built into Windows (Windows "N" editions need the free Media Feature Pack).
 
+For Windows systems that stall during startup, see the [opt-in pacing workaround and test results](docs/windows-retained-boot.md).
+
 ## Installing
 
 ```bash

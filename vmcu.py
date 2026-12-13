@@ -87,7 +87,8 @@ def car_event(what, v):
 #    acks and cuts power = QEMU quits. Wakeup = cold boot (web UI runs start.sh).
 # out/vmcu_power: on | standby | suspending | shutting_down | suspended | off.
 PM_ON, PM_STANDBY, PM_SUSPEND, PM_OFF, PM_REBOOT = 0, 1, 6, 7, 8
-STANDBY_S, SHUTDOWN_FALLBACK_S = 600, 300
+STANDBY_S = 600
+SHUTDOWN_FALLBACK_S = 1200 if hostipc.WINDOWS_PACED else 300
 P = {'s': 'on', 'at': 0, 'then': None}
 def set_power(v):
     P['s'] = v; open(os.path.join(here, 'out', 'vmcu_power'), 'w').write(v); print(f'[vmcu] power -> {v}', flush=True)
@@ -273,9 +274,18 @@ def main():
             txseq = {int(k): v for k, v in ls['txseq'].items()}; pm_sent[0] = True; grant_at = time.time()
             print(f'[vmcu] resumed link state: {len(subscribed)} subscriptions', flush=True)
     except (OSError, ValueError, KeyError): pass
+    # Keep the initial port 8 RTC, reply and power-on request for at most one retry.
+    startup = []
     def send_data(port, msg, quiet=False):                # VMCU -> CCPU application message on a port
         sq = txseq.get(port, 0); txseq[port] = (sq + 1) & 0x7f
-        send([port << 2 | 0, sq << 1] + list(msg), quiet=quiet and sq > 2)
+        packet = [port << 2, sq << 1] + list(msg)
+        if hostipc.WINDOWS_PACED and port == 8 and a.pm_state == PM_ON:
+            if (sq == len(startup) < 3 and msg[0] == (0x0a, 0x82, 0x02)[sq]
+                    and (not pm_sent[0] or sq == 2)):
+                startup.append(packet)
+            else:
+                startup.clear()
+        send(packet, quiet=quiet and sq > 2)
     def cluster_tp(msg):
         """Port 33 = CAN display TP: VS_ClusterProxyServer -> VS_CANShadow -> SS_SCM_IPC send LBP packets (nav street,
         maneuver, caller id, media) to the instrument cluster. Replies the CCPU accepts (SS_SCM_IPC 0x108640):
@@ -454,7 +464,7 @@ def main():
             v = open(cmdf).read().strip(); os.unlink(cmdf)
             if v == 'resume': wake()
             elif v == 'relink':                          # VMCU-initiated link teardown: the CCPU sets the link up again
-                send([0x01, 0x00, 0x03, 0x01, 0x02]); link_up = False; txseq.clear()
+                send([0x01, 0x00, 0x03, 0x01, 0x02]); link_up = False; txseq.clear(); startup.clear()
             elif v == 'suspend' and P['s'] in ('on', 'standby') and link_up:
                 if P['s'] == 'on': pm(PM_STANDBY)
                 set_power('suspending'); schedule(1.5, 'freeze')
@@ -506,6 +516,16 @@ def main():
             p = p[:-2]
             kind, port = p[0] & 3, p[0] >> 2
             if kind == 2:                                     # credit / ack from CCPU
+                # Odd sequence bytes are credit grants. Only a numbered ACK 0
+                # with room for all three packets can request startup replay.
+                if startup and port == 8 and len(p) == 4 and p[1] % 2 == 0:
+                    if p[1]:
+                        startup.clear()
+                    elif (link_up and P['s'] == 'on' and txseq.get(8) == 3
+                          and len(startup) == 3 and p[2] == 0 and p[3] >= 3):
+                        for packet in startup:
+                            send(packet)                      # preserve sequence numbers and transaction IDs
+                        startup.clear()
                 continue
             if kind == 0:                                     # data frame: ack it, then hand to the app layer
                 sq = p[1] >> 1
@@ -520,7 +540,7 @@ def main():
             # link control is port 0 only (p[0] == 0x01); port 4 also sends kind-1 type-1 frames (11 00 01 xx, every
             # 10 s) that are not link setup and must not reset the link
             if ch == 1 and port == 0 and typ == 0x03:         # Link Teardown: start over
-                link_up = False; txseq.clear(); print('[vmcu] link teardown, reason', p[4], flush=True)
+                link_up = False; txseq.clear(); startup.clear(); print('[vmcu] link teardown, reason', p[4], flush=True)
                 # keep `subscribed`: VS_CANShadow sets its ~150 filters once at boot (an early teardown came halfway through and
                 # dropped every ACU/AHU frame) and does not repeat them after the link comes back
                 # Link Tear Down Complete [01, 00, 83, counter] (SS_SCM_IPC SendLinkTeardownComplete 0x10d964 builds
@@ -532,7 +552,7 @@ def main():
                 # a port timer) the CCPU sends Setup Requests with an increasing counter (byte 3) and gives up for
                 # good (SS_SCM_IPC exits, link silent until reboot) if the retries go unanswered.
                 if link_up: print(f'[vmcu] link setup request {seq} while up: re-handshake', flush=True)
-                txseq.clear()                              # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
+                txseq.clear(); startup.clear()                              # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
                 # bytes 4..9 echo the request: 6..9 is the CCPU's link signature (f3 12 3a 21), checked
                 # against its own (SS_SCM_IPC 0x10e5f4); zeros -> "Incorrect signature" and the CCPU retries setup
                 body = list(p[4:10]) + [0] * (6 - len(p[4:10]))
