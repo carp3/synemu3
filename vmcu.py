@@ -87,7 +87,8 @@ def car_event(what, v):
 #    acks and cuts power = QEMU quits. Wakeup = cold boot (web UI runs start.sh).
 # out/vmcu_power: on | standby | suspending | shutting_down | suspended | off.
 PM_ON, PM_STANDBY, PM_SUSPEND, PM_OFF, PM_REBOOT = 0, 1, 6, 7, 8
-STANDBY_S, SHUTDOWN_FALLBACK_S = 600, 300
+STANDBY_S = 600
+SHUTDOWN_FALLBACK_S = 1200 if hostipc.WINDOWS_PACED else 300
 P = {'s': 'on', 'at': 0, 'then': None}
 def set_power(v):
     P['s'] = v; open(os.path.join(here, 'out', 'vmcu_power'), 'w').write(v); print(f'[vmcu] power -> {v}', flush=True)

@@ -26,7 +26,7 @@ ap.add_argument('--ifs', default=str(here / 'out' / 'QNX-IFS-emu'))
 ap.add_argument('--disk', default=str(here / 'out' / 'emmc.qcow2'))   # overlay from tools/emmc_patch.py; --disk out/ford-emmc.raw for stock
 ap.add_argument('--qemu', default=hostipc.exe(str(here), 'qemu-system-arm'))
 ap.add_argument('--mem', default='2048')
-ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
+ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '1' if hostipc.WINDOWS_PACED else '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
 ap.add_argument('--trace', action='store_true')
 ap.add_argument('--fresh', action='store_true')    # throw guest writes away at exit (old behaviour: snapshot=on)
 ap.add_argument('extra', nargs='*')
@@ -121,7 +121,11 @@ if audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
     print('[run] no sound output: rebuild QEMU with ./install.sh to enable it', flush=True)
 if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
     env['OMAP5_AUDIO_NOMIC'] = '1'
-cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, '-accel', 'tcg,thread=multi',
+# Keep virtual timer delivery regular on Windows hosts where the IPC worker falls behind.
+accel = ['-accel', 'tcg,thread=multi']
+if hostipc.WINDOWS_PACED:
+    accel = ['-accel', 'tcg,thread=single', '-icount', 'shift=3,sleep=on']
+cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
        '-display', 'none', '-monitor', hostipc.qemu_monitor(), '-nic', 'none', '-no-reboot',
        '-chardev', f'socket,id=s0,{hostipc.qemu_addr("shell")},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',

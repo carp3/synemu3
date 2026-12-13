@@ -79,7 +79,9 @@ def stop(hard=False, web=False):
         elif state != 'off':
             print(f'shutting down the unit (state: {state or "unknown"})')
             open(os.path.join(OUT, 'vmcu_cmd'), 'w').write('shutdown')
-            t0 = time.time(); limit = int(os.environ.get('STOP_TIMEOUT', '300'))
+            # Allow the paced VMCU's 1200 s fallback and time for QEMU to exit.
+            t0 = time.time()
+            limit = int(os.environ.get('STOP_TIMEOUT', '1230' if hostipc.WINDOWS_PACED else '300'))
             off_at = None
             while up('qemu') and time.time() - t0 < limit:
                 # the VMCU says off once the unit has shut down; QEMU then quits (if its monitor took the 'quit')
@@ -146,7 +148,7 @@ def first_boot(vmcu_args):
         except OSError: pass
         if not alive(pids().get('qemu', 0)): return          # stopped meanwhile
         time.sleep(5)
-    time.sleep(int(os.environ.get('FIRSTBOOT_SETTLE', '90')))
+    time.sleep(int(os.environ.get('FIRSTBOOT_SETTLE', '360' if hostipc.WINDOWS_PACED else '90')))
     if not alive(pids().get('qemu', 0)): return
     print('first boot done: restarting the unit', flush=True)
     stop()                                   # clean power-off keeps the state; otherwise it is discarded and set up again
