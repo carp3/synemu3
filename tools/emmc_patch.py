@@ -138,8 +138,9 @@ def apply(img, edits, check=True):
     if check: edits = [e for e in edits if read(img, e[1], len(e[2])) != e[2]]
     for desc, off, new in edits:
         with tempfile.NamedTemporaryFile(delete=False) as t: t.write(new)
-        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {t.name} {off} {len(new)}', img],
-                       check=True, capture_output=True)
+        # qemu-io splits its command at spaces (a Windows user name may have one): bare file name, run in its folder
+        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {os.path.basename(t.name)} {off} {len(new)}',
+                        os.path.abspath(img)], check=True, capture_output=True, cwd=os.path.dirname(t.name))
         os.unlink(t.name)
         print(f'{os.path.basename(img)} {off:#x}: {desc}')
     if check: os.utime(img, ns=(times.st_atime_ns, times.st_mtime_ns))

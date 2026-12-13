@@ -97,8 +97,8 @@ def seed(state):
         if bytes(blk) == old:
             return False
         open(cur, 'wb').write(blk)
-        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {cur} {pos} 1024', state],
-                       check=True, capture_output=True)
+        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s cur.bin {pos} 1024', os.path.abspath(state)],
+                       check=True, capture_output=True, cwd=tmp)      # bare name: qemu-io splits at spaces
         return True
 
 
