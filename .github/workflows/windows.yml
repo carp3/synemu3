@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Windows package: QEMU (with the synemu3 patch), glhost, the prebuilt guest libraries and an embedded Python in one
-# zip. Runs on demand and for published releases (the zip is attached to the release).
+# zip. Runs on demand, and for a pushed version tag (v0.3): that creates the release, with the tag's message as its
+# notes and the zip attached. A release published by hand gets the zip too.
 name: windows
 on:
   workflow_dispatch:
+  push:
+    tags: ['v*']
   release:
     types: [published]
 permissions:
@@ -58,6 +61,15 @@ jobs:
         with:
           name: synemu3-windows             # GitHub zips the artifact itself: upload the folder, not our zip
           path: dist/synemu3-windows/
+      - name: create the release
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force origin "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"   # checkout leaves out the tag's message
+          git for-each-ref --format='%(contents:body)' "refs/tags/${{ github.ref_name }}" | Out-File -Encoding utf8 notes.md
+          gh release create "${{ github.ref_name }}" dist/synemu3-windows.zip --verify-tag --title "${{ github.ref_name }}" --notes-file notes.md
       - name: attach to release
         if: github.event_name == 'release'
         shell: pwsh

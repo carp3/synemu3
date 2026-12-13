@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import hostipc
+import features, hostipc
 # (re)start the unit; this server keeps running
 START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
          else ['bash', os.path.join(ROOT, 'start.sh')])
@@ -143,6 +143,7 @@ def get_state():
     st = {'door': None, 'ign': read('vmcu_ign.cur'), 'vm': True, 'power': read('vmcu_power') or 'on'}
     try: st['door'] = 'open' if hmp('qom-get /machine door-open') == 'true' else 'closed'
     except OSError: st['vm'] = False
+    st['setup'] = read('setup_status') or ''                 # a new unit being set up (firstboot.py)
     if not st['vm']:
         st['power'] = 'booting' if time.time() - WAKING[0] < 20 else 'off'
         st['door'] = LAST_DOOR[0]
@@ -272,26 +273,40 @@ def asbuilt_state():
             'blocks': cfg['blocks'], 'checksums': {a: '%02X' % c for a, _, c in asbuilt.lines(cfg)},
             'layout': asbuilt.LAYOUT, 'models': asbuilt.MODELS, 'restart_needed': ASB_DIRTY[0], 'applying': APPLYING[0]}
 
+def features_state():
+    run = features.running() if get_state()['vm'] else features.load()
+    return {'set': features.load(), 'running': run, 'maps': features.has_maps(), 'windows': hostipc.WINDOWS,
+            'restart_needed': run != features.load(), 'applying': APPLYING[0]}
+
+def boot_unit():
+    with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
+    with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
+        subprocess.run(START + ['--ign', read('vmcu_ign.cur') or 'run'], cwd=ROOT, stdout=log, stderr=log, start_new_session=True)
+
+def restart_once():
+    """apply changed features: one restart (they are read when the unit starts)"""
+    if APPLYING[0]: return
+    APPLYING[0] = 'restarting'; WAKING[0] = time.time()
+    def run():
+        try: boot_unit()
+        finally: APPLYING[0] = ''
+    threading.Thread(target=run, daemon=True).start()
+
 def restart():
     """apply a saved AsBuilt: full restart (QEMU, glhost, vmcu.py) so the firmware re-reads it from the VMCU.
     Two passes: on the first boot the unit learns the new config about 45 s in (VS_DiagService OID request) and stores
     it (DPS, persistent out/state.qcow2); a running HMI that gets its config changed under it can crash
     (ViewManager::widgetLoaded race), so once it is stored we restart again and the HMI starts with it."""
     ASB_DIRTY[0] = False; WAKING[0] = time.time()
-    def boot():
-        with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
-        with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
-            subprocess.run(START + ['--ign', read('vmcu_ign.cur') or 'run'], cwd=ROOT,
-                           stdout=log, stderr=log, start_new_session=True)
     def run():
-        APPLYING[0] = 'restarting (1/2)'; boot(); t = time.time()
+        APPLYING[0] = 'restarting (1/2)'; boot_unit(); t = time.time()
         while time.time() - t < 240:                     # wait for the AsBuilt OID request, then for DPS to be written
             try:
                 if any('DATA port 38 msg 0x02' in l and len(l) > 400 for l in open(os.path.join(OUT, 'logs', 'vmcu.log'), errors='replace')):
                     APPLYING[0] = 'storing AsBuilt'; time.sleep(60); break
             except OSError: pass
             time.sleep(2)
-        APPLYING[0] = 'restarting (2/2)'; boot(); APPLYING[0] = ''
+        APPLYING[0] = 'restarting (2/2)'; boot_unit(); APPLYING[0] = ''
     threading.Thread(target=run, daemon=True).start()
 
 APPLYING = ['']
@@ -373,6 +388,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, data, 'application/octet-stream', {'X-Seq': seq, 'X-W': w, 'X-H': h})
         if u.path == '/state':
             return self.send(200, json.dumps(get_state()).encode())
+        if u.path in ('/features', '/features.html'):
+            return self.send(200, open(os.path.join(HERE, 'features.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/features':
+            return self.send(200, json.dumps(features_state()).encode())
         if u.path in ('/asbuilt', '/asbuilt.html'):
             return self.send(200, open(os.path.join(HERE, 'asbuilt.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/can', '/can.html'):
@@ -420,6 +439,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(usb_state()).encode())
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
+        if u.path == '/api/features':                     # {"sound": bool, "wifi": bool}; read at the next start
+            ch = {k: req[k] for k in ('sound', 'wifi') if isinstance(req, dict) and isinstance(req.get(k), bool)}
+            if not ch: return self.send(400, b'{"error":"Nothing to change."}')
+            try: features.save(**ch)
+            except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(features_state()).encode())
+        if u.path == '/api/features/apply':
+            restart_once(); return self.send(200, json.dumps(features_state()).encode())
+        if u.path == '/api/wifi' and not features_state()['running']['wifi']:
+            return self.send(409, b'{"error":"Wi-Fi is switched off. Turn it on in Features."}')
         if u.path == '/api/wifi':
             if not isinstance(req, dict):
                 return self.send(400, b'{"error":"Enter an SSID."}')

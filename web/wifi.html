@@ -30,14 +30,17 @@
   small, .security, .empty { color: var(--dim); }
   [role=status] { min-height: 1.5em; }
   [data-error=true] { color: #ff9a94; }
+  .off { border: 1px solid #a86d1c; border-radius: 10px; background: #2b2317; padding: 12px 16px; margin: 0 0 20px; color: var(--fg); }
 </style>
 </head>
 <body>
 <header>
   <a href="/">← Unit</a>
   <h1>Wi-Fi</h1>
+  <a href="/features">Features →</a>
 </header>
 <main>
+  <p class="off" id="off" hidden></p>
   <h2>Virtual access points</h2>
   <p>Open access points (no password). They appear on the next SYNC scan; connect on the unit in Settings › Wi-Fi ›
     View available networks. The unit reaches the internet through your computer.</p>
@@ -106,7 +109,18 @@ form.addEventListener('submit', async event => {
   if (await update({action: 'save', ...values}, 'Access point saved.')) form.reset();
 });
 
-update();
+// Wi-Fi switched off for the running unit: nothing here would have an effect
+async function start() {
+  await update();
+  let f; try { f = await (await fetch('/api/features')).json(); } catch (e) { return; }
+  if (f.running.wifi) return;
+  const off = document.querySelector('#off');
+  off.hidden = false;
+  off.innerHTML = f.set.wifi ? 'Wi-Fi starts working after a restart of the unit. <a href="/features">Restart it in Features</a>'
+    : 'Wi-Fi is switched off. <a href="/features">Turn it on in Features</a>';
+  document.querySelectorAll('main button, main input').forEach(e => { e.disabled = true; });
+}
+start();
 </script>
 </body>
 </html>

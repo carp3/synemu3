@@ -8,7 +8,8 @@ import argparse, os, struct, subprocess, sys
 from pathlib import Path
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-import hostipc
+import features, hostipc
+FEAT = features.load()
 IMAGE = 0x80100000
 # Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
 # and maps 1:1. Keep in sync with OMAP5_STUB_VBAR in qemu/omap5-uevm.c.
@@ -41,6 +42,9 @@ if a.disk.endswith('emmc.qcow2'):
         if not stamp.exists() or stamp.read_text().strip() != emmc_patch.patch_id():
             subprocess.run([sys.executable, str(here / 'tools' / 'emmc_patch.py'), '--update'], check=True)
 out = here / 'out'; logs = out / 'logs'; logs.mkdir(parents=True, exist_ok=True)
+if a.ifs.endswith('QNX-IFS-emu') and (out / 'fw' / 'QNX-IFS').exists():      # features or build_ifs.py changed
+    subprocess.run([sys.executable, str(here / 'tools' / 'build_ifs.py'), '--if-needed'], check=True)
+features.write(str(out / 'features.run'), FEAT)
 # Persistent unit state: guest writes (DPS / AsBuilt copy, settings, pairings, /fs/rwdata) go to out/state.qcow2 on
 # top of the patched eMMC, like a real unit keeps them across ignition cycles. Without it every boot started blank and
 # the VMCU's AsBuilt answer (~45 s in) reconfigured the running HMI -> fordhmi ViewManager::widgetLoaded race/crash.
@@ -69,6 +73,12 @@ if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
         if oidcache.seed(str(state)): print('[run] AsBuilt cache updated from config/asbuilt.json', flush=True)
     except Exception as e:
         print(f'[run] AsBuilt cache not updated: {e}', flush=True)
+    if FEAT['navigation']:
+        try:
+            import emmc_grow
+            if emmc_grow.seed_licence(str(state)): print('[run] map licence installed', flush=True)
+        except Exception as e:
+            print(f'[run] map licence not installed: {e}', flush=True)
 def boot_stub(base, entry):
     """First code the CPU runs (loaded at STUB). The board has no secure monitor (EL3), so the SMC calls of the
     firmware's startup code trap as undefined instructions; the stub's vector table answers them with r0 = 0.
@@ -102,7 +112,8 @@ if a.trace: env['OMAP5_TRACE'] = '1'
 net_help = subprocess.run([a.qemu, '-M', 'none', '-netdev', 'help'], capture_output=True, text=True, check=False)
 netdevs = (net_help.stdout + net_help.stderr).split()
 wifi_network = []
-if 'user' in netdevs and 'stream' in netdevs:
+if not FEAT['wifi']: print('[run] Wi-Fi is switched off', flush=True)
+elif 'user' in netdevs and 'stream' in netdevs:
     hostipc.clear('wifi-net')
     wifi_network = [
         '-netdev', 'user,id=wifi-uplink,ipv6=off',
@@ -115,9 +126,10 @@ else:
 # Sound: the unit's McBSP streams play through the host's audio system (qemu/build.sh enables it). SYNEMU_AUDIO
 # overrides the -audiodev driver and options, e.g. "none" (no sound, same timing) or "wav,path=out/unit.wav".
 audio_help = subprocess.run([a.qemu, '-audiodev', 'help'], capture_output=True, text=True, check=False).stdout.split()
-audio_dev = os.environ.get('SYNEMU_AUDIO') or next((d for d in ('coreaudio', 'dsound', 'pa', 'pipewire', 'alsa')
+audio_dev = 'none' if not FEAT['sound'] else os.environ.get('SYNEMU_AUDIO') or next((d for d in ('coreaudio', 'dsound', 'pa', 'pipewire', 'alsa')
                                                     if d in audio_help), 'none')
-if audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
+if not FEAT['sound']: print('[run] sound is switched off', flush=True)
+elif audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
     print('[run] no sound output: rebuild QEMU with ./install.sh to enable it', flush=True)
 if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
     env['OMAP5_AUDIO_NOMIC'] = '1'

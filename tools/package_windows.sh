@@ -52,6 +52,14 @@ rem SPDX-License-Identifier: GPL-2.0-or-later
 cd /d "%~dp0"
 app\python\python.exe app\synemu.py stop %*
 BAT
+cat > "$P/sync3-setup-navigation.bat" <<'BAT'
+@echo off
+rem SPDX-License-Identifier: GPL-2.0-or-later
+rem Adds navigation to the unit: asks for the map packages and the licence. Stop the unit first (sync3-stop.bat).
+cd /d "%~dp0"
+app\python\python.exe app\setup_navigation.py %*
+pause
+BAT
 cat > "$P/README.txt" <<'TXT'
 synemu3 for Windows (64-bit). Nothing to install.
 

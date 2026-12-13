@@ -12,7 +12,7 @@ Only the Python standard library is used (portable to Windows).
 """
 import datetime, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import hostipc
+import features, hostipc
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF = os.path.join(ROOT, 'config')
@@ -78,6 +78,11 @@ def de_bytes(cfg):
     de = {}
     for a, d, _ in lines(cfg):
         k = 'DE%02d' % (int(a.split('-')[1]) - 1); de[k] = de.get(k, b'') + d
+    b = bytearray(de.get('DE00', b''))                         # navigation: DE00 byte 5, bits 2-1 (OID 53): 1 = enabled
+    if len(b) > 5:                                             # follows the feature switch, whatever the AsBuilt says
+        if not features.load()['navigation']: b[5] &= ~6
+        elif not b[5] & 6: b[5] |= 2
+        de['DE00'] = bytes(b)
     return de
 
 def parse_ab(text):

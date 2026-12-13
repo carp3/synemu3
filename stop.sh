@@ -14,6 +14,7 @@ VMCU_PAT="$HERE/vmcu.py"
 GL_PAT="$HERE/bin/glhost"
 WL_PAT="$HERE/wilink.py"
 running() { pgrep -f "$1" >/dev/null; }
+pkill -f "$HERE/firstboot.py" && rm -f out/setup_status   # start.sh waiting for a new unit: no longer wanted
 if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
   state=$(cat out/vmcu_power 2>/dev/null)
   # link up AND a frame from the unit in the last 10 s (a crashed unit can leave the link flag set but go silent)

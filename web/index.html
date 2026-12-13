@@ -32,7 +32,8 @@
   aside { width: 300px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; align-self: center; max-height: 100%; overflow-y: auto; }
   aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 8px; font-weight: 600; }
   aside h2:first-child { margin-top: 0; }
-  #canlink, #wifilink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
+  #canlink, #wifilink, #featlink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
+  #r-off a { color: var(--acc); }
   #asblink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { flex: 1; padding: 8px 0; background: none; border: 0; color: var(--fg); font: inherit; cursor: pointer; }
@@ -93,7 +94,7 @@
  </div>
   <aside>
     <a id="asblink" href="/asbuilt">AsBuilt config →</a> <a id="canlink" href="/can">CAN / car →</a>
-    <a id="wifilink" href="/wifi">Wi-Fi →</a>
+    <a id="wifilink" href="/wifi">Wi-Fi →</a> <a id="featlink" href="/features">Features →</a>
     <h2>Power</h2>
     <div class="seg" id="pwr1"><button data-v="shutdown">Shutdown</button><button data-v="wakeup">Wakeup</button></div>
     <div class="seg" id="pwr2" style="margin-top:6px"><button data-v="suspend">Suspend</button><button data-v="resume">Resume</button></div>
@@ -111,6 +112,7 @@
     <div class="note">Sets the driver-door bit in the body CAN message (ignition off + door open = standby) and the door GPIO the welcome animation watches.</div>
     <h2>Status</h2>
     <div class="row">SYNC power <b id="s-vm">–</b></div>
+    <div class="note" id="s-setup" hidden></div>
     <div class="row">Screen <b id="s-fps">–</b></div>
     <div class="note">Faceplate keys and knobs go to the unit like a real faceplate (LIN button frames).</div>
     <label class="chk"><input type="checkbox" id="dbg"> Show hotspots</label>
@@ -128,6 +130,7 @@
     <input type="file" id="u-file" accept=".zip,application/zip" hidden>
     <div class="note" id="u-note">The zip's folders and files become a FAT32 flash drive in the unit's USB port (music, pictures, software updates). The zip itself isn't changed; files the unit writes to the stick are lost when you choose a new zip.</div>
     <h2>Radio (emulated head unit)</h2>
+    <div class="note" id="r-off" hidden></div>
     <div class="row">Station <b id="r-st">–</b></div>
     <div class="seg" style="margin-top:6px"><button id="r-spk">Speaker off</button></div>
     <label class="chk">Volume <input type="range" id="r-vol" min="0" max="1" step="0.05" value="0.6"></label>
@@ -225,6 +228,7 @@ document.querySelectorAll('.knob').forEach(kn => {
 
 /* ---------- car state ---------- */
 function showState(st) {
+  $('#s-setup').hidden = !st.setup; $('#s-setup').textContent = st.setup ? 'New unit: ' + st.setup : '';
   const p = st.power || (st.vm ? 'on' : 'off');
   $('#s-vm').textContent = { on: 'on', standby: 'standby (screen off)', suspending: 'suspending…', shutting_down: 'shutting down…',
     suspended: 'suspended (RAM kept)', off: 'off', booting: 'booting…' }[p] || p;
@@ -339,6 +343,18 @@ const rAud = $('#r-audio');
 $('#r-spk').onclick = () => { rSpk = !rSpk; $('#r-spk').textContent = rSpk ? 'Speaker on' : 'Speaker off'; $('#r-spk').classList.toggle('on', rSpk); radioLoad(); };
 $('#r-vol').oninput = () => { rAud.volume = +$('#r-vol').value; };
 rAud.volume = +$('#r-vol').value;
+let sndOn = true;                                            // sound switched off (Features): no speaker here either
+async function soundLoad() {
+  let f; try { f = await (await fetch('/api/features')).json(); } catch (e) { return; }
+  sndOn = f.running.sound;
+  $('#r-off').hidden = sndOn; $('#r-spk').disabled = $('#r-vol').disabled = !sndOn;
+  if (!sndOn) {
+    $('#r-off').innerHTML = f.set.sound ? 'Sound starts working after a restart of the unit. <a href="/features">Restart it in Features</a>'
+      : 'Sound is switched off. <a href="/features">Turn it on in Features</a>';
+    if (rSpk) $('#r-spk').onclick();
+  }
+}
+soundLoad(); setInterval(soundLoad, 5000);
 async function radioLoad() {
   let c; try { c = await (await fetch('/api/can')).json(); } catch (e) { return; }
   if (!rTracks.length) { try { rTracks = await (await fetch('/api/media')).json(); } catch (e) {} }

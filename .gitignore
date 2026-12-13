@@ -5,6 +5,8 @@
 /src/shim/lib/
 /src/shim/out/
 /config/asbuilt.json
+/config/features.json
+/config/maps_licence.txt
 /config/apim_db.json
 /media/*
 !/media/README.md

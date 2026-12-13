@@ -10,7 +10,7 @@ On macOS/Linux start.sh / stop.sh / web.sh do the same with shell tools."""
 import json, os, signal, subprocess, sys, time, webbrowser
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-import hostipc
+import features, firstboot, hostipc
 OUT = os.path.join(ROOT, 'out')
 PIDS = os.path.join(OUT, 'pids.json')
 PY = sys.executable
@@ -66,6 +66,7 @@ def stop(hard=False, web=False):
     interface (start) keeps it running."""
     d = pids()
     up = lambda n: n in d and alive(d[n])
+    if up('firstboot') and d['firstboot'] != os.getpid(): kill(d['firstboot']); firstboot.say()     # ours is no longer wanted
     if not hard and up('vmcu') and up('qemu'):
         for _ in range(30):                      # the link drops for a few seconds now and then: wait up to a minute
             try:
@@ -93,7 +94,6 @@ def stop(hard=False, web=False):
             done = off_at or not up('qemu')
             print(f'unit powered off after {int(time.time() - t0)}s' if done else 'no power-off: hard stop')
             if done: discard_new(False)
-    if web and up('firstboot'): kill(d['firstboot'])
     for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
         if up(n):
             if hostipc.WINDOWS:                          # with its children (run.py waits for QEMU there)
@@ -102,7 +102,7 @@ def stop(hard=False, web=False):
                 try: os.kill(d[n], signal.SIGTERM)
                 except OSError: pass
     discard_new(True)
-    left = {k: v for k, v in d.items() if k == 'web' and not web and alive(v)}
+    left = {k: v for k, v in d.items() if (k == 'web' and not web or v == os.getpid()) and alive(v)}
     json.dump(left, open(PIDS, 'w'))
     time.sleep(1)
     print('stopped')
@@ -117,10 +117,12 @@ def start(vmcu_args):
     new_unit = not os.path.exists(os.path.join(OUT, 'state.qcow2')) or os.path.exists(os.path.join(OUT, 'state.new'))
     try: logpos = os.path.getsize(os.path.join(OUT, 'logs', 'glhost.log'))
     except OSError: logpos = 0
+    firstboot.LOGPOS = logpos
     spawn('glhost', [hostipc.exe(ROOT, 'glhost')], dict(os.environ, GLHOST_SOCK=hostipc.env_addr('glbridge'),
           GLHOST_FRAME=os.path.join(OUT, 'glctl', 'frame.bin'), GLHOST_CTL=os.path.join(OUT, 'glctl'),
           GLHOST_W='800', GLHOST_H='480'))
-    spawn('wilink', [PY, '-u', os.path.join(ROOT, 'wilink.py')] + (['--trace'] if os.environ.get('WILINK_TRACE') else []))
+    if features.load()['wifi']:
+        spawn('wilink', [PY, '-u', os.path.join(ROOT, 'wilink.py')] + (['--trace'] if os.environ.get('WILINK_TRACE') else []))
     time.sleep(2)
     spawn('qemu', [PY, '-I', os.path.join(ROOT, 'run.py')], log=os.path.join(OUT, 'qemu.out'))
     time.sleep(1)
@@ -133,33 +135,30 @@ def start(vmcu_args):
 
 
 def first_boot(vmcu_args):
-    """A new unit only shows its HMI from its second boot on (start.sh says the same): wait until the first boot
-    has started the HMI, let it settle, power the unit off cleanly and start it again."""
-    log = os.path.join(OUT, 'logs', 'glhost.log'); t0 = time.time()
-    seen = int(os.environ.get('FIRSTBOOT_LOGPOS', '0'))   # the log is appended to: this boot's part starts here
-    while not os.path.exists(os.path.join(OUT, 'state.new')):   # run.py marks a new unit (slow on a slow PC)
-        if time.time() - t0 > 180: return
-        time.sleep(2)
-    while time.time() - t0 < 3600:
-        try:
-            with open(log, 'rb') as f:
-                f.seek(seen)
-                if b'HMI_61441' in f.read(): break
-        except OSError: pass
-        if not alive(pids().get('qemu', 0)): return          # stopped meanwhile
-        time.sleep(5)
-    time.sleep(int(os.environ.get('FIRSTBOOT_SETTLE', '360' if hostipc.WINDOWS_PACED else '90')))
-    if not alive(pids().get('qemu', 0)): return
-    print('first boot done: restarting the unit', flush=True)
-    stop()                                   # clean power-off keeps the state; otherwise it is discarded and set up again
-    n = int(os.environ.get('FIRSTBOOT_TRY', '0')) + 1
-    os.environ['FIRSTBOOT_TRY'] = str(n)
-    if n >= 3: os.environ['SYNEMU_NO_FIRSTBOOT'] = '1'
-    start(vmcu_args)
+    """set a new unit up (firstboot.py says how and why; start.sh does the same)"""
+    os.environ['SYNEMU_NO_FIRSTBOOT'] = '1'                  # the starts below are followed here
+    for n in (1, 2, 3):
+        firstboot.say(f'setting up the new unit (try {n} of 3); it restarts by itself when done')
+        r = firstboot.setup()
+        if r == firstboot.STOPPED: return firstboot.say()
+        stop(hard=r != firstboot.DONE)                       # clean power-off keeps the state, otherwise it is discarded
+        if r == firstboot.DONE and os.path.exists(os.path.join(OUT, 'state.qcow2')): break
+        if n == 3:
+            return firstboot.say('The unit could not be set up (3 tries). It is off and unchanged; start it to try again. '
+                                 'Logs: ' + os.path.join(OUT, 'logs'))
+        start(vmcu_args)
+    for again in (True, False):
+        start(vmcu_args)
+        firstboot.say('set up: the unit is starting')
+        r = firstboot.screen()
+        if r != firstboot.FAILED: return firstboot.say()
+        if again: stop()
+    firstboot.say('The unit is set up but its screen stays black. Logs: ' + os.path.join(OUT, 'logs'))
 
 
 def main():
     a = sys.argv[1:]
+    if not os.path.exists(features.FILE) and not (a and a[0] in ('start', 'firstboot', 'stop')): features.menu()
     if a[:1] == ['start']: return start(a[1:])
     if a[:1] == ['firstboot']: return first_boot(a[1:])
     if a[:1] == ['stop']: return stop('--hard' in a, web=True)

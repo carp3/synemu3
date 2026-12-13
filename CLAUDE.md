@@ -34,6 +34,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 |---|---|
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
+| `firstboot.py` | follows a new unit through its set-up (used by `start.sh` and `synemu.py`) |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
@@ -85,11 +86,18 @@ Pick the lowest layer that is still simple, in this order:
 - CAN signals: the unit subscribes to IDs (`0x0180xxxx | CAN ID`) and sends its own. Push at most 4 changed
   records per cycle (the unit's receive window is 8). One record per message: the unit takes each record's
   length from its CAN database.
-- QEMU's 16550 UART writes each byte to the socket and drops it when the socket stays full (bytes queued meanwhile
-  overwrite its 16-byte FIFO). `vmcu.py` therefore reads the link in a thread of its own; when the main loop read
-  it between chores, slower PCs lost bytes, the unit's long AsBuilt request never got through and the HMI stayed
-  black. A few `BADSUM` frames are still normal (the unit resends them). A shutdown also ends after 45 s of
-  silence from the unit (its last PM message can be lost).
+- The unit interrupts a long frame to send an urgent short one, then sends the rest of the long one in a frame that
+  starts with `0xD1`. The cut falls between code groups and interruptions nest; the pieces are joined while still
+  encoded (`Deframer` in `vmcu.py`). Frames used to be dropped here (`BADSUM`, short frames): the long AsBuilt
+  request among them, which broke the link and lost the power-off message. The slower the PC, the more often. With
+  the joining, `BADSUM` and `incomplete frame` lines are a bug, not normal. QEMU's UART does not lose bytes
+  (checked with counters). A shutdown also ends after 45 s of silence from the unit.
+- `SS_SCM_IPC`, the unit's side of the link, is started once, by `launch_ComPackage.sh` in the boot image, and is
+  not restarted when it exits. On some boots it was missing and the link stayed silent for good (no bytes in
+  `uart1.log`). A watchdog added by `tools/build_ifs.py` starts it again until it has stayed up for 30 s.
+  This works when it was missing from the start (its queued start message is still there). Killed after the link had
+  come up, a new copy idles forever: whoever tells it to set the link up does so once, and neither a teardown nor a
+  setup request from the VMCU side wakes it. Then only a restart of the unit helps.
 - Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
   shows live traffic (`out/can_state.json`).
 
@@ -192,9 +200,12 @@ Pick the lowest layer that is still simple, in this order:
 
 - `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gives a black
   first boot (cause not found: not the display-type flag, not `DE_BYTES.xml`; the HMI draws two frames and stops).
-  run.py marks a new unit with `out/state.new`; start.sh / synemu.py wait for `HMI_61441` in glhost.log plus 90 s,
-  power off cleanly (vmcu.py removes the marker at power-off) and start again. A stop while the marker is still
-  there discards `state.qcow2`. `SYNEMU_NO_FIRSTBOOT=1` skips the automatic restart.
+  run.py marks a new unit with `out/state.new`; `firstboot.py` waits until the HMI process runs, the link is up, the
+  AsBuilt has been answered and all that has lasted a while, then start.sh / synemu.py power off cleanly (vmcu.py
+  removes the marker at power-off), start again and wait for the third frame (`eglSwapBuffers 3` in glhost.log; a
+  black boot stops at 2). Three tries, then the unit is left off and new, never half set up. A stop while the marker
+  is still there discards `state.qcow2`. `SYNEMU_NO_FIRSTBOOT=1` skips all this. `out/setup_status` is shown in the
+  web interface.
 - Root shell: `python3 sh.py 'cmd' ...` (UART4). Commands in `/fs/mp/bin` need
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Logs inside the unit: `sloginfo`.
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks

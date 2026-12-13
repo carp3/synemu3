@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Features</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 700px; margin: auto; padding: 24px 20px; }
+  p { color: var(--dim); }
+  ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 0; list-style: none; margin: 0 0 20px; }
+  li + li { border-top: 1px solid var(--line); }
+  li label, li > div { padding: 12px 16px; display: grid; grid-template-columns: 20px 1fr; gap: 2px 12px; align-items: center; }
+  li label { cursor: pointer; }
+  li input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  li small { grid-column: 2; color: var(--dim); }
+  code { background: var(--bg); border-radius: 4px; padding: 1px 5px; }
+  button { font: inherit; border: 1px solid var(--accent); border-radius: 6px; padding: 5px 12px; color: #fff; background: var(--accent); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← Unit</a>
+  <h1>Features</h1>
+  <a href="/wifi">Wi-Fi →</a>
+</header>
+<main>
+  <p>Switch off what you don't need. Changes take effect when the unit restarts.</p>
+  <ul>
+    <li><label><input type="checkbox" data-f="sound"> <b>Sound</b>
+      <small>The unit plays through your speakers and hears your microphone.</small></label></li>
+    <li><label><input type="checkbox" data-f="wifi"> <b>Wi-Fi</b>
+      <small>Virtual access points; the unit goes online through your computer.</small></label></li>
+    <li><div><span id="nav-mark"></span> <b>Navigation</b> <small id="nav"></small></div></li>
+  </ul>
+  <button id="apply" disabled>Restart the unit</button>
+  <p id="status" role="status"></p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const boxes = [...document.querySelectorAll('[data-f]')];
+let busy = false;
+function show(f) {
+  for (const b of boxes) { b.checked = f.set[b.dataset.f]; b.disabled = !!f.applying; }
+  const script = f.windows ? 'sync3-setup-navigation.bat' : './setup-navigation.sh';
+  $('#nav-mark').textContent = f.set.navigation ? '✓' : '–';
+  $('#nav').innerHTML = (f.set.navigation ? 'On. ' : f.maps ? 'Off; the maps are installed. ' : 'Off: it needs map files. ') +
+    `Change it with <code>${script}</code> while the unit is stopped.`;
+  $('#apply').disabled = !!f.applying || !f.restart_needed;
+  $('#status').dataset.error = 'false';
+  $('#status').textContent = f.applying ? 'The unit is restarting (this takes a few minutes).'
+    : f.restart_needed ? 'Saved. Restart the unit to apply the change.' : '';
+}
+async function call(url, body) {
+  busy = true;
+  try {
+    const r = await fetch(url, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'The change was not saved.');
+    show(d);
+  } catch (e) { $('#status').dataset.error = 'true'; $('#status').textContent = e.message; }
+  busy = false;
+}
+for (const b of boxes) b.addEventListener('change', () => call('/api/features', { [b.dataset.f]: b.checked }));
+$('#apply').addEventListener('click', () => call('/api/features/apply', {}));
+call('/api/features'); setInterval(() => { if (!busy) call('/api/features'); }, 3000);
+</script>
+</body>
+</html>

@@ -10,8 +10,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import ifs_patch
 here = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(here))
+import features, hashlib
 src = here / 'out' / 'fw' / 'QNX-IFS'
 dst = here / 'out' / 'QNX-IFS-emu'
+STAMP = here / 'out' / 'QNX-IFS-emu.built'
+feat = features.load()
+
+
+def build_id():
+    """what the image depends on besides the firmware: this script, the guest libraries and the features"""
+    h = hashlib.sha256(f'sound={feat["sound"]}'.encode())
+    for p in [Path(__file__), Path(ifs_patch.__file__)] + sorted((here / 'src' / 'shim' / 'out').glob('*.so*')):
+        h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+if '--if-needed' in sys.argv:                                  # run.py, at every start
+    if dst.exists() and STAMP.exists() and STAMP.read_text() == build_id(): sys.exit()
+    print('updating the boot image', flush=True)
 
 
 buf = ifs_patch.unpack(src.read_bytes())
@@ -60,6 +77,28 @@ ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap543
     fi
   fi
 ) &
+#### SS_SCM_IPC (the CCPU's side of the VMCU link) is started once, by /etc/scripts/launch_ComPackage.sh, right after
+#### NS_SharedMem (priority 12, not waited for) and after at most 15 s for NS_NPPService. When those come up late (slow
+#### host, one CPU) it exits at once and nothing starts it again: no link, no AsBuilt, black HMI. Start it again
+#### until it has stayed up for 30 s; then leave it alone (it must not come back during a shutdown).
+(
+  waitfor /fs/mp/bin/slay 300
+  waitfor /dev/mq/NS_NPPService 300
+  waitfor /apps/SS_SCM_IPC 300
+  sleep 4
+  export PASA_RWDATA_PATH=/fs/rwdata CPUROOT=/fs TMPDIR=/fs/tmpfs GF_ROOT=/fs/mp GF_APPS=/fs/mp/apps
+  export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/apps
+  export LD_LIBRARY_PATH=/proc/boot:/lib:/lib/dll:/usr/lib:/apps/lib
+  up=0; tries=0
+  while [ $up -lt 15 ] && [ $tries -lt 10 ]; do
+    if /fs/mp/bin/slay -s 0 SS_SCM_IPC >/dev/null 2>&1; then          # exit status = number of processes found
+      up=0; tries=$((tries+1))
+      print "synemu3: SS_SCM_IPC is not running, start $tries" > /dev/console
+      on -p 60 /apps/SS_SCM_IPC &
+    else up=$((up+1)); fi
+    sleep 2
+  done
+) &
 '''
 profile = b'''export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/apps:/fs/mp/bin:/fs/mp/usr/bin:/fs/mp/sbin:/fs/mp/usr/sbin
 export LD_LIBRARY_PATH=/proc/boot:/lib:/lib/dll:/usr/lib:/apps/lib:/fs/mp/lib:/fs/mp/usr/lib
@@ -77,6 +116,8 @@ if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
     for n in ('libdce.so.1', 'libmemmgr.so.1', 'libtracelog.so', 'libagnss.so.1', 'libagnsT.so.1'):
         if (shim / n).exists():
             adds['proc/boot/' + n] = (shim / n).read_bytes()
+elif '--no-shim' not in sys.argv:
+    sys.exit(f'guest libraries missing in {shim}: run prepare.py (without them no program can draw)')
 # Nav: emmc_grow.py puts every map / nav-voice image (QNX6 fs) in its own logical partition, type 183 = map
 # (stock: /fs/images/map_*.img on /fs/sd/MAP), 184 = nav voice (voice_nav_*.img on /fs/Nuance). Same mount options.
 mai = ifs_patch.read_file(buf, 'etc/mount_all_images.sh') + b'''
@@ -124,5 +165,16 @@ new_ri = b''.join(w.to_bytes(4, 'little') for w in (
 o = RI - 0x80100000
 assert out[o:o + 28] == old_ri, 'startup init_raminfo moved'
 out = out[:o] + new_ri + out[o + 28:]
-dst.parent.mkdir(exist_ok=True); dst.write_bytes(out)
+# Sound off: the boot script starts three io-audio and waits for each one's device (50 x 100 ms). Give "on" a program
+# that does not exist and drop the waits; nothing else in the boot script depends on them.
+if not feat['sound']:
+    sc = ifs_patch.read_file(out, 'proc/boot/.script')
+    ex = [m.start() for m in re.finditer(rb'\0io-audio\0', sc)]
+    wt = [m.start() for m in re.finditer(rb'\x32\0/dev/snd/pcmC[012]D1p\0', sc)]
+    if len(ex) != 3 or len(wt) != 3: raise SystemExit(f'boot script: io-audio found {len(ex)} times, its waits {len(wt)} times')
+    for o in ex: out = ifs_patch.poke(out, 'proc/boot/.script', o + 1, b'no-audio', expect=b'io-audio')
+    for o in wt: out = ifs_patch.poke(out, 'proc/boot/.script', o, b'\0', expect=b'\x32')
+dst.parent.mkdir(exist_ok=True)
+tmp = dst.with_name(dst.name + '.tmp'); tmp.write_bytes(out); tmp.replace(dst)
+STAMP.write_text(build_id())
 print(dst, len(out))
