@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """vmcu.py - stand-in for the SYNC 3 vehicle micro (VMCU) on the CCPU's /dev/ser2 (QEMU serial2, out/vmcu.sock).
-Link framing: 0x00 <COBS/ZPE payload> 0x00. Packet = 14 bytes header+data + 16-bit LE byte-sum.
+Link framing: 0x00 <COBS/ZPE payload> 0x00 (the CCPU may interrupt a frame, see Deframer). Packet = 14 bytes header+data + 16-bit LE byte-sum.
 Modes:  --echo   send every CCPU frame straight back (probe whether the link setup is symmetric)
 """
 import struct, socket, sys, time, os, argparse, json, queue, threading
@@ -13,7 +13,7 @@ def zpe_decode(b):
         c = b[i]; i += 1
         if 1 <= c <= 0xCF: out += b[i:i+c-1]; i += c-1; out += b'\0'
         elif c == 0xD0: out += b[i:i+207]; i += 207
-        elif 0xD1 <= c <= 0xDF: out += b'\0' * (c - 0xD0)     # run of zeros (Ford variant)
+        elif 0xD2 <= c <= 0xDF: out += b'\0' * (c - 0xD0)     # run of zeros (Ford variant; 0xD1 = see Deframer)
         elif c >= 0xE0: out += b[i:i+c-0xE0]; i += c-0xE0; out += b'\0\0'
         else: raise ValueError(f'bad code {c:#x}')
     if out and out[-1] == 0: out = out[:-1]          # implicit trailing zero
@@ -245,6 +245,32 @@ def write_can_state(extra):
 
 def csum(p): s = sum(p) & 0xffff; return bytes([s & 0xff, s >> 8])
 
+class Deframer:
+    """CCPU frames from the raw byte stream. The CCPU interrupts a frame to send a more urgent one (an ack, a CAN
+    request) and then continues it: the rest comes as a frame of its own that starts with 0xD1. The interruption falls
+    between two code groups, so the pieces are joined still encoded. Interruptions can nest. Without this the long
+    AsBuilt request (470 bytes, interrupted most often, above all on slow PCs) was lost and the link torn down."""
+    def __init__(self): self.buf = bytearray(); self.parts = []; self.joined = 0; self.lost = 0
+    @staticmethod
+    def packet(fr):
+        """decoded packet with its checksum, or None if the frame is not complete"""
+        try: p = zpe_decode(fr)
+        except (ValueError, IndexError): return None
+        return p if len(p) >= 4 and csum(p[:-2]) == p[-2:] else None
+    def feed(self, data):
+        *frames, rest = (bytes(self.buf) + data).split(b'\0')
+        self.buf = bytearray(rest)
+        for fr in frames:
+            if not fr: continue
+            p = self.packet(fr)
+            if p is None and fr[0] == 0xD1:
+                fr = (self.parts.pop() if self.parts else b'') + fr[1:]; p = self.packet(fr)
+                self.joined += p is not None
+            if p is not None: yield fr, p; continue
+            self.parts.append(fr)                             # interrupted: the rest is still to come
+            if len(self.parts) > 8:
+                self.lost += 1; print('[vmcu] incomplete frame', self.parts.pop(0).hex(' '), flush=True)
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--echo', action='store_true'); ap.add_argument('--pm-state', type=int, default=0); ap.add_argument('--ign', choices=IGN, default='run'); a = ap.parse_args()
     CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); set_power('on'); pm_tid = [0x40]
@@ -263,7 +289,8 @@ def main():
         try: s = hostipc.connect('vmcu'); break
         except OSError: time.sleep(0.5)
     print('[vmcu] connected', flush=True)
-    buf = bytearray(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
+    asbuilt_at = [0.0]                                     # when the unit's long AsBuilt request was answered (firstboot.py)
+    deframer = Deframer(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
     # A restarted VMCU process (development) resumes the live link: the CCPU keeps it up and neither re-handshakes
     # nor re-subscribes, so link state, CAN subscriptions and per-port tx sequence numbers are kept in a file.
     lpath = os.path.join(here, 'out', 'vmcu_link.json')
@@ -279,7 +306,7 @@ def main():
     def send_data(port, msg, quiet=False):                # VMCU -> CCPU application message on a port
         sq = txseq.get(port, 0); txseq[port] = (sq + 1) & 0x7f
         packet = [port << 2, sq << 1] + list(msg)
-        if hostipc.WINDOWS_PACED and port == 8 and a.pm_state == PM_ON:
+        if port == 8 and a.pm_state == PM_ON:
             if (sq == len(startup) < 3 and msg[0] == (0x0a, 0x82, 0x02)[sq]
                     and (not pm_sent[0] or sq == 2)):
                 startup.append(packet)
@@ -349,6 +376,7 @@ def main():
                 w = 2 if len(oid_fields().get((mj, mn), ())) > 8 else 1   # 16-bit fields: 2 bytes, little-endian
                 body += list(struct.pack('<HHH', mj, mn, w)) + list(v.to_bytes(w, 'little'))
             send_data(38, [0x82, msg[1], 0x00, 0x00, n & 0xff, n >> 8] + body)
+            if n > 20: asbuilt_at[0] = time.time()
         elif port == 38 and msg[0] == 0x03:                # SET_OID_DATA_REQUEST -> SET_OID_DATA_RESPONSE ok
             send_data(38, [0x83, msg[1], 0x00, 0x00])
         elif port == 8 and msg[0] == 0x02 and len(msg) >= 4: # CCPU SET_PM_STATE (payload: 00, pm_state, ..) -> complete
@@ -379,9 +407,7 @@ def main():
     def wake():
         if P['s'] == 'suspended': monitor('cont'); time.sleep(0.2)
         if P['s'] != 'on': pm(PM_ON); set_power('on'); schedule(None, None)
-    # A thread of its own reads the link as soon as the CCPU writes: QEMU's UART sends byte by byte and drops bytes
-    # once the socket stays full for a moment, which happened whenever this loop was busy elsewhere (often on slower
-    # PCs: the CCPU's long AsBuilt request then never got through, the link was torn down, and the HMI stayed black).
+    # A thread of its own reads the link as soon as the CCPU writes, so QEMU's UART never finds the socket full.
     rxq = queue.Queue()
     def reader():
         while True:
@@ -440,7 +466,7 @@ def main():
                 with open(lpath + '.tmp', 'w') as f: json.dump({'link': link_up, 'sub': sorted(subscribed), 'txseq': txseq, 'sock': qemu_id()}, f)
                 hostipc.replace(lpath + '.tmp', lpath)
             except OSError: pass
-            write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
+            write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'asbuilt': asbuilt_at[0], 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
                              'subscribed': sorted('%03X' % (i & 0xffff) for i in subscribed if i >> 24 == 1),
                              'polled': sorted('%03X' % i for i in CANLOG['polled']),
                              'radio': {'on': AHU.get('on', False), 'band': TUNER['band'],   # web UI plays the demo track
@@ -495,23 +521,11 @@ def main():
             if not more: rxq.put(more); break             # end of the link: handled after this batch
             d += more
         if not d: break
-        buf += d
-        while True:
-            try: st = buf.index(0)
-            except ValueError: buf.clear(); break
-            try: en = buf.index(0, st + 1)
-            except ValueError: del buf[:st]; break
-            fr = bytes(buf[st+1:en]); del buf[:en]
-            if not fr: continue
-            try: p = zpe_decode(fr)
-            except Exception as e: print('[vmcu] undecodable', fr.hex(), e, flush=True); continue
-            ok = len(p) >= 4 and csum(p[:-2]) == p[-2:]
-            if len(p) < 4: print('[vmcu] short frame', p.hex(' '), flush=True); continue
+        for fr, p in deframer.feed(d):
             key = p[:3] + p[4:-2]
             seen[key] = seen.get(key, 0) + 1
-            if seen[key] <= 3 and not (p[0] & 3 == 2 and p[1] & 1): print(f'[vmcu] {time.time()-t0:7.2f} rx {p.hex(" ")} {"ok" if ok else "BADSUM"}', flush=True)
+            if seen[key] <= 3 and not (p[0] & 3 == 2 and p[1] & 1): print(f'[vmcu] {time.time()-t0:7.2f} rx {p.hex(" ")} ok', flush=True)
             if a.echo: s.sendall(b'\0' + fr + b'\0'); continue
-            if not ok: continue
             last_rx = time.time()
             p = p[:-2]
             kind, port = p[0] & 3, p[0] >> 2
@@ -523,6 +537,7 @@ def main():
                         startup.clear()
                     elif (link_up and P['s'] == 'on' and txseq.get(8) == 3
                           and len(startup) == 3 and p[2] == 0 and p[3] >= 3):
+                        print('[vmcu] the unit missed the first power messages: sending them again', flush=True)
                         for packet in startup:
                             send(packet)                      # preserve sequence numbers and transaction IDs
                         startup.clear()
@@ -552,7 +567,8 @@ def main():
                 # a port timer) the CCPU sends Setup Requests with an increasing counter (byte 3) and gives up for
                 # good (SS_SCM_IPC exits, link silent until reboot) if the retries go unanswered.
                 if link_up: print(f'[vmcu] link setup request {seq} while up: re-handshake', flush=True)
-                txseq.clear(); startup.clear()                              # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
+                deframer.parts.clear(); startup.clear()    # nothing from before the setup is continued
+                txseq.clear()                              # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
                 # bytes 4..9 echo the request: 6..9 is the CCPU's link signature (f3 12 3a 21), checked
                 # against its own (SS_SCM_IPC 0x10e5f4); zeros -> "Incorrect signature" and the CCPU retries setup
                 body = list(p[4:10]) + [0] * (6 - len(p[4:10]))
