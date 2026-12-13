@@ -40,6 +40,8 @@ echo   NU5T-14G381-AD  SYNC 3.4.23188  https://cyanlabs.net/fhub/sync3/sw-db/?iv
 echo First start: drag the package (for example NU5T-14G381-AE_1778770590000.TAR.GZ) onto sync3-start.bat.
 echo.
 if not exist data mkdir data
+rem the link holds a full path: make it anew, the folder may have been moved (rmdir removes only the link)
+rmdir app\out 2>nul
 if not exist app\out mklink /J app\out data >nul
 app\python\python.exe app\synemu.py %*
 pause

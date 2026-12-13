@@ -92,6 +92,10 @@ def usb_state():
     if info and not os.path.exists(USB_IMG): info = None
     return {'image': info, 'plugged': usb_plugged()}
 
+def usb_error(e):
+    if isinstance(e, (ConnectionError, FileNotFoundError, TimeoutError)): return f'The unit is not running ({e}).'
+    return f'The USB stick could not be changed: {e}'
+
 def usb_eject():
     if usb_plugged():
         hmp('device_del usbstick')
@@ -101,8 +105,10 @@ def usb_eject():
 
 def usb_insert():
     usb_eject()
-    path = USB_IMG.replace(',', ',,')            # QEMU option syntax: a comma in a value is doubled
-    out = hmp(f'drive_add 0 if=none,id=usbstick,format=raw,file={path}')
+    # QEMU option syntax: a comma in a value is doubled. Monitor syntax: an argument with spaces (the folder may have
+    # some) must be a quoted string, with backslashes and quotes escaped.
+    path = USB_IMG.replace(',', ',,').replace('\\', '\\\\').replace('"', '\\"')
+    out = '\n'.join(hmp_all(f'drive_add 0 "if=none,id=usbstick,format=raw,file={path}"'))
     if out != 'OK': raise OSError(out or 'drive_add failed')
     out = hmp('device_add usb-storage,drive=usbstick,id=usbstick,removable=on,port=1')
     if out: hmp('drive_del usbstick'); raise OSError(out)
@@ -410,7 +416,7 @@ class H(BaseHTTPRequestHandler):
             name = os.path.basename(parse_qs(u.query).get('name', ['stick.zip'])[0]) or 'stick.zip'
             try: usb_upload(self, name)
             except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
-            except OSError as e: return self.send(503, json.dumps({'error': f'The unit is not running ({e}).'}).encode())
+            except OSError as e: return self.send(503, json.dumps({'error': usb_error(e)}).encode())
             return self.send(200, json.dumps(usb_state()).encode())
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
@@ -480,7 +486,7 @@ class H(BaseHTTPRequestHandler):
                     if req.get('action') == 'eject': usb_eject()
                     elif req.get('action') == 'insert' and os.path.exists(USB_IMG): usb_insert()
                     else: return self.send(400, b'{"error":"Upload a zip file first."}')
-            except OSError as e: return self.send(503, json.dumps({'error': f'The unit is not running ({e}).'}).encode())
+            except OSError as e: return self.send(503, json.dumps({'error': usb_error(e)}).encode())
             return self.send(200, json.dumps(usb_state()).encode())
         if u.path == '/api/restart':                      # apply: full restart of the unit (AsBuilt is read at boot)
             restart(); return self.send(200, json.dumps({'ok': True}).encode())
