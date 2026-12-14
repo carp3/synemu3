@@ -212,8 +212,9 @@ Pick the lowest layer that is still simple, in this order:
 
 ## Working with a running unit
 
-- `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gives a black
-  first boot (cause not found: not the display-type flag, not `DE_BYTES.xml`; the HMI draws two frames and stops).
+- `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gave a black
+  first boot (the HMI drew two frames and stopped): the "always refresh AsBuilt" patch kept VS_DiagService from
+  publishing its calibration service after the first-boot DE refresh; see the patch after it in `tools/emmc_patch.py`.
   run.py marks a new unit with `out/state.new`; `firstboot.py` waits until the HMI process runs, the link is up, the
   AsBuilt has been answered and all that has lasted a while, then start.sh / synemu.py power off cleanly (vmcu.py
   removes the marker at power-off), start again and wait for the third frame (`eglSwapBuffers 3` in glhost.log; a
