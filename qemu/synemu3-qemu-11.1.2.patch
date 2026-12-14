@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,811 @@
+@@ -0,0 +1,810 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -330,12 +330,11 @@
 +#ifdef _WIN32
 +/* Native Windows: glhost listens on TCP 127.0.0.1 (OMAP5_GLSOCK = "127.0.0.1:port"); QEMU's osdep.h already includes winsock2 */
 +#include <ws2tcpip.h>
-+#define GLB_CLOSE(fd) closesocket(fd)
 +#else
 +#include <sys/socket.h>
 +#include <sys/un.h>
-+#define GLB_CLOSE(fd) close(fd)
 +#endif
++#define GLB_CLOSE(fd) close(fd)   /* on Windows QEMU's socket() returns a C file descriptor: never closesocket() it */
 +
 +#define TYPE_OMAP5_UEVM MACHINE_TYPE_NAME("omap5-uevm")
 +
@@ -1105,7 +1104,7 @@
 +type_init(omap5_uevm_register)
 --- a/hw/arm/omap5-wlan.c
 +++ b/hw/arm/omap5-wlan.c
-@@ -0,0 +1,639 @@
+@@ -0,0 +1,674 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1140,13 +1139,13 @@
 +#include "qom/object.h"
 +#ifdef _WIN32
 +#include <ws2tcpip.h>
-+#define WL_CLOSE(fd) closesocket(fd)
 +#else
 +#include <sys/ioctl.h>
 +#include <sys/socket.h>
 +#include <sys/un.h>
-+#define WL_CLOSE(fd) close(fd)
++#include <poll.h>
 +#endif
++#define WL_CLOSE(fd) close(fd)    /* on Windows QEMU's socket() returns a C file descriptor: never closesocket() it */
 +
 +void omap5_gpio_set(int bank, int bit, int level);
 +void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus);
@@ -1162,14 +1161,45 @@
 +typedef struct WlLink {
 +    int fd;
 +    int trace;                               /* -1: not read yet */
++    int64_t retry_at;                        /* host time (ms) before which no new connection is tried */
 +} WlLink;
 +static WlLink wl = { .fd = -1, .trace = -1 };
++
++#define WL_TIMEOUT_MS 5000                   /* longest wait for the model: the caller holds the BQL */
++#define WL_RETRY_MS 30000                    /* no new connection for this long after one failed */
++
++/* Wait until the socket can be read or written. On Windows the fd handler makes the socket non-blocking
++ * (WSAEventSelect), so "nothing there yet" is normal and must not be taken for a broken link. */
++static bool wl_wait(int fd, bool wr)
++{
++#ifdef _WIN32
++    WSAPOLLFD p = { .fd = _get_osfhandle(fd), .events = wr ? POLLWRNORM : POLLRDNORM };
++    return WSAPoll(&p, 1, WL_TIMEOUT_MS) > 0;
++#else
++    struct pollfd p = { .fd = fd, .events = wr ? POLLOUT : POLLIN };
++    int r;
++    do {
++        r = poll(&p, 1, WL_TIMEOUT_MS);
++    } while (r < 0 && errno == EINTR);
++    return r > 0;
++#endif
++}
 +
 +static int wl_rw(int fd, void *b, size_t n, bool wr)
 +{
 +    uint8_t *p = b;
 +    while (n) {
-+        ssize_t r = wr ? send(fd, p, n, 0) : recv(fd, p, n, 0);
++        ssize_t r;
++        if (!wr && !wl_wait(fd, false)) {
++            return -1;
++        }
++        r = wr ? send(fd, p, n, 0) : recv(fd, p, n, 0);
++        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
++            if (wr && !wl_wait(fd, true)) {
++                return -1;
++            }
++            continue;
++        }
 +        if (r <= 0) {
 +            return -1;
 +        }
@@ -1195,6 +1225,8 @@
 +        qemu_set_fd_handler(wl.fd, NULL, NULL, NULL);
 +        WL_CLOSE(wl.fd);
 +        wl.fd = -1;
++        wl.retry_at = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + WL_RETRY_MS;
++        fprintf(stderr, "[wl] lost the Wi-Fi chip model (wilink.py)\n");
 +    }
 +}
 +
@@ -1248,9 +1280,11 @@
 +    if (wl.fd >= 0) {
 +        return true;
 +    }
-+    if (!path) {
++    /* Windows takes about 2 s to refuse a local connection, with the whole unit standing still: don't keep trying */
++    if (!path || qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < wl.retry_at) {
 +        return false;
 +    }
++    wl.retry_at = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + WL_RETRY_MS;
 +#ifdef _WIN32
 +    {
 +        struct sockaddr_in sa = { .sin_family = AF_INET };
