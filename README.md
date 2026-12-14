@@ -54,7 +54,8 @@ restarts it by itself; later starts just run
 `sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
 the macOS version; the welcome animation uses the H.264 decoder built into Windows (Windows "N" editions need the free Media Feature Pack).
 
-For Windows systems that stall during startup, see the [opt-in pacing workaround and test results](docs/windows-retained-boot.md).
+If the unit still stalls during startup on a very slow PC, there is an [opt-in paced mode](docs/windows-retained-boot.md)
+(slower, one CPU).
 
 ## Installing
 
@@ -89,16 +90,18 @@ rebuild the images.
 (VMCU). `web.sh` opens the interface at <http://127.0.0.1:8333/>. Booting takes about two minutes, like a real
 unit.
 
-**First start:** a new unit sets itself up on its first boot, during which the screen stays black. `start.sh`
-(and `sync3-start.bat` on Windows) waits for that boot, shuts the unit down properly and starts it again by itself;
-the HMI appears after that restart (about 5 minutes on a fast Mac, longer on a slow PC). Stopping it during this
-first boot discards the half set-up unit, so the next start begins anew.
+**First start:** you are asked what the unit should have (sound, Wi-Fi: arrow keys, Space, Enter). Then a new unit
+sets itself up on its first boot, during which the screen stays black. `start.sh` (and `sync3-start.bat` on Windows)
+watches that boot, shuts the unit down properly once it is done and starts it again by itself; the HMI appears after
+that restart (about 5 minutes on a fast Mac, 10 to 20 on a PC). If something goes wrong it starts over, up to three
+times, and the web interface shows how far it is. Stopping it during this first boot discards the half set-up unit,
+so the next start begins anew.
 
 **Sound:** what the unit plays comes out of your computer's speakers: USB music, and any prompt or chime, since
 they use the same audio ports. SYNC's own volume control acts on the car's amplifier, which isn't emulated, so set the level on your
 computer. When the unit listens (voice commands), it records from your computer's microphone; your system may ask
-you to allow that the first time. `SYNEMU_MIC=0 ./start.sh` gives it silence instead, and `SYNEMU_AUDIO=none
-./start.sh` turns sound off.
+you to allow that the first time. `SYNEMU_MIC=0 ./start.sh` gives it silence instead. Sound can be switched
+off as a whole on the Features page.
 
 To stop:
 
@@ -132,6 +135,8 @@ it immediately, but loses whatever was changed since the last boot.
   each bit means.
 - **CAN** (link at the top): the messages exchanged with the VMCU, and what the unit sends to the instrument
   cluster.
+- **Features** (link at the top): switch sound and Wi-Fi on or off. The change takes effect when the unit restarts,
+  which a button on the page does. What is switched off says so on its own page.
 - **Wi-Fi** (link at the top): configure virtual open access points by SSID. The
   networks appear in SYNC scans on 2.4 GHz channel 1. To put the unit on the internet through an open access
   point (no passphrase), connect on the SYNC screen: Settings › Wi-Fi › View available networks, then tap the
@@ -146,16 +151,25 @@ for a factory-fresh unit; the next start sets it up again (see "First start").
 
 ### Adding navigation maps
 
-The navigation app needs the map update that matches the unit. synemu3 was developed with the Europe map
-update 3.2.25342: map packages `1U5T-14G421-BAN` to `-BJN` and voice packages `4U5T-14G422-BAN`, `-BCN`,
-`-BDN`. Put the downloaded `.TAR.GZ` packages in one folder, stop the emulator, and run:
+Navigation is off until you add maps; the unit then has no Navigation tab. It needs the map update that matches the
+unit. synemu3 was developed with the Europe map update 3.2.25342: map packages `1U5T-14G421-BAN` to `-BJN`, voice
+packages `4U5T-14G422-BAN`, `-BCN`, `-BDN`, and the licence `1U5T-14G424-BR`. Put the downloaded `.TAR.GZ` packages in
+one folder, stop the unit, and run:
 
 ```bash
-python3 tools/emmc_grow.py build ~/Downloads/maps
+./setup-navigation.sh
 ```
 
-This grows the virtual eMMC to 64 GiB and adds each map and voice image as its own partition (`out/maps.qcow2`,
-about 40 GB on disk for Europe). The unit's state starts fresh afterwards, so the next start sets it up again.
+On Windows, double-click `sync3-setup-navigation.bat`. It asks for the folder and for the map licence (found by itself
+when its package is in the same folder; Enter skips it), checks every package, and then
+
+- grows the virtual eMMC to 64 GiB and adds each map and voice image as its own partition (`out/maps.qcow2`, about
+  41 GB on disk for Europe),
+- installs the licence where the unit's own installer keeps it,
+- switches navigation on in the AsBuilt.
+
+The unit keeps its settings. Run it again to switch navigation off and on, or to replace the maps. Set a position
+under Location in the web interface, otherwise the map has nothing to show.
 
 ## What works
 
@@ -184,7 +198,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | GPS | ✅ Works | Library replacement: `libagnss` gives the navigation app the position from the web interface. The TI WiLink GNSS chip isn't emulated. |
 | Gyro and accelerometer (dead reckoning) | ✅ Works (car at rest) | Board model: I²C devices that answer like an L3G-type gyro and an ADXL345-type accelerometer, reporting no motion |
 | Door switch (GPIO) | ✅ Works | Board model: GPIO banks; the host sets the door pin |
-| Navigation and maps | ⚠️ Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`tools/emmc_grow.py`). Full-screen navigation can't be opened yet (see Limitations). |
+| Navigation and maps | ⚠️ Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`setup_navigation.py`). |
 | Radio (FM, DAB) | ⚠️ Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | ✅ Works | Stand-in: the car's clock CAN message, from your computer's time |
 | Sound from the unit and microphone | ✅ Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
@@ -201,9 +215,8 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
   button, so voice commands can't be started. A USB stick is
   read from a copy: what the unit writes to it is not saved back to your zip. Wi-Fi
   connects only to open access points.
-- Navigation maps are experimental. `tools/emmc_grow.py build DIR` adds map and voice packages (from the
-  matching map update) to the virtual eMMC, but the map licence is not set up automatically. The map shows on
-  the home screen, but switching screens (Navigation, Audio) often stalls on a new unit.
+- Navigation needs about 41 GB of map files that you supply. The map and the full-screen navigation work; route
+  guidance has not been tested.
 - The emulated unit is slower than a real one while it boots.
 
 ## Files
@@ -226,6 +239,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 ## Troubleshooting
 
 - **Black screen on the first start:** that is the setup boot; wait for the automatic restart (see "First start").
+  The web interface shows its progress under Status.
 - **Nothing happens / the screen stays black later:** look at `out/logs/console.log` (unit), `out/logs/glhost.log`
   (graphics) and `out/logs/vmcu.log` (car link). `./stop.sh --hard && ./start.sh` restarts everything.
 - **"checksum does not match":** the package is not one of the supported versions, or the download is damaged.

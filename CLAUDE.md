@@ -35,6 +35,8 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
 | `firstboot.py` | follows a new unit through its set-up (used by `start.sh` and `synemu.py`) |
+| `features.py` | sound, Wi-Fi, navigation on/off (`config/features.json`); first-launch menu |
+| `setup_navigation.py` | asks for maps and licence, adds them (`tools/emmc_grow.py`), switches navigation on |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
@@ -118,6 +120,11 @@ Pick the lowest layer that is still simple, in this order:
   forwarded by user networking; test with TCP.
 - The FW status block must carry the per-link TX thresholds (bytes 0xe0..0xe6). Left at zero, the driver lets
   every link queue zero packets and never transmits a data or management frame.
+- QEMU asks the model synchronously from a vCPU, holding the BQL: while it waits, the whole unit stands still, and a
+  stall of some 20 s makes the eMMC driver exit (then `/dev/hd0` is gone, nothing more can be started, "cannot
+  execute" fills the console, the VMCU link never comes up). Windows needs care: `qemu_set_fd_handler()` makes the
+  socket non-blocking, QEMU's `socket()` returns a C file descriptor (close it with `close()`, never `closesocket()`),
+  and a refused local connection takes 2 s. Up to v0.2 all three went wrong, and Wi-Fi froze many boots there.
 - The driver's interrupt and timer pulses run at priority 21. During boot the HMI (30), the eMMC driver working
   for it, and `SS_SCM_IPC` (60) keep both emulated CPUs busy, so that thread can wait more than 15 s, the driver's
   stock command timeout. It then resets the chip, often several times ("Recovery already in progress, run
@@ -231,6 +238,20 @@ Pick the lowest layer that is still simple, in this order:
   nothing from the launcher (HMI, Wi-Fi manager) starts. Copy the file back from `out/emmc.qcow2` (patched copy)
   through the shell.
 - `ls`, `grep` and most tools live in `/fs/mp/bin`, not `/bin`; a missing `/bin/ls` is normal.
+
+### Features (`features.py`)
+
+- Read at every start. `run.py` rebuilds the boot image when `tools/build_ifs.py`, the guest libraries or the sound
+  switch changed (`build_ifs.py --if-needed`, about 1 s) and writes what the unit started with to `out/features.run`;
+  the web pages compare that with the current choice.
+- Sound off: the three `io-audio` commands in the boot script name a program that does not exist, and their waits are
+  zero. Wi-Fi off: no `wilink.py`, no netdevs; the stock driver finds no chip and gives up quietly.
+- Navigation off: DE00 byte 5 bits 2-1 = 0 (OID 53) in `web/asbuilt.py` `de_bytes()`, which `vmcu.py` and
+  `tools/oidcache.py` both use. Without maps it is always off: the HMI would only say "Navigation malfunction".
+- Cost on a fast Mac is small (a few percent of CPU for sound plus Wi-Fi); the shutdown gets shorter without sound.
+- `emmc_grow.attach()` grows `state.qcow2` before rebasing it onto `maps.qcow2`. In the other order qemu-img fills the new
+  part with zeros and hides the maps. DPS (the last MiB: OID cache, licence text at end - 0xFD200) moves along.
+- `qemu-io` splits its command at spaces and has no quoting: give it bare file names and set the working directory.
 
 ## Supporting another firmware version
 

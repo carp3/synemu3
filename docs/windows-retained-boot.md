@@ -2,6 +2,11 @@
 
 **Result.** One guest CPU with fixed instruction pacing let the IPC worker keep up and SYNC reach its menus on this Windows machine. Power-off and retained restart worked. Menu response is still slow and link resets still occur. The workaround is opt-in.
 
+> **Since v0.3** the cause of most of these stalls is fixed for all modes: the unit splits long messages and the
+> emulator now joins the parts (`Deframer` in `vmcu.py`), and the retry described below works without this option. The
+> launcher waits for the unit's own signals instead of the fixed settling times in the table. Paced mode stays available
+> for very slow PCs; this page describes it as measured on `77d4396`.
+
 ## Reproduce on Windows
 
 Base `77d4396`. The test machine used an Intel Core i7-920, GeForce GTX 1080 and SYNC 3.4.26057. Use an isolated Windows package built from this branch with your own supported firmware. Keep the original installation and disk chain separate. Run one instance at a time.
