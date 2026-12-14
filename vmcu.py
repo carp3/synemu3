@@ -288,9 +288,9 @@ def main():
     def send(p, quiet=False):
         p = bytes(p); p += csum(p); s.sendall(b'\0' + zpe_encode(p) + b'\0')
         if not quiet: print(f'[vmcu] {time.time()-t0:7.2f} tx {p.hex(" ")}', flush=True)
-    # which QEMU run this is: its socket's inode (Windows, TCP: the boot stub run.py writes at every start)
-    qemu_id = lambda: (os.stat(os.path.join(here, 'out', 'stub.bin')).st_mtime_ns if hostipc.WINDOWS
-                       else os.stat(hostipc.path('vmcu')).st_ino)
+    # which QEMU run this is: the boot stub run.py writes at every start (not the socket's inode: Linux hands a
+    # new socket the inode of the one just removed, and a new unit then took over the old run's link state)
+    qemu_id = lambda: os.stat(os.path.join(here, 'out', 'stub.bin')).st_mtime_ns
     def connect():
         while True:
             try: c = hostipc.connect('vmcu'); print('[vmcu] connected', flush=True); return c
@@ -303,7 +303,7 @@ def main():
     lpath = os.path.join(here, 'out', 'vmcu_link.json')
     try:
         ls = json.load(open(lpath))
-        if ls.get('sock') == qemu_id():     # same QEMU (socket inode) only
+        if ls.get('sock') == qemu_id():     # same QEMU run only
             link_up = ls['link']; subscribed = set(ls['sub'])
             txseq = {int(k): v for k, v in ls['txseq'].items()}; pm_sent[0] = True; grant_at = time.time()
             print(f'[vmcu] resumed link state: {len(subscribed)} subscriptions', flush=True)
