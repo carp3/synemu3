@@ -38,7 +38,7 @@ Only use firmware you have the right to use.
 
 ## Requirements
 
-- macOS 13 or newer, Apple silicon or Intel (Linux support is planned)
+- macOS 13 or newer, Apple silicon or Intel, or Linux (see below)
 - 8 GB of memory, about 12 GB of free disk space
 - Xcode command line tools (`xcode-select --install`), Python 3.8 or newer, [Homebrew](https://brew.sh)
 - Homebrew packages `glib pixman dtc pkgconf ninja lld`. The installer checks for them and offers to install
@@ -55,6 +55,25 @@ the macOS version; the welcome animation uses the H.264 decoder built into Windo
 
 If the unit still stalls during startup on a very slow PC, there is an [opt-in paced mode](docs/windows-retained-boot.md)
 (slower, one CPU).
+
+### Linux
+
+Tested on Ubuntu 22.04 and 24.04 (x86-64); other distributions need the equivalent packages. `./install.sh` checks for them
+and offers to install the missing ones with `apt-get`:
+
+```bash
+sudo apt-get install python3-venv curl patch gcc clang lld ninja-build pkg-config libglib2.0-dev libpixman-1-dev \
+  libslirp-dev libpulse-dev libgl-dev libx11-dev freeglut3-dev xvfb
+```
+
+plus FFmpeg's libavcodec for the welcome animation (`libavcodec58` or newer, for example `libavcodec60` on Ubuntu
+24.04; loaded at run time, without it the animation is skipped).
+
+The renderer draws with the host's OpenGL through GLX. On a desktop the unit's screen opens in its own window, where
+the mouse or a touch screen works as the unit's touch screen (`GLHOST_SHOW=0 ./start.sh` leaves the window out).
+Without a desktop (a server, an SSH session) `glhost.sh` starts a virtual X server (Xvfb) itself; you then see the
+screen in the web interface. Sound goes through PulseAudio (or PipeWire's PulseAudio service). Keep the folder on a
+fast disk: on a USB stick the unit waits for its disk and may not shut down in time.
 
 ## Installing
 
@@ -188,7 +207,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Display and graphics (Qt Quick, OpenGL ES 2.0) | ✅ Works | Library replacement: `libscreen`, `libEGL` and `libGLESv2` send OpenGL ES calls through shared memory to `bin/glhost`, which draws them with your GPU. Several apps (HMI, map) are composed by window order. There is no PowerVR GPU model. |
 | Touch screen | ✅ Works | Host renderer, then the Screen library replacement. The touch goes to the window under the finger. |
 | Display link (serializer, panel detection) | ⚠️ Faked | Board model I²C register presets, and a patch in `disp_rsrmgr` that reports the panel as connected |
-| Welcome animation, H.264 video | ✅ Works | Library replacement: `libdce` sends video to the host, which decodes it (VideoToolbox on macOS). `libmemmgr` replaces the TILER memory manager. |
+| Welcome animation, H.264 video | ✅ Works | Library replacement: `libdce` sends video to the host, which decodes it (VideoToolbox on macOS, Media Foundation on Windows, FFmpeg's libavcodec on Linux). `libmemmgr` replaces the TILER memory manager. |
 | Vehicle micro (VMCU): power, ignition, doors, wake/sleep | ✅ Works | Stand-in: `vmcu.py` speaks the unit's UART protocol (link setup, credits, power ports) |
 | CAN bus (car signals, clock, gear, speed) | ✅ Works | Stand-in: CAN messages travel over the VMCU link, as on a real unit. `vmcu.py` models the car and sends the frames the unit subscribes to. |
 | Instrument cluster | ⚠️ Partly | Stand-in: the unit's cluster messages (navigation, media, phone) are received and shown on the CAN page |
@@ -200,7 +219,7 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 | Navigation and maps | ⚠️ Works (with maps) | Original app, enabled by the AsBuilt (EU, navigation). Map and voice packages are added as extra eMMC partitions (`setup_navigation.py`). |
 | Radio (FM, DAB) | ⚠️ Demo | Stand-in: the car's audio head unit is played by `vmcu.py` on CAN, with two demo stations. The sound plays in your browser. |
 | Clock | ✅ Works | Stand-in: the car's clock CAN message, from your computer's time |
-| Sound from the unit and microphone | ✅ Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
+| Sound from the unit and microphone | ✅ Works (tested: USB music, all three audio ports) | Board model: the three McBSP audio ports with the system DMA that feeds them, played and recorded through QEMU's audio backend (Core Audio on macOS, PulseAudio on Linux). The stock QNX `io-audio` driver runs unchanged. The codec and the car's amplifier aren't emulated: volume is your computer's. |
 | Wi-Fi | ⚠️ Internet through an open access point, connected from the SYNC screen | Chip model: `wilink.py` answers the stock QNX WiLink 8 driver over the emulated SDIO link and bridges the station's frames to QEMU's user network. Scans list the access points configured on the Wi-Fi page. Binary patch: the driver waits 64 s instead of 15 s for a firmware command, so a busy emulated boot doesn't make it reset the chip. |
 | Bluetooth and phone | ❌ Missing | |
 | USB flash drive (media) | ✅ Works | Board model: QEMU's DWC3/xHCI controller in the OMAP5 layout, with fixes in QEMU's xHCI for the stock QNX driver (register layout, command ring cycle bit, control transfers queued one stage at a time). The web interface turns a zip into a FAT32 image (`tools/usbdisk.py`) and plugs it in as a `usb-storage` device. |
