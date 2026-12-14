@@ -39,7 +39,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `setup_navigation.py` | asks for maps and licence, adds them (`tools/emmc_grow.py`), switches navigation on |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
-| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI and xHCI fixes |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI, xHCI and tick timer fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
@@ -102,6 +102,11 @@ Pick the lowest layer that is still simple, in this order:
   This works when it was missing from the start (its queued start message is still there). Killed after the link had
   come up, a new copy idles forever: whoever tells it to set the link up does so once, and neither a teardown nor a
   setup request from the VMCU side wakes it. Then only a restart of the unit helps.
+- Link silent for good, `SS_SCM_IPC` gone, no crash dump, exit status 137: the QNX kernel killed it. It owns timers of
+  2 and 3 ms. QNX moves the tick compare register forward by 1 ms per interrupt, so after a pause of the host all
+  missed ticks came back to back and their timer events piled up. A pause of 0.2 s was enough, and a busy PC does that
+  often. The QEMU patch (`target/arm/helper.c`) leaves 1 ms after every 20 overdue ticks. To reproduce:
+  `OMAP5_TICK_BURST=0`, then stop and continue the QEMU process (`kill -STOP`, `kill -CONT`) a few times.
 - Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
   shows live traffic (`out/can_state.json`).
 

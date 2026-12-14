@@ -2385,3 +2385,95 @@
 +        }
 +    }
 +}
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -1371,8 +1371,59 @@
+     };
+ 
+     gicv5_update_ppi_state(env, timeridx_to_ppi[timeridx], level);
++}
++
++static uint64_t gt_indirect_access_timer_offset(CPUARMState *env, int timeridx);
++
++/*
++ * synemu3: space out overdue ticks. QNX moves CVAL forward by one tick (1 ms) per interrupt. After a pause of the
++ * host (a busy PC takes the CPU away for some 100 ms) all missed ticks are overdue, and each write of CVAL raises
++ * the next interrupt at once. Hundreds of them run back to back, with no chance for the kernel to deliver the timer
++ * events they queue. It then kills a process that owns fast timers (SIGKILL without a sender): SS_SCM_IPC, with
++ * timers of 2 and 3 ms, so the link to the vehicle micro was gone for good. Real hardware never does this.
++ * So after GT_BURST overdue ticks in a row the interrupt stays low for GT_GAP_NS. Time still catches up quickly.
++ */
++#define GT_BURST 20
++#define GT_GAP_NS 1000000
++static struct { unsigned burst; int64_t hold; } gt_space[8][NUM_GTIMERS];
++
++/* OMAP5_TICK_BURST=0 switches this off (to reproduce the fault) */
++static unsigned gt_burst(void)
++{
++    static int burst = -1;
++
++    if (burst < 0) {
++        const char *e = getenv("OMAP5_TICK_BURST");
++        burst = e ? atoi(e) : GT_BURST;
++    }
++    return burst ? burst : UINT_MAX;
++}
++
++static bool gt_held(ARMCPU *cpu, int timeridx)
++{
++    unsigned n = CPU(cpu)->cpu_index;
++
++    return n < ARRAY_SIZE(gt_space) &&
++           gt_space[n][timeridx].hold > qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+ }
+ 
++static void gt_count_overdue(ARMCPU *cpu, int timeridx)
++{
++    unsigned n = CPU(cpu)->cpu_index;
++    uint64_t count = gt_get_countervalue(&cpu->env) -
++                     gt_indirect_access_timer_offset(&cpu->env, timeridx);
++
++    if (n >= ARRAY_SIZE(gt_space)) {
++        return;
++    }
++    if (count < cpu->env.cp15.c14_timer[timeridx].cval) {
++        gt_space[n][timeridx].burst = 0;
++    } else if (++gt_space[n][timeridx].burst >= gt_burst()) {
++        gt_space[n][timeridx].burst = 0;
++        gt_space[n][timeridx].hold = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + GT_GAP_NS;
++    }
++}
++
+ static void gt_update_irq(ARMCPU *cpu, int timeridx)
+ {
+     CPUARMState *env = &cpu->env;
+@@ -1388,6 +1439,10 @@
+     if ((ss == ARMSS_Root || ss == ARMSS_Realm) &&
+         ((timeridx == GTIMER_VIRT && (cnthctl & R_CNTHCTL_CNTVMASK_MASK)) ||
+          (timeridx == GTIMER_PHYS && (cnthctl & R_CNTHCTL_CNTPMASK_MASK)))) {
++        irqstate = 0;
++    }
++
++    if (gt_held(cpu, timeridx)) {
+         irqstate = 0;
+     }
+ 
+@@ -1545,7 +1600,9 @@
+          * set the timer for as far in the future as possible. When the
+          * timer expires we will reset the timer for any remaining period.
+          */
+-        if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
++        if (istatus && gt_held(cpu, timeridx)) {
++            timer_mod_ns(cpu->gt_timer[timeridx], gt_space[CPU(cpu)->cpu_index][timeridx].hold);
++        } else if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
+             timer_mod_ns(cpu->gt_timer[timeridx], INT64_MAX);
+         } else {
+             timer_mod(cpu->gt_timer[timeridx], nexttick);
+@@ -1586,6 +1643,7 @@
+ {
+     trace_arm_gt_cval_write(timeridx, value);
+     env->cp15.c14_timer[timeridx].cval = value;
++    gt_count_overdue(env_archcpu(env), timeridx);
+     gt_recalc_timer(env_archcpu(env), timeridx);
+ }
+ 
