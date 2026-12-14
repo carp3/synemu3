@@ -93,7 +93,9 @@ Pick the lowest layer that is still simple, in this order:
   encoded (`Deframer` in `vmcu.py`). Frames used to be dropped here (`BADSUM`, short frames): the long AsBuilt
   request among them, which broke the link and lost the power-off message. The slower the PC, the more often. With
   the joining, `BADSUM` and `incomplete frame` lines are a bug, not normal. QEMU's UART does not lose bytes
-  (checked with counters). A shutdown also ends after 45 s of silence from the unit.
+  (checked with counters). The checksum is a plain sum: the first part of a cut frame can pass for a complete one
+  (`98 7e 03 | 19 01`), so `Deframer` also tries a continuation on the last complete frames, and no bad message may
+  raise out of the main loop: without `vmcu.py` the unit is cut off. A shutdown also ends after 45 s of silence from the unit.
 - `SS_SCM_IPC`, the unit's side of the link, is started once, by `launch_ComPackage.sh` in the boot image, and is
   not restarted when it exits. On some boots it was missing and the link stayed silent for good (no bytes in
   `uart1.log`). A watchdog added by `tools/build_ifs.py` starts it again until it has stayed up for 30 s.
@@ -218,6 +220,9 @@ Pick the lowest layer that is still simple, in this order:
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
   the shell. Read the disk from the host instead (`qemu-img convert` with a `json:` raw offset; add `-U` while
   QEMU runs).
+- QEMU must end by its own `quit` (or SIGTERM on macOS): killed, it loses qcow2 metadata it holds in memory, and the unit
+  finds "Corrupted file system" at the next start. The monitor serves one client at a time, so a tool that keeps it open
+  blocks the power-off. `synemu.py` `quit_qemu()` tries for 20 s before it kills.
 - QEMU monitor: `python3 mon.py "info registers"`. Trace events (for example `trace-event sdcard_read_block on`)
   print to `out/qemu.out`, and show which disk offsets the guest really reads. Guest debugging:
   `python3 mon.py "gdbserver tcp::1234"`.
