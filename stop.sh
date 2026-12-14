@@ -34,7 +34,7 @@ if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
   fi
 fi
 pkill -f "$QEMU_PAT"; pkill -f "$GL_PAT"; pkill -f "$VMCU_PAT"; pkill -f "$WL_PAT"; sleep 2
-# A new unit keeps its state only after a clean power-off (vmcu.py then removes out/state.new): a first boot cut
-# short leaves /fs/rwdata half set up and the unit black at every later start.
+# A new unit keeps its state only once it has run for a while (firstboot.py settle) or after a clean power-off (vmcu.py);
+# both remove out/state.new. A first boot cut short leaves /fs/rwdata half set up and the unit black at every later start.
 if [[ -f out/state.new ]]; then rm -f out/state.qcow2 out/state.new; echo "first boot was cut short: the next start begins anew"; fi
 echo stopped

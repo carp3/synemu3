@@ -51,8 +51,9 @@ def kill(pid):
 
 
 def discard_new(hard):
-    """A new unit (run.py wrote out/state.new) keeps its state only once it has powered off gracefully: a first boot
-    cut short leaves /fs/rwdata half set up, and the unit then stays black at every later start."""
+    """A new unit (run.py wrote out/state.new) keeps its state only once it has run for a while (firstboot.py settle) or
+    has powered off gracefully: a first boot cut short leaves /fs/rwdata half set up, and the unit then stays black at
+    every later start."""
     new = os.path.join(OUT, 'state.new')
     if not os.path.exists(new): return
     if hard:
@@ -145,31 +146,25 @@ def start(vmcu_args):
     spawn('vmcu', [PY, '-u', os.path.join(ROOT, 'vmcu.py')] + vmcu_args)
     print('started')
     if new_unit and not os.environ.get('SYNEMU_NO_FIRSTBOOT'):
-        print('New unit: it boots once to set itself up, then restarts by itself. The HMI appears after that restart.')
+        print('New unit: its first start takes longer. The web interface shows when it is ready.')
         spawn('firstboot', [PY, '-u', os.path.abspath(__file__), 'firstboot'] + vmcu_args,
               dict(os.environ, FIRSTBOOT_LOGPOS=str(logpos)))
 
 
 def first_boot(vmcu_args):
-    """set a new unit up (firstboot.py says how and why; start.sh does the same)"""
+    """follow a new unit's first boot (firstboot.py says how and why; start.sh does the same)"""
     os.environ['SYNEMU_NO_FIRSTBOOT'] = '1'                  # the starts below are followed here
     for n in (1, 2, 3):
-        firstboot.say(f'setting up the new unit (try {n} of 3); it restarts by itself when done')
-        r = firstboot.setup()
-        if r == firstboot.STOPPED: return firstboot.say()
-        stop(hard=r != firstboot.DONE)                       # clean power-off keeps the state, otherwise it is discarded
-        if r == firstboot.DONE and os.path.exists(os.path.join(OUT, 'state.qcow2')): break
-        if n == 3:
-            return firstboot.say('The unit could not be set up (3 tries). It is off and unchanged; start it to try again. '
-                                 'Logs: ' + os.path.join(OUT, 'logs'))
-        start(vmcu_args)
-    for again in (True, False):
-        start(vmcu_args)
-        firstboot.say('set up: the unit is starting')
-        r = firstboot.screen()
-        if r != firstboot.FAILED: return firstboot.say()
-        if again: stop()
-    firstboot.say('The unit is set up but its screen stays black. Logs: ' + os.path.join(OUT, 'logs'))
+        firstboot.say(f'setting up the new unit (try {n} of 3); its screen appears when it is done')
+        t0 = time.time(); r = firstboot.setup()
+        if r != firstboot.FAILED:
+            firstboot.say()
+            if r == firstboot.DONE: print('the unit is ready', flush=True); firstboot.settle(time.time() - t0)
+            return
+        stop(hard=True)                                      # discards the state of a new unit
+        if n < 3: start(vmcu_args)
+    firstboot.say('The unit could not be set up (3 tries). It is off and unchanged; start it to try again. '
+                  'Logs: ' + os.path.join(OUT, 'logs'))
 
 
 def main():

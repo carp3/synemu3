@@ -25,7 +25,7 @@ For a new unit pass the local firmware package as the first argument. For a reta
 | Setting | Standard | Paced Windows |
 |---|---|---|
 | QEMU | `-smp 2 -accel tcg,thread=multi` | `-smp 1 -accel tcg,thread=single -icount shift=3,sleep=on` |
-| First boot settling after HMI detection | 90 s | 360 s |
+| First boot settling once the unit is ready | 90 s | 360 s |
 | VMCU shutdown fallback | 300 s | 1,200 s |
 | Launcher stop timeout | 300 s | 1,230 s |
 

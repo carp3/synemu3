@@ -48,8 +48,7 @@ Only use firmware you have the right to use.
 
 A ready-made package for 64-bit Windows 10/11 is attached to the GitHub release (`synemu3-windows.zip`): QEMU, the
 renderer and Python are included, nothing to install. Unzip it, then drag your firmware package onto
-`sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes), boots it once to set it up and
-restarts it by itself; later starts just run
+`sync3-start.bat`. The first start prepares the unit in `data\` (a few minutes) and starts it; later starts just run
 `sync3-start.bat`, which starts the unit and opens the web interface in your browser. Ctrl+C in its window, or
 `sync3-stop.bat`, shuts the unit down. The program itself lives in `app\`. The package is built by GitHub Actions (`.github/workflows/windows.yml`) and has not been tested as much as
 the macOS version; the welcome animation uses the H.264 decoder built into Windows (Windows "N" editions need the free Media Feature Pack).
@@ -91,11 +90,10 @@ rebuild the images.
 unit.
 
 **First start:** you are asked what the unit should have (sound, Wi-Fi: arrow keys, Space, Enter). Then a new unit
-sets itself up on its first boot, during which the screen stays black. `start.sh` (and `sync3-start.bat` on Windows)
-watches that boot, shuts the unit down properly once it is done and starts it again by itself; the HMI appears after
-that restart (about 5 minutes on a fast Mac, about 10 on a PC, longer on a slow one). If something goes wrong it
-starts over, up to three times, and the web interface shows how far it is. Stopping it during this first boot
-discards the half set-up unit, so the next start begins anew.
+sets itself up on its first boot. `start.sh` (and `sync3-start.bat` on Windows) watches that boot, and the web
+interface shows how far it is; the screen appears after @TIMES@. If something goes wrong
+it starts over, up to three times. Stopping it with a hard stop during its first minutes discards the half set-up
+unit, so the next start begins anew.
 
 **Sound:** what the unit plays comes out of your computer's speakers: USB music, and any prompt or chime, since
 they use the same audio ports. SYNC's own volume control acts on the car's amplifier, which isn't emulated, so set the level on your
@@ -238,9 +236,9 @@ The table lists the parts of a real SYNC 3 unit and how synemu3 provides each on
 
 ## Troubleshooting
 
-- **Black screen on the first start:** that is the setup boot; wait for the automatic restart (see "First start").
-  The web interface shows its progress under Status.
-- **Nothing happens / the screen stays black later:** look at `out/logs/console.log` (unit), `out/logs/glhost.log`
+- **Black screen on the first start:** the unit is still starting (see "First start"). The web interface shows its
+  progress under Status.
+- **Nothing happens / the screen stays black:** look at `out/logs/console.log` (unit), `out/logs/glhost.log`
   (graphics) and `out/logs/vmcu.log` (car link). `./stop.sh --hard && ./start.sh` restarts everything.
 - **"checksum does not match":** the package is not one of the supported versions, or the download is damaged.
 - **`ld.lld` not found:** `brew install lld`.

@@ -215,12 +215,12 @@ Pick the lowest layer that is still simple, in this order:
 - `./start.sh`, `./stop.sh` (graceful, saves state), `./stop.sh --hard`. A new `state.qcow2` gave a black
   first boot (the HMI drew two frames and stopped): the "always refresh AsBuilt" patch kept VS_DiagService from
   publishing its calibration service after the first-boot DE refresh; see the patch after it in `tools/emmc_patch.py`.
-  run.py marks a new unit with `out/state.new`; `firstboot.py` waits until the HMI process runs, the link is up, the
-  AsBuilt has been answered and all that has lasted a while, then start.sh / synemu.py power off cleanly (vmcu.py
-  removes the marker at power-off), start again and wait for the third frame (`eglSwapBuffers 3` in glhost.log; a
-  black boot stops at 2). Three tries, then the unit is left off and new, never half set up. A stop while the marker
-  is still there discards `state.qcow2`. `SYNEMU_NO_FIRSTBOOT=1` skips all this. `out/setup_status` is shown in the
-  web interface.
+  run.py marks a new unit with `out/state.new`; `firstboot.py setup` waits until the HMI has drawn its third frame
+  (`eglSwapBuffers 3` in glhost.log; a black boot stops at 2), the link is up and the AsBuilt has been answered. If
+  that never happens, start.sh / synemu.py start over with a clean unit; after three tries it is left off and new,
+  never half set up. `firstboot.py settle` removes the marker once the unit has stayed ready for a while, vmcu.py does
+  at a clean power-off; a hard stop before that discards `state.qcow2`. Up to v0.3 the set-up ended with an automatic
+  restart. `SYNEMU_NO_FIRSTBOOT=1` skips all this. `out/setup_status` is shown in the web interface.
 - Root shell: `python3 sh.py 'cmd' ...` (UART4). Commands in `/fs/mp/bin` need
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Logs inside the unit: `sloginfo`.
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
@@ -316,6 +316,6 @@ feature table in `README.md`, and say how it is implemented.
 There is no automated test suite. Verify on a running unit:
 
 1. `./install.sh <package>` still runs clean on a fresh clone (no files from `out/` needed).
-2. Boot a new unit to the HMI (the automatic restart), check touch and the web interface, with both firmwares.
+2. Boot a new unit to the HMI, check touch and the web interface, with both firmwares.
 3. `stop.sh` shuts down gracefully ("unit powered off").
 4. Search the diff for personal data and firmware bytes before committing.
