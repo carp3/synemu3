@@ -93,7 +93,7 @@ unit.
 **First start:** you are asked what the unit should have (sound, Wi-Fi: arrow keys, Space, Enter). Then a new unit
 sets itself up on its first boot, during which the screen stays black. `start.sh` (and `sync3-start.bat` on Windows)
 watches that boot, shuts the unit down properly once it is done and starts it again by itself; the HMI appears after
-that restart (about 5 minutes on a fast Mac, 10 to 20 on a PC). If something goes wrong it starts over, up to three
+that restart (about 5 minutes on a fast Mac, about 10 on a PC, longer on a slow one). If something goes wrong it starts over, up to three
 times, and the web interface shows how far it is. Stopping it during this first boot discards the half set-up unit,
 so the next start begins anew.
 
