@@ -61,6 +61,21 @@ def discard_new(hard):
     os.remove(new)
 
 
+def quit_qemu(pid):
+    """Have QEMU end by itself. Killed, it loses disk metadata it still holds in memory, and the unit finds a damaged
+    file system at its next start. Its monitor serves one client at a time: try for a while."""
+    t0 = time.time(); asked = False
+    while alive(pid) and time.time() - t0 < 20:
+        if not asked:
+            try:
+                with hostipc.connect('monitor', 2) as s:
+                    s.sendall(b'quit\n'); asked = True
+                    while s.recv(4096): pass                  # closing early could drop the command
+            except OSError: pass
+        time.sleep(0.5)
+    return not alive(pid)
+
+
 def stop(hard=False, web=False):
     """shut the unit down; web=True also ends the web server (sync3-stop.bat, Ctrl+C). A restart from the web
     interface (start) keeps it running."""
@@ -94,6 +109,7 @@ def stop(hard=False, web=False):
             done = off_at or not up('qemu')
             print(f'unit powered off after {int(time.time() - t0)}s' if done else 'no power-off: hard stop')
             if done: discard_new(False)
+    if up('qemu'): quit_qemu(d['qemu'])
     for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
         if up(n):
             if hostipc.WINDOWS:                          # with its children (run.py waits for QEMU there)
