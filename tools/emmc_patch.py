@@ -41,6 +41,18 @@ PATCHES = [
                         '2c209fe5 cd0100e3'),
      bytes.fromhex('0100a0e3 1eff2fe1 03308fe0 10402de9 021093e7 142f02e3 0040a0e1 022091e7 020b12e3 0600000a'
                    '2c209fe5 cd0100e3')),
+    # The function above returns 1 until a DE update has been done in this boot (1 - this->updated, this+0x3c), not
+    # a DPS validity flag. One of its callers is concludeCalibrationUpdate @0x1212fc, run when the refresh has
+    # finished: only if it returns 0 does it touch $CALDATA_UPDATE_FLAG and call publishCalAvailableNtfy @0x121028,
+    # which creates /fs/tmpfs/VS_DIAG_SERVICE_CONFIG_SHARED_MEM and publishes CalSrv/Availability. On a normal boot
+    # checkAndStartCalibrationUpdate @0x122734 publishes it already, but not on a new unit (BOOT_COUNT=1, DE bytes
+    # in the DPS not yet consistent): there conclude is the only way. With the patch above it never published, so
+    # every reader of the calibration service failed (HMI_AL: "Unable to initialize VSCalServiceInterface,
+    # status -2"), HMI_AL sent no GBL_ThemeData, fordhmi created no QML root: the black first boot.
+    # Here conclude tests the field itself: bl <fn> ; cmp r0,#0 -> ldr r0,[r7,#0x3c] ; cmp r0,#1 (r7 = this).
+    ('diag: publish the calibration service after the first-boot DE refresh',
+     bytes.fromhex('052094e7 033092e7 020b13e3 4400001a f8619fe5 0700a0e1'), bytes.fromhex('abcdffeb 000050e3'),
+     bytes.fromhex('3c0097e5 010050e3')),
 ]
 
 # Wi-Fi driver devnp-ti18xx_omap5.so (inside the UCL-compressed /fs/mp/ifs/second-ifs), cmdMbox_SendCommand
