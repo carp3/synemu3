@@ -67,9 +67,13 @@ Supported firmware packages (APIM software part number, SYNC version), Europe wi
   NU5T-14G381-AE  SYNC 3.4.26057  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AE
   NU5T-14G381-AD  SYNC 3.4.23188  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AD
 
-First start: drag your firmware package (the .tar.gz / .TAR.GZ file) onto sync3-start.bat. It prepares the unit
-(a few minutes), starts it and opens the web interface in your browser. Later starts: double-click sync3-start.bat.
+First start: drag your firmware package (the .tar.gz / .TAR.GZ file) onto sync3-start.bat. You are asked
+about sound and Wi-Fi (arrow keys, Space, Enter). Then the unit is prepared, boots once to set itself up (the screen
+stays black for several minutes) and restarts by itself. The web interface in your browser shows how far it is.
+Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
+Sound and Wi-Fi: "Features" in the web interface.
+Navigation: download the map packages, stop the unit, double-click sync3-setup-navigation.bat.
 
 app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's
 saved state: never share it. Delete data\state.qcow2 for a factory reset.

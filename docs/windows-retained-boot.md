@@ -2,10 +2,10 @@
 
 **Result.** One guest CPU with fixed instruction pacing let the IPC worker keep up and SYNC reach its menus on this Windows machine. Power-off and retained restart worked. Menu response is still slow and link resets still occur. The workaround is opt-in.
 
-> **Since v0.3** the cause of most of these stalls is fixed for all modes: the unit splits long messages and the
-> emulator now joins the parts (`Deframer` in `vmcu.py`), and the retry described below works without this option. The
-> launcher waits for the unit's own signals instead of the fixed settling times in the table. Paced mode stays available
-> for very slow PCs; this page describes it as measured on `77d4396`.
+> **Since v0.3** the causes found for these stalls are fixed in every mode: the emulated Wi-Fi no longer freezes the
+> unit on Windows, interrupted messages on the link are joined (`Deframer` in `vmcu.py`), and the retry described below
+> works without this option. The launcher waits for the unit's own signals instead of the fixed settling times in the
+> table. Paced mode stays available for very slow PCs; this page describes it as measured on `77d4396`.
 
 ## Reproduce on Windows
 
