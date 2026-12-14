@@ -4,7 +4,7 @@
 serial0 (0x48020000, kernel log + /dev/ser1 root shell) -> unix socket out/shell.sock
 serial1 (0x4806c000, /dev/ser3 Ford console)            -> out/logs/console.log
 """
-import argparse, os, struct, subprocess, sys
+import argparse, os, struct, subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
@@ -149,5 +149,49 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-device', f'loader,addr={STUB:#x},cpu-num=0',
        '-drive', f'if=sd,format={"qcow2" if disk.endswith(".qcow2") else "raw"},file={disk}{snap}'] + wifi_network + ['-audiodev', f'{audio_dev},id=snd0'] + a.extra
 print(' '.join(cmd), flush=True)
-if hostipc.WINDOWS: sys.exit(subprocess.call(cmd, env=env))   # no exec on Windows: wait for QEMU
+def ask(line):
+    """a monitor command's answer, or why there is none"""
+    b = b''
+    try:
+        with hostipc.connect('monitor', 5) as s:
+            s.sendall(line.encode() + b'\n')
+            while b.count(b'(qemu)') < 2:
+                d = s.recv(65536)
+                if not d: break
+                b += d
+    except OSError as e: b += repr(e).encode()
+    return b.decode(errors='replace')
+def cpu_seconds(p):
+    """CPU time a child process has used so far (Windows)"""
+    import ctypes
+    c = (ctypes.c_uint64 * 4)(); at = ctypes.addressof(c)
+    ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(p._handle)), *(ctypes.c_void_p(at + 8 * i) for i in range(4)))
+    return (c[2] + c[3]) / 1e7
+def run_watched(tries=3, still=45, idle=0.25):
+    """Run QEMU and wait for it (Windows has no exec). Very rarely the unit stands still there during its start, before
+    the first message on the car link: seen for 1.5 and for 15 minutes, then it went on as if nothing had happened.
+    Before that message a booting unit always keeps QEMU busy (more than one CPU), however slow the PC is. So if QEMU
+    has used less than `idle` CPUs for `still` seconds, note what it was doing (out/logs/stalled-start.log) and, if that
+    did not wake the unit, start QEMU again."""
+    link = logs / 'uart1.log'                                # raw bytes from the unit's side of the car link
+    for n in range(1, tries + 1):
+        try: link.unlink()                                  # QEMU makes it anew
+        except OSError: pass
+        p = subprocess.Popen(cmd, env=env); used = [0.0]
+        while p.poll() is None and not (link.exists() and link.stat().st_size):
+            time.sleep(1); used.append(cpu_seconds(p))
+            if len(used) <= still or used[-1] - used[-1 - still] > idle * still: continue
+            print('[run] the unit stands still', flush=True)
+            with open(logs / 'stalled-start.log', 'a') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + f' standing still after {len(used)} s\n' + '\n'.join(
+                    ask(c) for c in ('info status', 'info registers -a', 'info registers -a', 'info irq')) + '\n')
+            time.sleep(10)
+            if cpu_seconds(p) - used[-1] > 5 or n == tries: used = [cpu_seconds(p)]; continue
+            print(f'[run] starting QEMU again (try {n + 1} of {tries})', flush=True)
+            ask('quit')
+            try: p.wait(10)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
+            break
+        else: return p.wait()
+if hostipc.WINDOWS: sys.exit(run_watched())
 os.execvpe(cmd[0], cmd, env)

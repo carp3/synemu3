@@ -291,10 +291,11 @@ def main():
     # which QEMU run this is: its socket's inode (Windows, TCP: the boot stub run.py writes at every start)
     qemu_id = lambda: (os.stat(os.path.join(here, 'out', 'stub.bin')).st_mtime_ns if hostipc.WINDOWS
                        else os.stat(hostipc.path('vmcu')).st_ino)
-    while True:
-        try: s = hostipc.connect('vmcu'); break
-        except OSError: time.sleep(0.5)
-    print('[vmcu] connected', flush=True)
+    def connect():
+        while True:
+            try: c = hostipc.connect('vmcu'); print('[vmcu] connected', flush=True); return c
+            except OSError: time.sleep(0.5)
+    s = connect()
     asbuilt_at = [0.0]                                     # when the unit's long AsBuilt request was answered (firstboot.py)
     deframer = Deframer(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
     # A restarted VMCU process (development) resumes the live link: the CCPU keeps it up and neither re-handshakes
@@ -422,6 +423,7 @@ def main():
             rxq.put(d)
             if not d: return
     threading.Thread(target=reader, daemon=True).start()
+    heard = link_up                                        # anything from this unit yet?
     while True:
         try: d = rxq.get(timeout=0.1); r = True
         except queue.Empty: r = False
@@ -526,7 +528,11 @@ def main():
             more = rxq.get_nowait()
             if not more: rxq.put(more); break             # end of the link: handled after this batch
             d += more
-        if not d: break
+        if not d:
+            if heard: break
+            s = connect(); t0 = time.time()                # run.py starts a QEMU again whose unit did not begin to boot
+            threading.Thread(target=reader, daemon=True).start(); continue
+        heard = True
         for fr, p in deframer.feed(d):
             key = p[:3] + p[4:-2]
             seen[key] = seen.get(key, 0) + 1
