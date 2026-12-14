@@ -250,13 +250,13 @@ class Deframer:
     request) and then continues it: the rest comes as a frame of its own that starts with 0xD1. The interruption falls
     between two code groups, so the pieces are joined still encoded. Interruptions can nest. Without this the long
     AsBuilt request (470 bytes, interrupted most often, above all on slow PCs) was lost and the link torn down."""
-    def __init__(self): self.buf = bytearray(); self.parts = []; self.joined = 0; self.lost = 0
+    def __init__(self): self.buf = bytearray(); self.parts = []; self.done = []; self.joined = 0; self.lost = 0
     @staticmethod
     def packet(fr):
         """decoded packet with its checksum, or None if the frame is not complete"""
         try: p = zpe_decode(fr)
         except (ValueError, IndexError): return None
-        return p if len(p) >= 4 and csum(p[:-2]) == p[-2:] else None
+        return p if len(p) >= 6 and csum(p[:-2]) == p[-2:] else None    # 4 bytes + checksum: the shortest there is
     def feed(self, data):
         *frames, rest = (bytes(self.buf) + data).split(b'\0')
         self.buf = bytearray(rest)
@@ -264,9 +264,15 @@ class Deframer:
             if not fr: continue
             p = self.packet(fr)
             if p is None and fr[0] == 0xD1:
-                fr = (self.parts.pop() if self.parts else b'') + fr[1:]; p = self.packet(fr)
+                # The first part can pass for a complete frame: the checksum is a plain sum, and the unit counts its
+                # messages up (98 7e 03 | 19 01: sum 0x119, but really message 0x19 of a longer frame). Then the part
+                # that this one continues is among the last complete frames.
+                for part in self.done[::-1] if not self.parts else ():
+                    if (p := self.packet(part + fr[1:])) is not None: fr = part + fr[1:]; break
+                else:
+                    fr = (self.parts.pop() if self.parts else b'') + fr[1:]; p = self.packet(fr)
                 self.joined += p is not None
-            if p is not None: yield fr, p; continue
+            if p is not None: self.done = self.done[-3:] + [fr]; yield fr, p; continue
             self.parts.append(fr)                             # interrupted: the rest is still to come
             if len(self.parts) > 8:
                 self.lost += 1; print('[vmcu] incomplete frame', self.parts.pop(0).hex(' '), flush=True)
@@ -549,7 +555,9 @@ def main():
                 # its TX table filled up with CAN IL requests (243 entries -> low-priority sends such as the AsBuilt
                 # GET_OID_DATA_REQUEST failed with rc 1).
                 send([port << 2 | 2, ((sq + 1) & 0x7f) << 1, 0x00, 0x08])
-                on_data(port, p[2:])
+                try: on_data(port, p[2:])
+                except (IndexError, struct.error) as e:       # cut short: one bad message must not end the link
+                    print(f'[vmcu] bad message on port {port}: {p.hex(" ")} ({e})', flush=True)
                 continue
             ch, typ, seq = kind, p[2], p[3]
             # link control is port 0 only (p[0] == 0x01); port 4 also sends kind-1 type-1 frames (11 00 01 xx, every
