@@ -44,7 +44,7 @@ class Watch:
         now = time.time(); t = s.get('t', 0)
         fresh = t > self.t0 and now - t < 15
         self.seen = self.seen or fresh
-        self.stopped = (now - t > 60) if self.seen else now - self.t0 > 300      # vmcu.py gone: somebody stopped the unit
+        self.stopped = now - (t if self.seen else self.t0) > 300    # vmcu.py gone: somebody stopped the unit (stop ends us itself)
         self.link = fresh and bool(s.get('link')) and now - s.get('last_rx', 0) < 10
         self.asbuilt = fresh and bool(s.get('asbuilt'))
         return self
