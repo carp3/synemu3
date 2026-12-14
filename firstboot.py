@@ -36,15 +36,16 @@ def drew(what):
 
 class Watch:
     """the VMCU stand-in's view of the unit. It writes can_state.json twice a second while it runs."""
-    def __init__(self): self.t0 = time.time(); self.seen = False
+    def __init__(self): self.t0 = self.last = time.time(); self.s = {}
     def read(self):
         try:
-            with open(os.path.join(OUT, 'can_state.json')) as f: s = json.load(f)
-        except (OSError, ValueError): s = {}
-        now = time.time(); t = s.get('t', 0)
+            with open(os.path.join(OUT, 'can_state.json')) as f: self.s = json.load(f)
+        except (OSError, ValueError): pass
+        # A failed read means nothing: on Windows the file can't be opened while vmcu.py replaces it. Keep the last news.
+        s = self.s; now = time.time(); t = s.get('t', 0)
         fresh = t > self.t0 and now - t < 15
-        self.seen = self.seen or fresh
-        self.stopped = now - (t if self.seen else self.t0) > 300    # vmcu.py gone: somebody stopped the unit (stop ends us itself)
+        if fresh: self.last = t
+        self.stopped = now - self.last > 300        # vmcu.py gone: somebody stopped the unit (stop ends us itself)
         self.link = fresh and bool(s.get('link')) and now - s.get('last_rx', 0) < 10
         self.asbuilt = fresh and bool(s.get('asbuilt'))
         return self
