@@ -108,6 +108,7 @@ env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBI
            # I2C slave presets (bus:addr:reg=val): DS90UB925 SERDES on I2C3 @0x15, reg 0x0C General Status:
            # bit0 link detect, bit2 PCLK detect -> display link up
            OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))
+if not FEAT['wifi']: env.pop('OMAP5_WLSOCK')                # no chip model: the board then answers without looking for it
 if a.trace: env['OMAP5_TRACE'] = '1'
 net_help = subprocess.run([a.qemu, '-M', 'none', '-netdev', 'help'], capture_output=True, text=True, check=False)
 netdevs = (net_help.stdout + net_help.stderr).split()
