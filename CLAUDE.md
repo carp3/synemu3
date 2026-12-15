@@ -336,6 +336,10 @@ Pick the lowest layer that is still simple, in this order:
   without FMods).
 - `web/server.py` `mods_install()` runs only with the car link up (the restarts must power off gracefully: a hard stop
   soon after writing `/fs/mp` can lose the file) and not while a new unit is settling.
+- The Mods page asks what is installed through the Files helper (`fmods.installed_files`: a few small files and
+  `/proc/<pid>`, milliseconds), and only falls back to the shell when the helper does not answer. Through the shell
+  that check took minutes on the slow PC, and while a Terminal page held the port it never ran: the page then said
+  the unit was not running although it was.
 - One shell client at a time (`fmods.SHELL`): the unit runs every command it was sent, also those of a client that gave
   up waiting. On the slow Windows PC overlapping status checks piled up in the shell and each took minutes.
 

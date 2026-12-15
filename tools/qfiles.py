@@ -66,13 +66,16 @@ class Client:
             data = self._recv(n)
             if rid == want: return status, data
 
-    def call(self, op, payload=b'', what=''):
+    def call(self, op, payload=b'', what='', timeout=None):
         """one request; raises Error with the unit's reason"""
         with self.lock:
             for attempt in (0, 1):
                 try:
                     self._connect()
-                    status, data = self._reply(self._send(op, payload))
+                    if timeout: self.s.settimeout(timeout)
+                    try: status, data = self._reply(self._send(op, payload))
+                    finally:
+                        if timeout and self.s: self.s.settimeout(self.timeout)
                     break
                 except (OSError, socket.timeout) as e:
                     self.close()
@@ -81,8 +84,8 @@ class Client:
         return data
 
     # ---- operations
-    def ping(self):
-        return self.call(1).decode()
+    def ping(self, timeout=None):
+        return self.call(1, timeout=timeout).decode()
 
     @staticmethod
     def _entries(data):

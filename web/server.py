@@ -194,14 +194,21 @@ def mods_upload(handler, kind):
 
 def mods_state(check=False):
     if check and not MODS['step']:
-        try: MODS['unit'] = fmods.installed(wait=False)
-        except OSError as e:
-            if 'busy' not in str(e): MODS['unit'] = None    # busy: keep the last answer
+        u = fmods.installed_files(FILES)                 # the file pipe: fast, and needs no shell
+        if u is not None: MODS['unit'] = u
+        else:
+            try: MODS['unit'] = fmods.installed(wait=False)
+            except OSError as e:
+                if 'busy' not in str(e): MODS['unit'] = None    # busy (Terminal page open): keep the last answer
     tools = None
     if os.path.exists(mods_zip('tools')):
         try: tools = fmods.tools_info(mods_zip('tools'))
         except ValueError: pass
-    return {'daemon_zip': os.path.exists(mods_zip('daemon')), 'tools_zip': tools, 'unit': MODS['unit'],
+    try:
+        c = json.load(open(os.path.join(OUT, 'can_state.json')))
+        link = bool(c.get('link')) and time.time() - c.get('last_rx', 0) < 10
+    except (OSError, ValueError): link = False
+    return {'daemon_zip': os.path.exists(mods_zip('daemon')), 'tools_zip': tools, 'unit': MODS['unit'], 'link': link,
             'step': MODS['step'], 'error': MODS['error'], 'done': MODS['done'], 'busy': bool(APPLYING[0])}
 
 def mods_install():

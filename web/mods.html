@@ -88,7 +88,8 @@ function show(s) {
   $('#go').disabled = working || s.busy || !todo || (!dOn && !s.daemon_zip) || u === null;
   const el = $('#status'); el.dataset.error = String(!!s.error); el.className = working ? 'spin' : '';
   el.textContent = working ? s.step + '…' : s.error || s.done ||
-    (u === null ? 'The unit is not running (or still starting). Start it and wait until its screen shows.' : '');
+    (u === null ? (s.link ? 'Asking the unit what is installed… (with an older unit and a Terminal page open, close that page)'
+      : 'The unit is not running (or still starting). Start it and wait until its screen shows.') : '');
 }
 async function call(url, body, raw) {
   busy = true;

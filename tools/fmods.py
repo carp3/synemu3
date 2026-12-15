@@ -92,6 +92,34 @@ def _guest(cmds, timeout):
     return r.stdout
 
 
+def installed_files(files):
+    """installed(), read through the Files helper (tools/qfiles.py Client): milliseconds, and the shell stays free.
+    None if the helper cannot say (an older unit, or a daemon started without the PID line)."""
+    import io
+    def text(path):
+        b = io.BytesIO()
+        try: files.read(path, b)
+        except OSError as e:
+            if 'No such' in str(e): return None
+            raise
+        return b.getvalue().decode('latin-1')
+    try:
+        files.ping(timeout=5)                             # a unit without the helper: fall back at once
+        startup = text(STARTUP) or ''
+        daemon = text(DAEMON) is not None and re.search('^' + re.escape(DAEMON) + ' &', startup, re.M) is not None
+        if daemon and PIDF not in startup: return None
+        running = False
+        pid = (text(PIDF) or '').strip()
+        if pid.isdigit():
+            try: files.stat('/proc/' + pid); running = True
+            except OSError as e:
+                if 'No such' not in str(e): raise
+        tools = (text(TOOLS_MARK) or '').split()
+    except OSError:
+        return None
+    return {'daemon': daemon, 'running': running, 'tools': tools[0] if tools else ''}
+
+
 def installed(wait=True):
     """what is on the unit: {'daemon': bool, 'running': bool, 'tools': MODNAME or ''}"""
     out = guest(f'[ -f {DAEMON} ] && grep -q "^{DAEMON} &" {STARTUP} && echo @DAEMON; '
