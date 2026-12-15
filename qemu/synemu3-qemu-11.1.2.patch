@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,911 @@
+@@ -0,0 +1,914 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1187,6 +1187,9 @@
 +    mc->default_ram_size = 1 * GiB;
 +    mc->default_ram_id = "omap5.ram";
 +    mc->max_cpus = 2;
++    /* ARMv7 has no 1 KiB pages. Without this QEMU settles on them before it knows the CPU, and every 4 KiB page of
++     * the guest counts as a "large page": flushing one empties the whole TLB (a quarter of the boot time). */
++    mc->minimum_page_bits = 12;
 +    object_class_property_add_bool(oc, "door-open", door_get, door_set);
 +    mc->default_cpus = 1;
 +}

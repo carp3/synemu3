@@ -40,7 +40,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `.github/workflows/linux.yml` | Linux build check (Ubuntu): QEMU, `glhost` (freeglut, GLX, libavcodec at run time), guest libraries |
-| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI, xHCI and tick timer fixes |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI, xHCI, tick timer and speed fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
@@ -205,6 +205,12 @@ Pick the lowest layer that is still simple, in this order:
   medium change) and remembers whether a card is inserted. Each block-layer call from the card model is a
   coroutine round trip in QEMU's main loop. On Windows hosts that cost kept the main loop busy most of the time,
   and the emulated CPUs waited for its lock, so the boot crawled and the HMI never appeared.
+
+### Speed (TCG)
+
+- Almost all of a start is spent emulating the two ARM cores, one host thread each. More host cores don't help.
+- `mc->minimum_page_bits = 12` in `omap5-uevm.c`: without it QEMU uses 1 KiB pages, and flushing one 4 KiB page of
+  the guest empties the whole TLB. This alone made a start about a quarter shorter.
 
 ### AsBuilt and region
 
