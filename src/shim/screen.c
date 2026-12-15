@@ -287,6 +287,10 @@ void scr_win_geom(sobj_t *o, s32 *g) {
     g[0] = o->set[P_POSITION] ? o->iv[P_POSITION][0] : 0; g[1] = o->set[P_POSITION] ? o->iv[P_POSITION][1] : 0;
     g[2] = o->set[P_ZORDER] ? o->iv[P_ZORDER][0] : 0; g[3] = o->set[P_VISIBLE] ? o->iv[P_VISIBLE][0] : 1;
     g[4] = o->set[P_GLOBAL_ALPHA] ? o->iv[P_GLOBAL_ALPHA][0] : 255;
+    /* An opaque window (format RGBX8888, or transparency NONE) hides what is below it whatever its pixels' alpha:
+       games ported from Direct3D leave junk there. Sent as bit 8 of the global alpha (older hosts clamp it away). */
+    if ((o->set[P_FORMAT] && o->iv[P_FORMAT][0] == 9) || (o->set[P_TRANSPARENCY] && o->iv[P_TRANSPARENCY][0] == 4))
+        g[4] |= 0x100;
     if (t && o->slot) { swin_t *s = &t->w[o->slot - 1]; g[2] = s->zorder; g[3] = s->visible; }
 }
 /* the manager changed a property of a proxy: record it in the table */

@@ -90,21 +90,25 @@ def usb_state():
     try: info = json.load(open(USB_INFO))
     except (OSError, ValueError): info = None
     if info and not os.path.exists(USB_IMG): info = None
-    return {'image': info, 'plugged': usb_plugged()}
+    return {'image': info, 'plugged': usb_plugged(), 'pad': pad_plugged()}
 
 def usb_error(e):
     if isinstance(e, (ConnectionError, FileNotFoundError, TimeoutError)): return f'The unit is not running ({e}).'
     return f'The USB stick could not be changed: {e}'
 
-def usb_eject():
+def usb_eject(pad=True):
     if usb_plugged():
         hmp('device_del usbstick')
         for _ in range(50):                       # the guest acknowledges the removal; the drive goes with it
             if not usb_plugged() and 'usbstick' not in '\n'.join(hmp_all('info block')): break
             time.sleep(0.1)
+    if pad:
+        try: pad_plug()                           # the port is free again
+        except OSError: pass
 
 def usb_insert():
-    usb_eject()
+    usb_eject(pad=False)
+    pad_unplug()                                  # one USB port: the gamepad steps aside
     # QEMU option syntax: a comma in a value is doubled. Monitor syntax: an argument with spaces (the folder may have
     # some) must be a quoted string, with backslashes and quotes escaped.
     path = USB_IMG.replace(',', ',,').replace('\\', '\\\\').replace('"', '\\"')
@@ -112,6 +116,37 @@ def usb_insert():
     if out != 'OK': raise OSError(out or 'drive_add failed')
     out = hmp('device_add usb-storage,drive=usbstick,id=usbstick,removable=on,port=1')
     if out: hmp('drive_del usbstick'); raise OSError(out)
+
+# ---- Gamepad: a USB pad (synemu-pad in the QEMU patch, a "Logitech Dual Action") whose state the Unit page sets
+# from the keyboard. The board has one USB port: the pad is in it whenever the stick is not (run.py plugs it at start).
+PAD = {'sock': None, 'lock': threading.Lock()}
+def pad_plugged():
+    try: return 'ID: pad' in '\n'.join(hmp_all('info usb'))
+    except OSError: return None
+def pad_plug():
+    if pad_plugged() is False and usb_plugged() is False:
+        hmp('device_add synemu-pad,chardev=pad,id=pad,port=1')
+def pad_unplug():
+    if pad_plugged():
+        hmp('device_del pad')
+        for _ in range(50):
+            if not pad_plugged(): break
+            time.sleep(0.1)
+def pad_send(st):
+    """st: x, y, z, rz (0..255, 128 at rest), hat (0..7 clockwise from up, 8 = none), buttons (bit 0 = button 1)"""
+    ax = [max(0, min(255, int(st.get(k, 128)))) for k in ('x', 'y', 'z', 'rz')]
+    hat, b = int(st.get('hat', 8)) & 15, int(st.get('buttons', 0)) & 0xfff
+    frame = bytes([0xa5] + ax + [hat | (b & 15) << 4, b >> 4 & 0xff, 0])
+    with PAD['lock']:
+        for attempt in (0, 1):
+            try:
+                if PAD['sock'] is None: PAD['sock'] = hostipc.connect('pad', 2.0)
+                PAD['sock'].sendall(frame); return
+            except OSError:
+                try: PAD['sock'] and PAD['sock'].close()
+                except OSError: pass
+                PAD['sock'] = None
+                if attempt: raise
 
 def usb_upload(handler, name):
     """Store the uploaded zip, build the image and plug it in."""
@@ -126,7 +161,7 @@ def usb_upload(handler, name):
                 if not d: raise ValueError('Upload interrupted.')
                 f.write(d); n -= len(d)
         with USB_LOCK:
-            usb_eject()                           # the image is replaced: never under a plugged stick
+            usb_eject(pad=False)                         # the image is replaced: never under a plugged stick
             try: st = usbdisk.build(tmp, USB_IMG, os.path.splitext(name)[0][:11] or 'SYNCUSB')
             except (zipfile.BadZipFile, OSError) as e: raise ValueError(f'Not a usable zip file ({e}).')
             st['name'] = name
@@ -210,7 +245,7 @@ def mods_install():
                 say(f'Installing {tools["name"]} {tools["version"]} (from a USB stick)')
                 os.makedirs(USB_DIR, exist_ok=True)
                 with USB_LOCK:
-                    usb_eject()
+                    usb_eject(pad=False)
                     st = usbdisk.build(mods_zip('tools'), USB_IMG, 'FMODSTOOLS'); st['name'] = 'FMods Tools'
                     with open(USB_INFO, 'w') as f: json.dump(st, f)
                     time.sleep(20)                         # the HMI settles; the daemon picks the stick up in 2 s
@@ -788,6 +823,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(mods_state()).encode())
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
+        if u.path == '/api/pad':                          # gamepad state from the Unit page's keyboard mapping
+            if not isinstance(req, dict): return self.send(400, b'{}')
+            try: pad_send(req)
+            except (OSError, ValueError, TypeError) as e: return self.send(503, json.dumps({'error': f'No gamepad ({e}).'}).encode())
+            return self.send(200, b'{}')
         if u.path == '/api/features':                     # {"sound": bool, "wifi": bool}; read at the next start
             ch = {k: req[k] for k in ('sound', 'wifi') if isinstance(req, dict) and isinstance(req.get(k), bool)}
             if not ch: return self.send(400, b'{"error":"Nothing to change."}')

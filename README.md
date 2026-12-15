@@ -97,6 +97,9 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   system partition `/fs/mp` is read-only while the unit runs; the page offers to make it writable until the next
   start. Deleting outside `/fs/tmpfs` and the USB stick asks you to type the name: it can break the unit, and then
   only a new unit helps. Open it on the computer that runs the emulator.
+- **Gamepad:** a USB gamepad in the unit that your keyboard drives from the Unit page (switch it on there; the card
+  lists the keys). Games that read gamepads, such as FMods' Need for Speed: Underground 2, can be played. It shares the
+  one USB port with the stick: while a stick is in, the gamepad is unplugged.
 - **Terminal:** a root shell on the unit (QNX 6.6). Most tools are in `/fs/mp/bin`: start with
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Only pages of the web interface itself can use it.
 
@@ -125,6 +128,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | eMMC storage | ✅ | Board model; your firmware image with a patch layer and the unit's own writes on top; `/fs/images` up to 16 GB |
 | FMods | ✅ | Installer written straight to the unit; mods from the virtual USB stick; the unit's own reboot request restarts it |
 | Root shell | ✅ | Terminal page of the web interface (xterm.js), or `sh.py` |
+| Gamepad | ✅ | A USB HID pad in the board model (it presents itself as a Logitech Dual Action); the Unit page maps keys to it |
 | File access | ✅ | Files page of the web interface, or `tools/qfiles.py`: a shared-memory device in the board model and a helper in the boot image (tens of MB/s) |
 | Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU |
 | Start-up animation (H.264) | ✅ | Decoded on the host (VideoToolbox, Media Foundation or libavcodec) |

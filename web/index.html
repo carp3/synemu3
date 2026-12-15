@@ -61,6 +61,10 @@
   .seg button:disabled { color: #555; cursor: default; }
   .seg.slim { margin-top: 6px; border-style: dashed; } .seg.slim button { padding: 4px 0; font-size: 12px; color: var(--dim); }
   .row { display: flex; justify-content: space-between; gap: 12px; color: var(--dim); margin: 4px 0; }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin-top: 8px; font-size: 12px; color: var(--dim); }
+  .keys kbd { font: 11px ui-monospace, monospace; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; margin-right: 2px; white-space: nowrap; }
+  .keys .hit { color: var(--fg); }
+  details.legend summary { cursor: pointer; color: var(--dim); font-size: 12px; margin-top: 8px; }
   .row b { text-align: right; overflow-wrap: anywhere; color: var(--fg); font-weight: 500; }
   .note { color: var(--dim); font-size: 12px; margin-top: 6px; } .note:empty { display: none; }
   .gps { display: flex; gap: 6px; margin-bottom: 6px; }
@@ -158,6 +162,13 @@
       <div class="seg"><button id="u-pick">Choose zip…</button><button id="u-ins" disabled>Insert</button><button id="u-ej" disabled>Eject</button></div>
       <input type="file" id="u-file" accept=".zip,application/zip" hidden>
       <div class="note" id="u-note"></div>
+    </section>
+    <section>
+      <h2>Gamepad <span class="i" tabindex="0" data-tip="A USB gamepad in the unit (it looks like a Logitech Dual Action, which games know). While it is on, your keyboard drives it from this page: games that read gamepads, such as FMods' Need for Speed, can be played. It shares the USB port with the stick: while a stick is in, the gamepad is unplugged.">i</span>
+        <b class="val" id="p-st">–</b></h2>
+      <div class="seg"><button id="p-off" class="on">Keyboard off</button><button id="p-on">Keyboard → gamepad</button></div>
+      <div class="note" id="p-note"></div>
+      <details class="legend" id="p-legend"><summary>Keys</summary><div class="keys" id="p-keys"></div></details>
     </section>
     <section>
       <h2>Radio <span class="i" tabindex="0" data-tip="The car's radio is a separate unit; the emulator plays its &quot;broadcast&quot; (a track from media/) here while SYNC has the radio source on.">i</span>
@@ -336,6 +347,7 @@ function uShow(st) {
   const im = st.image;
   $('#u-name').textContent = im ? `${im.name} (${im.files} files, ${uSize(im.bytes)})${st.plugged ? ' · inserted' : ''}` : 'none';
   $('#u-ins').disabled = !im || st.plugged !== false; $('#u-ej').disabled = !st.plugged;
+  $('#p-st').textContent = st.pad ? 'plugged in' : st.plugged ? 'out while the stick is in' : st.pad === false ? 'not available (run install.sh)' : '–';
 }
 async function uLoad() { try { uShow(await (await fetch('/api/usb')).json()); } catch (e) {} }
 async function uCall(r, busy) {
@@ -353,6 +365,70 @@ $('#u-file').onchange = () => { const f = $('#u-file').files[0]; if (!f) return;
 $('#u-ins').onclick = () => uCall(post('/api/usb', { action: 'insert' }), 'Inserting…');
 $('#u-ej').onclick = () => uCall(post('/api/usb', { action: 'eject' }), 'Ejecting…');
 uLoad(); setInterval(uLoad, 5000);
+// Gamepad: keys (KeyboardEvent.code, so any keyboard layout) -> the state of the unit's USB pad (/api/pad). Button
+// numbers are the Logitech Dual Action's, as SDL maps them: 1 X, 2 A, 3 B, 4 Y, 5 LB, 6 RB, 7 LT, 8 RT, 9 Back,
+// 10 Start, 11 L3, 12 R3.
+const PAD_KEYS = [
+  [['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'], ['←', '→', '↑', '↓'], 'Left stick (steer, menus)', { stick: 'l' }],
+  [['KeyW'], ['W'], 'RT (gas)', { b: 8 }],
+  [['KeyS'], ['S'], 'LT (brake, reverse)', { b: 7 }],
+  [['Enter'], ['Enter'], 'A (select)', { b: 2 }],
+  [['Backspace'], ['Backspace'], 'B (back)', { b: 3 }],
+  [['Space'], ['Space'], 'X', { b: 1 }],
+  [['ShiftLeft', 'ShiftRight'], ['Shift'], 'Y', { b: 4 }],
+  [['KeyQ'], ['Q'], 'LB', { b: 5 }],
+  [['KeyE'], ['E'], 'RB', { b: 6 }],
+  [['Escape'], ['Esc'], 'Start (pause)', { b: 10 }],
+  [['Tab'], ['Tab'], 'Back', { b: 9 }],
+  [['KeyT', 'KeyF', 'KeyG', 'KeyH'], ['T', 'F', 'G', 'H'], 'D-pad up, left, down, right', { dpad: true }],
+  [['KeyI', 'KeyJ', 'KeyK', 'KeyL'], ['I', 'J', 'K', 'L'], 'Right stick up, left, down, right', { stick: 'r' }],
+  [['KeyC'], ['C'], 'Left stick click (L3)', { b: 11 }],
+  [['KeyV'], ['V'], 'Right stick click (R3)', { b: 12 }],
+];
+const padKey = {};
+PAD_KEYS.forEach((row, i) => row[0].forEach(code => padKey[code] = i));
+$('#p-keys').innerHTML = PAD_KEYS.map((r, i) => `<span id="pk${i}">${r[1].map(k => `<kbd>${k}</kbd>`).join('')}</span><span>${r[2]}</span>`).join('');
+const down = new Set(); let padOn = false, padLast = '', padBusy = false, padAgain = false;
+function padState() {
+  const k = c => down.has(c) ? 1 : 0;
+  let buttons = 0;
+  PAD_KEYS.forEach(r => { if (r[3].b && r[0].some(c => down.has(c))) buttons |= 1 << (r[3].b - 1); });
+  const ax = (neg, pos) => 128 + 127 * (k(pos) - k(neg)) - (k(neg) && !k(pos) ? 1 : 0);
+  const u = k('KeyT'), l = k('KeyF'), d = k('KeyG'), r = k('KeyH');
+  const dirs = { '1000': 0, '1001': 1, '0001': 2, '0011': 3, '0010': 4, '0110': 5, '0100': 6, '1100': 7 };
+  const hat = dirs['' + (u && !d ? 1 : 0) + (l && !r ? 1 : 0) + (d && !u ? 1 : 0) + (r && !l ? 1 : 0)] ?? 8;
+  return { x: ax('ArrowLeft', 'ArrowRight'), y: ax('ArrowUp', 'ArrowDown'), z: ax('KeyJ', 'KeyL'), rz: ax('KeyI', 'KeyK'), hat, buttons };
+}
+async function padSend() {
+  if (padBusy) { padAgain = true; return; }
+  const st = JSON.stringify(padState());
+  if (st === padLast) return;
+  padBusy = true; padLast = st;
+  try { const r = await fetch('/api/pad', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: st });
+        if (!r.ok) $('#p-note').textContent = (await r.json().catch(() => ({}))).error || 'The gamepad did not answer.'; }
+  catch (e) { $('#p-note').textContent = 'The gamepad did not answer.'; }
+  padBusy = false;
+  if (padAgain) { padAgain = false; padSend(); }
+}
+function padLight() { PAD_KEYS.forEach((r, i) => $('#pk' + i).classList.toggle('hit', r[0].some(c => down.has(c)))); }
+function padSet(on) {
+  padOn = on; $('#p-on').classList.toggle('on', on); $('#p-off').classList.toggle('on', !on);
+  if (!on) { down.clear(); padLight(); padSend(); }
+  $('#p-note').textContent = on ? 'Keys go to the gamepad while this page has focus (click the screen if they stop).' : '';
+  if (on) $('#p-legend').open = true;
+}
+$('#p-on').onclick = () => padSet(true);
+$('#p-off').onclick = () => padSet(false);
+addEventListener('keydown', e => {
+  if (!padOn || !(e.code in padKey) || e.target.closest('input, textarea, select')) return;
+  e.preventDefault();
+  if (!down.has(e.code)) { down.add(e.code); padLight(); padSend(); }
+});
+addEventListener('keyup', e => {
+  if (!down.delete(e.code)) return;
+  e.preventDefault(); padLight(); padSend();
+});
+addEventListener('blur', () => { if (down.size) { down.clear(); padLight(); padSend(); } });   // never leave a key held
 // Instrument cluster: LBP packets SYNC sends over CAN display TP (vmcu stand-in -> out/cluster.jsonl -> /api/cluster),
 // rendered like the cluster's centre display: navigation, media, phone. Raw packets stay under "raw".
 const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));

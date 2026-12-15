@@ -107,7 +107,7 @@ def boot_stub(base, entry):
     code += ret0
     return struct.pack('<%dI' % len(code), *code).ljust(512, b'\0')
 (out / 'stub.bin').write_bytes(boot_stub(STUB, IMAGE))
-for n in ('shell', 'vmcu', 'shell2', 'monitor', 'files'): hostipc.clear(n)
+for n in ('shell', 'vmcu', 'shell2', 'monitor', 'files', 'pad'): hostipc.clear(n)
 env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBITS.items()),
            OMAP5_CLRBITS=','.join(f'{k:#x}={v:#x}' for k, v in CLRBITS.items()),
            OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', hostipc.env_addr('glbridge')),
@@ -142,6 +142,9 @@ elif audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
 if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
     env['OMAP5_AUDIO_NOMIC'] = '1'
 # Keep virtual timer delivery regular on Windows hosts where the IPC worker falls behind.
+# The gamepad needs a QEMU built from this checkout's patch (install.sh); an older one starts without it.
+pad = ['-device', 'synemu-pad,chardev=pad,id=pad,port=1'] if b'synemu-pad' in subprocess.run(
+    [a.qemu, '-device', 'help'], capture_output=True).stdout else []
 accel = ['-accel', 'tcg,thread=multi']
 if hostipc.WINDOWS_PACED:
     accel = ['-accel', 'tcg,thread=single', '-icount', 'shift=3,sleep=on']
@@ -153,6 +156,8 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{hostipc.qemu_addr("shell2")},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
        # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
        '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
+       # gamepad the Unit page drives from the keyboard (web/server.py moves it out of the one USB port for the stick)
+       '-chardev', f'socket,id=pad,{hostipc.qemu_addr("pad")},server=on,wait=off', *pad,
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',

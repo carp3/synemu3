@@ -94,7 +94,7 @@ typedef struct {
     GLuint array_buf, element_buf, attr_vbo[16], index_vbo;
     GLuint fbo, color, depth;                    /* window surface */
     int fw, fh;
-    int shown, visible, x, y, w, h, z, alpha;
+    int shown, visible, x, y, w, h, z, alpha, opaque;
     int logged;
 } Client;
 
@@ -505,9 +505,12 @@ static void compose(void)
         float a = (c->alpha < 0 ? 0 : c->alpha > 255 ? 255 : c->alpha) / 255.0f;
         glBindTexture(GL_TEXTURE_2D, c->color);
         if (i == 0) glBlendFunc(GL_ONE, GL_ZERO);
-        else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        else if (c->opaque) {                    /* its pixels' alpha means nothing: only the window's own alpha */
+            glBlendColor(0, 0, 0, a);
+            glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+        } else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-        glColor4f(i ? a : 1, i ? a : 1, i ? a : 1, i ? a : 1);
+        if (c->opaque) glColor4f(1, 1, 1, 1); else glColor4f(i ? a : 1, i ? a : 1, i ? a : 1, i ? a : 1);
         quad(nx(c->x), ny(c->y + c->h), nx(c->x + c->w), ny(c->y),
              0, 0, c->fw ? (float)c->w / c->fw : 1, c->fh ? (float)c->h / c->fh : 1);
     }
@@ -891,13 +894,13 @@ static void read_pixels(const u32 *a)
 static void swap(const u32 *a)
 {
     cl->w = a[0]; cl->h = a[1];
-    cl->x = (int)a[3]; cl->y = (int)a[4]; cl->z = (int)a[5]; cl->visible = (int)a[6]; cl->alpha = (int)a[7];
+    cl->x = (int)a[3]; cl->y = (int)a[4]; cl->z = (int)a[5]; cl->visible = (int)a[6]; cl->alpha = (int)(a[7] & 0x1ff); cl->opaque = (a[7] >> 8) & 1; cl->alpha &= 0xff;
     if (a[8] && a[9]) { disp_w = a[8]; disp_h = a[9]; }
     cl->shown = a[0] && a[1];
     if (cl->shown) surface_size(cl, a[0], a[1]);
     if (cl->logged++ < 3)
-        fprintf(stderr, "[glhost] pid %d: window %ux%u at %d,%d z %d%s, display %dx%d\n", cl->pid, a[0], a[1],
-                cl->x, cl->y, cl->z, cl->visible ? "" : " (hidden)", disp_w, disp_h);
+        fprintf(stderr, "[glhost] pid %d: window %ux%u at %d,%d z %d%s%s, display %dx%d\n", cl->pid, a[0], a[1],
+                cl->x, cl->y, cl->z, cl->visible ? "" : " (hidden)", cl->opaque ? " opaque" : "", disp_w, disp_h);
     glFlush();
     present();
     reply_word(0);

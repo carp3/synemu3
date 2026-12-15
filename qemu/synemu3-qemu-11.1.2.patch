@@ -2578,3 +2578,277 @@
      gt_recalc_timer(env_archcpu(env), timeridx);
  }
  
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -36,6 +36,7 @@
+ # emulated usb devices
+ system_ss.add(when: 'CONFIG_USB_HUB', if_true: files('dev-hub.c'))
+ system_ss.add(when: 'CONFIG_USB_HID', if_true: files('dev-hid.c'))
++system_ss.add(when: 'CONFIG_USB_HID', if_true: files('dev-synemu-pad.c'))   # synemu3: host-driven gamepad
+ system_ss.add(when: 'CONFIG_USB_TABLET_WACOM', if_true: files('dev-wacom.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_CORE', if_true: files('dev-storage.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_BOT', if_true: files('dev-storage-bot.c'))
+--- a/hw/usb/dev-synemu-pad.c
++++ b/hw/usb/dev-synemu-pad.c
+@@ -0,0 +1,261 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * synemu3: a USB gamepad driven from the host. It presents itself as a Logitech Dual Action (046d:c216, a plain HID
++ * pad in SDL's controller database), so games on the unit that read gamepads through SDL (FMods' libSDL3input) know
++ * its layout without any set-up. The web interface turns keys into its state.
++ *
++ * Input report (7 bytes): X, Y, Z (right stick X), Rz (right stick Y), 0..255 with 128 at rest; then the hat in the
++ * low nibble (0 = up, clockwise to 7, 8 = released) and buttons 1-4 in the high nibble; buttons 5-12; a vendor byte.
++ * The chardev ("chardev" property) carries frames of 0xA5 followed by those 7 bytes; the last complete one counts.
++ *   -chardev socket,id=pad,...  then  device_add synemu-pad,chardev=pad,port=2
++ */
++#include "qemu/osdep.h"
++#include "hw/usb/usb.h"
++#include "desc.h"
++#include "qapi/error.h"
++#include "qemu/module.h"
++#include "hw/usb/hid.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/core/qdev-properties-system.h"
++#include "chardev/char-fe.h"
++#include "qom/object.h"
++
++#define REPORT_LEN 7
++
++typedef struct SynemuPad {
++    USBDevice dev;
++    USBEndpoint *intr;
++    CharFrontend chr;
++    uint8_t report[REPORT_LEN];
++    uint8_t frame[REPORT_LEN];
++    int fill;                                   /* -1: waiting for 0xA5 */
++    bool changed;
++} SynemuPad;
++
++#define TYPE_SYNEMU_PAD "synemu-pad"
++OBJECT_DECLARE_SIMPLE_TYPE(SynemuPad, SYNEMU_PAD)
++
++/* The Logitech Dual Action's own report layout */
++static const uint8_t pad_report_desc[] = {
++    0x05, 0x01, 0x09, 0x04, 0xa1, 0x01,                     /* Generic Desktop, Joystick, Application */
++    0xa1, 0x02,                                             /*   Logical */
++    0x75, 0x08, 0x95, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00,   /*     4 x 8 bits, 0..255 */
++    0x35, 0x00, 0x46, 0xff, 0x00,
++    0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35,         /*     X, Y, Z, Rz */
++    0x81, 0x02,
++    0x75, 0x04, 0x95, 0x01, 0x25, 0x07, 0x46, 0x3b, 0x01,   /*     hat: 4 bits, 0..7, 0..315 degrees */
++    0x65, 0x14, 0x09, 0x39, 0x81, 0x42,                     /*     with a null state */
++    0x65, 0x00, 0x75, 0x01, 0x95, 0x0c, 0x25, 0x01, 0x45, 0x01,
++    0x05, 0x09, 0x19, 0x01, 0x29, 0x0c, 0x81, 0x02,         /*     buttons 1-12 */
++    0x06, 0x00, 0xff, 0x75, 0x01, 0x95, 0x08, 0x25, 0x01, 0x45, 0x01,
++    0x09, 0x01, 0x81, 0x02,                                 /*     vendor byte */
++    0xc0,
++    0xc0,
++};
++
++enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIAL };
++static const USBDescStrings pad_strings = {
++    [STR_MANUFACTURER] = "Logitech",
++    [STR_PRODUCT]      = "Logitech Dual Action",
++    [STR_SERIAL]       = "synemu3",
++};
++
++static const USBDescIface pad_iface = {
++    .bInterfaceNumber   = 0,
++    .bNumEndpoints      = 1,
++    .bInterfaceClass    = USB_CLASS_HID,
++    .ndesc              = 1,
++    .descs = (USBDescOther[]) {
++        {
++            .data = (uint8_t[]) {
++                0x09, USB_DT_HID, 0x10, 0x01, 0x00, 0x01, USB_DT_REPORT,
++                sizeof(pad_report_desc), 0,
++            },
++        },
++    },
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress = USB_DIR_IN | 0x01,
++            .bmAttributes     = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize   = 8,
++            .bInterval        = 0x0a,
++        },
++    },
++};
++
++static const USBDescDevice pad_device = {
++    .bcdUSB             = 0x0110,
++    .bMaxPacketSize0    = 8,
++    .bNumConfigurations = 1,
++    .confs = (USBDescConfig[]) {
++        {
++            .bNumInterfaces      = 1,
++            .bConfigurationValue = 1,
++            .bmAttributes        = USB_CFG_ATT_ONE,
++            .bMaxPower           = 50,
++            .nif = 1,
++            .ifs = &pad_iface,
++        },
++    },
++};
++
++static const USBDesc pad_desc = {
++    .id = {
++        .idVendor       = 0x046d,
++        .idProduct      = 0xc216,
++        .bcdDevice      = 0x0300,
++        .iManufacturer  = STR_MANUFACTURER,
++        .iProduct       = STR_PRODUCT,
++        .iSerialNumber  = STR_SERIAL,
++    },
++    .full = &pad_device,
++    .str  = pad_strings,
++};
++
++static void pad_rest(SynemuPad *s)
++{
++    static const uint8_t rest[REPORT_LEN] = { 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x00 };
++    memcpy(s->report, rest, REPORT_LEN);
++    s->changed = true;
++}
++
++static int pad_can_receive(void *opaque)
++{
++    return 64;
++}
++
++static void pad_receive(void *opaque, const uint8_t *buf, int size)
++{
++    SynemuPad *s = opaque;
++    for (int i = 0; i < size; i++) {
++        if (s->fill < 0) {
++            s->fill = buf[i] == 0xa5 ? 0 : -1;
++            continue;
++        }
++        s->frame[s->fill++] = buf[i];
++        if (s->fill == REPORT_LEN) {
++            s->fill = -1;
++            if (memcmp(s->report, s->frame, REPORT_LEN)) {
++                memcpy(s->report, s->frame, REPORT_LEN);
++                s->changed = true;
++                usb_wakeup(s->intr, 0);
++            }
++        }
++    }
++}
++
++static void pad_event(void *opaque, QEMUChrEvent ev)
++{
++    SynemuPad *s = opaque;
++    if (ev == CHR_EVENT_CLOSED) {                /* the web page went away: let go of every key */
++        pad_rest(s);
++        usb_wakeup(s->intr, 0);
++    }
++    s->fill = -1;
++}
++
++static void pad_handle_reset(USBDevice *dev)
++{
++    pad_rest(SYNEMU_PAD(dev));
++}
++
++static void pad_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length,
++                               uint8_t *data)
++{
++    SynemuPad *s = SYNEMU_PAD(dev);
++    if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
++        return;
++    }
++    switch (request) {
++    case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
++        if ((value >> 8) != USB_DT_REPORT) {
++            goto fail;
++        }
++        memcpy(data, pad_report_desc, sizeof(pad_report_desc));
++        p->actual_length = MIN(length, (int)sizeof(pad_report_desc));
++        break;
++    case HID_GET_REPORT:
++        memcpy(data, s->report, REPORT_LEN);
++        p->actual_length = MIN(length, REPORT_LEN);
++        break;
++    case HID_SET_IDLE:
++    case HID_SET_REPORT:
++    case HID_SET_PROTOCOL:
++        break;
++    case HID_GET_IDLE:
++    case HID_GET_PROTOCOL:
++        data[0] = 0;
++        p->actual_length = 1;
++        break;
++    default:
++    fail:
++        p->status = USB_RET_STALL;
++        break;
++    }
++}
++
++static void pad_handle_data(USBDevice *dev, USBPacket *p)
++{
++    SynemuPad *s = SYNEMU_PAD(dev);
++    if (p->pid != USB_TOKEN_IN || p->ep->nr != 1) {
++        p->status = USB_RET_STALL;
++        return;
++    }
++    if (!s->changed) {
++        p->status = USB_RET_NAK;
++        return;
++    }
++    s->changed = false;
++    usb_packet_copy(p, s->report, MIN(p->iov.size, REPORT_LEN));
++}
++
++static void pad_realize(USBDevice *dev, Error **errp)
++{
++    SynemuPad *s = SYNEMU_PAD(dev);
++    dev->usb_desc = &pad_desc;
++    usb_desc_create_serial(dev);
++    usb_desc_init(dev);
++    s->intr = usb_ep_get(dev, USB_TOKEN_IN, 1);
++    s->fill = -1;
++    pad_rest(s);
++    qemu_chr_fe_set_handlers(&s->chr, pad_can_receive, pad_receive, pad_event, NULL, s, NULL, true);
++}
++
++static void pad_unrealize(USBDevice *dev)
++{
++    qemu_chr_fe_deinit(&SYNEMU_PAD(dev)->chr, false);
++}
++
++static const Property pad_properties[] = {
++    DEFINE_PROP_CHR("chardev", SynemuPad, chr),
++};
++
++static void pad_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
++    uc->realize        = pad_realize;
++    uc->unrealize      = pad_unrealize;
++    uc->handle_reset   = pad_handle_reset;
++    uc->handle_control = pad_handle_control;
++    uc->handle_data    = pad_handle_data;
++    uc->handle_attach  = usb_desc_attach;
++    uc->product_desc   = "synemu3 gamepad";
++    device_class_set_props(dc, pad_properties);
++    set_bit(DEVICE_CATEGORY_INPUT, dc->categories);
++}
++
++static const TypeInfo pad_info = {
++    .name          = TYPE_SYNEMU_PAD,
++    .parent        = TYPE_USB_DEVICE,
++    .instance_size = sizeof(SynemuPad),
++    .class_init    = pad_class_init,
++};
++
++static void pad_register_types(void)
++{
++    type_register_static(&pad_info);
++}
++
++type_init(pad_register_types)

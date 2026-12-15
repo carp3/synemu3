@@ -294,6 +294,28 @@ Pick the lowest layer that is still simple, in this order:
 - Creating a file in read-only `/fs/mp` fails with "No such file", not "Read-only"; `server.py` flags it so the page
   offers `mount -uw /fs/mp` (through the shell).
 
+### Gamepad (`synemu-pad`)
+
+- FMods games read gamepads only: FMods Tools runs its own HID server (`/fs/rwdata/dev/my-hid`, `io-hid` with
+  `devh-usb.so`), and its `libSDL3input.so.1` knows pads from SDL's controller database (USB vendor and product ID).
+  Need for Speed: Underground 2 opens an SDL gamepad and has no keyboard path.
+- `hw/usb/dev-synemu-pad.c` in the QEMU patch is a full-speed HID pad that says it is a Logitech Dual Action
+  (046d:c216): 7-byte reports (X, Y, Z, Rz, hat and 12 buttons, a vendor byte), the device's own report descriptor.
+  SDL maps it as b0 X, b1 A, b2 B, b3 Y, b4 LB, b5 RB, b6 LT, b7 RT, b8 Back, b9 Start, b10/b11 stick clicks, hat =
+  D-pad, a0/a1 left stick, a2/a3 right stick. Its state comes over `-chardev socket,id=pad` (`out/pad.sock`): frames of
+  0xA5 plus the 7 bytes; when the connection closes, every key is released.
+- The board's DWC3 has one physical USB port (`p2=1`, `p3=1`; a third xHCI port register would land on the runtime
+  registers at 0x440). `run.py` plugs the pad at start (only if this QEMU has it: `-device help`); `web/server.py`
+  unplugs it for the stick and plugs it back at eject. A hub would put the stick behind a 12 Mbit/s port.
+- Key mapping: `PAD_KEYS` in `web/index.html` (`KeyboardEvent.code`); the card's legend is generated from it.
+
+### Opaque windows
+
+- glhost blends every GL window above the lowest one by its pixels' alpha (premultiplied, like Screen). A window that is
+  opaque on a real unit (Screen format RGBX8888, or transparency NONE) must not be: Need for Speed (a Direct3D port)
+  leaves junk alpha, and the HMI showed through. The shim sends bit 8 of the global alpha in `GB_SWAP` for those, and
+  glhost then uses only the window's own alpha. `glhost.log` marks them "opaque".
+
 ### FMods (`tools/fmods.py`, Mods page)
 
 - No FMods file is in the repository: the user picks the zips from syncdb.fmods.net. The FMods Installer zip must have
