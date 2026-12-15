@@ -135,7 +135,9 @@ def start(vmcu_args):
     try: logpos = os.path.getsize(os.path.join(OUT, 'logs', 'glhost.log'))
     except OSError: logpos = 0
     firstboot.LOGPOS = logpos
-    spawn('glhost', [hostipc.exe(ROOT, 'glhost')], dict(os.environ, GLHOST_SOCK=hostipc.env_addr('glbridge'),
+    # Linux without a display: glhost.sh starts a virtual X server (Xvfb) for it
+    headless = sys.platform.startswith('linux') and not os.environ.get('DISPLAY')
+    spawn('glhost', ['bash', os.path.join(ROOT, 'glhost.sh')] if headless else [hostipc.exe(ROOT, 'glhost')], dict(os.environ, GLHOST_SOCK=hostipc.env_addr('glbridge'),
           GLHOST_FRAME=os.path.join(OUT, 'glctl', 'frame.bin'), GLHOST_CTL=os.path.join(OUT, 'glctl'),
           GLHOST_W='800', GLHOST_H='480'))
     if features.load()['wifi']:

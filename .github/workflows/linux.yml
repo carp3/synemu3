@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Linux build check: QEMU (with the synemu3 patch), glhost and the guest libraries build on Ubuntu with the packages
+# install.sh asks for. Nothing is packaged: a Linux user runs ./install.sh with their firmware.
+name: linux
+on:
+  workflow_dispatch:
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv curl patch gcc clang lld ninja-build pkg-config libglib2.0-dev \
+            libpixman-1-dev libslirp-dev libpulse-dev libgl-dev libx11-dev freeglut3-dev xvfb
+      - uses: actions/cache/restore@v4
+        id: qemu-cache
+        with:
+          path: |
+            build/qemu
+            bin/qemu-*
+          key: qemu-linux-${{ hashFiles('qemu/**') }}
+          restore-keys: qemu-linux-
+      - name: QEMU
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        run: bash qemu/build.sh
+      - uses: actions/cache/save@v4
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/qemu
+            bin/qemu-*
+          key: ${{ steps.qemu-cache.outputs.cache-primary-key }}
+      - name: glhost
+        run: CC=gcc bash src/glhost/build.sh
+      - name: guest libraries
+        run: bash src/shim/build.sh
+      - name: smoke test
+        run: |
+          bin/qemu-system-arm -M help | grep -q omap5-uevm
+          bin/qemu-img --version

@@ -7,7 +7,7 @@
  *  - a platform backend (this interface): decodes one Annex-B access unit and hands back the
  *    decoded picture(s) as NV12, each with the tag of the access unit it came from (so the order a
  *    backend delivers them in does not matter). vdec_vt.c = macOS VideoToolbox, vdec_mf.c = Windows
- *    Media Foundation, vdec_none.c = stub (Linux until an FFmpeg backend exists).
+ *    Media Foundation, vdec_ffmpeg.c = Linux (FFmpeg's libavcodec, loaded at run time), vdec_none.c = stub.
  */
 #ifndef VDEC_H
 #define VDEC_H

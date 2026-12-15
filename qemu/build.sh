@@ -63,8 +63,10 @@ if [[ ! -f $B/build.ninja ]]; then
      --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
      --disable-guest-agent --disable-rust)
 else
-  grep -qx '#define CONFIG_SLIRP 1' "$B/config-host.h" || "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
-  grep -qi "CONFIG_AUDIO_$AUDIO 1" "$B/config-host.h" || "$B/pyvenv/bin/meson" configure "$B" -D$AUDIO=enabled -Daudio_drv_list=$AUDIO
+  # meson writes '#define X' (no value); with the Windows Python of MSYS2 its lines end in CRLF
+  conf() { tr -d '\r' < "$B/config-host.h" | grep -iE "^#define $1( 1)?\$" >/dev/null; }
+  conf CONFIG_SLIRP || "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
+  conf "CONFIG_AUDIO_$AUDIO" || "$B/pyvenv/bin/meson" configure "$B" -D$AUDIO=enabled -Daudio_drv_list=$AUDIO
 fi
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 ninja -C "$B" -j "$JOBS" qemu-system-arm$EXE qemu-img$EXE qemu-io$EXE

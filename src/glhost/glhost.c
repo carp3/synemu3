@@ -10,7 +10,8 @@
  * and copied to a shared file for the web UI (GLHOST_FRAME).
  *
  * Environment: GLHOST_SOCK (socket path), GLHOST_CTL (control directory: input.sock, glinput.cmd, gps.json,
- * glshot.req -> glshot.ppm), GLHOST_FRAME, GLHOST_SHOW, GLHOST_W / GLHOST_H (window size).
+ * glshot.req -> glshot.ppm), GLHOST_FRAME, GLHOST_SHOW (1 or 0; default 0, on Linux 1), GLHOST_W / GLHOST_H
+ * (window size).
  */
 #ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION 1
@@ -32,6 +33,7 @@
 #include <GL/glut.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <GL/glx.h>                              /* Linux: freeglut on X11, GLX contexts */
 #endif
 #ifndef CLOSESOCK
 #define CLOSESOCK close
@@ -122,6 +124,32 @@ static void make_current(HGLRC c)
         active_ctx = c;
     }
 }
+#else
+static GLXContext main_ctx, active_ctx;
+static Display *main_dpy;
+static GLXDrawable main_draw;
+static void make_current(GLXContext c)
+{
+    if (!c) c = main_ctx;
+    if (c && c != active_ctx) {
+        glFlush();
+        glXMakeCurrent(main_dpy, main_draw, c);
+        active_ctx = c;
+    }
+}
+/* a context with the window's framebuffer configuration, sharing objects with it */
+static GLXContext new_shared_context(void)
+{
+    int id = 0, n = 0, attrs[] = { GLX_FBCONFIG_ID, 0, None };
+    GLXFBConfig *cf;
+    GLXContext c = NULL;
+    if (glXQueryContext(main_dpy, main_ctx, GLX_FBCONFIG_ID, &id) != Success) return NULL;
+    attrs[1] = id;
+    cf = glXChooseFBConfig(main_dpy, DefaultScreen(main_dpy), attrs, &n);
+    if (cf && n > 0) c = glXCreateNewContext(main_dpy, cf[0], GLX_RGBA_TYPE, main_ctx, True);
+    if (cf) XFree(cf);
+    return c;
+}
 #endif
 
 static void surface_size(Client *c, int w, int h)
@@ -185,15 +213,27 @@ static void enter_client(void)
         return;
     }
     make_current(cl->ctx);
+#else
+    if (cl != &clients[0] && !cl->ctx && main_ctx) {
+        GLXContext c = new_shared_context();
+        if (!c) {
+            fprintf(stderr, "[glhost] pid %d: no own GL context, sharing the main one\n", cl->pid);
+            cl->ctx = main_ctx;
+        } else {
+            cl->ctx = c;
+        }
+        make_current(cl->ctx);
+        surface_size(cl, disp_w, disp_h);
+        return;
+    }
+    make_current(cl->ctx);
 #endif
     if (!cl->fbo) surface_size(cl, disp_w, disp_h);
 }
 
 static void enter_main(void)
 {
-#if defined(__APPLE__) || defined(_WIN32)
     make_current(main_ctx);
-#endif
 }
 
 static void select_client(int pid)
@@ -1148,7 +1188,14 @@ int main(int argc, char **argv)
     if ((e = getenv("GLHOST_W"))) win_w = atoi(e);
     if ((e = getenv("GLHOST_H"))) win_h = atoi(e);
     if ((e = getenv("GLHOST_FRAME")) && open_frame_file(e)) fprintf(stderr, "[glhost] cannot map %s\n", e);
-    window_visible = getenv("GLHOST_SHOW") != NULL;
+    /* the window with the unit's display: on request (GLHOST_SHOW=1); on Linux by default, as glhost runs there
+       either on the user's desktop or on the virtual X server glhost.sh starts, which asks for none (GLHOST_SHOW=0) */
+    e = getenv("GLHOST_SHOW");
+#ifdef __linux__
+    window_visible = !e || (*e && strcmp(e, "0"));
+#else
+    window_visible = e && *e && strcmp(e, "0");
+#endif
 
     glutInitDisplayMode(GLUT_RGBA | GLUT_DOUBLE | GLUT_DEPTH | GLUT_STENCIL);
     glutInitWindowSize(win_w, win_h);
@@ -1167,6 +1214,10 @@ int main(int argc, char **argv)
     if (glewInit() != GLEW_OK) { fprintf(stderr, "[glhost] glewInit failed\n"); return 1; }
     main_ctx = active_ctx = wglGetCurrentContext();
     main_dc = wglGetCurrentDC();
+#else
+    main_ctx = active_ctx = glXGetCurrentContext();
+    main_dpy = glXGetCurrentDisplay();
+    main_draw = glXGetCurrentDrawable();
 #endif
     clients[0].used = 1; clients[0].visible = 1; clients[0].alpha = 255;
     surface_size(&clients[0], disp_w, disp_h);

@@ -1,7 +1,7 @@
 # CLAUDE.md: notes for coding agents working on synemu3
 
-synemu3 runs a Ford SYNC 3 head unit (APIM, TI OMAP5432, QNX 6.6) in QEMU on macOS. The user supplies the
-official firmware package; `install.sh` and `prepare.py` build everything else from it on their machine.
+synemu3 runs a Ford SYNC 3 head unit (APIM, TI OMAP5432, QNX 6.6) in QEMU on macOS, Linux and Windows. The user
+supplies the official firmware package; `install.sh` and `prepare.py` build everything else from it on their machine.
 `README.md` is for end users. This file is for you: how the project is put together, its rules, and how to
 extend it. Keep `README.md` user-facing; put developer notes here or in code comments.
 
@@ -39,6 +39,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `setup_navigation.py` | asks for maps and licence, adds them (`tools/emmc_grow.py`), switches navigation on |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
+| `.github/workflows/linux.yml` | Linux build check (Ubuntu): QEMU, `glhost` (freeglut, GLX, libavcodec at run time), guest libraries |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI, xHCI and tick timer fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |

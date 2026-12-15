@@ -18,11 +18,12 @@ find_lld() {
   ls ~/.rustup/toolchains/*/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1
 }
 LLD=$(find_lld || true)
-[[ -n $LLD && -x $LLD ]] || { echo "need ld.lld (brew install lld)" >&2; exit 1; }
+[[ -n $LLD && -x $LLD ]] || { echo "need ld.lld (macOS: brew install lld; Debian/Ubuntu: apt install lld)" >&2; exit 1; }
 FLAVOR=(-flavor gnu -m armelf_linux_eabi)   # explicit: MSYS2's lld picks its MinGW (PE) driver when no ELF emulation is given
 mkdir -p lib out
 CF=(-target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os -mno-unaligned-access
-    -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -Wno-int-conversion -Wno-pointer-sign -Wno-deprecated-non-prototype)
+    -Wno-incompatible-library-redeclaration -Wno-builtin-requires-header -Wno-int-conversion -Wno-pointer-sign -Wno-deprecated-non-prototype
+    -Wno-unknown-warning-option)   # older clang (e.g. 14 on Ubuntu 22.04) lacks the last one
 LD=("$LLD" ${FLAVOR[@]+"${FLAVOR[@]}"} -shared -z max-page-size=4096 -z common-page-size=4096 -z norelro -z noseparate-code
     --no-rosegment --hash-style=sysv --no-eh-frame-hdr -z nognustack)
 cc() { clang "${CF[@]}" -c "$1.c" -o "out/$1.o"; }
