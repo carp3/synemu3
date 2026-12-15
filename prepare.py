@@ -168,7 +168,7 @@ def main():
     (OUT / 'fw' / 'QNX-IFS').write_bytes(data)
     (OUT / 'fw' / 'firmware.txt').write_text(fw + '\n')      # which package out/ was built from
 
-    print('Building the eMMC image (4 GiB, sparse) ...')
+    print('Building the eMMC image from the firmware (its stock 4 GiB; the room for apps you chose is added at the first start) ...')
     raw = build_raw(fw, pkg, a.force)
     for stale in ('emmc.qcow2', 'state.qcow2', 'maps.qcow2'):
         if (OUT / stale).exists():
