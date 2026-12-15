@@ -22,6 +22,7 @@ import json, os, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import qimg
 sys.path.insert(0, os.path.join(ROOT, 'web'))
 CACHE_FROM_END = 0xFF400          # SS_SetRegion's raw read of the OID cache: SEEK_END - 0xFF400, up to 1 KiB
 TABLE_JSON = os.path.join(ROOT, 'out', 'oidcache.json')
@@ -96,9 +97,7 @@ def seed(state):
                 blk[off:off + len(v)] = v
         if bytes(blk) == old:
             return False
-        open(cur, 'wb').write(blk)
-        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s cur.bin {pos} 1024', os.path.abspath(state)],
-                       check=True, capture_output=True, cwd=tmp)      # bare name: qemu-io splits at spaces
+        qimg.write(state, pos, bytes(blk))        # not qemu-io write -s: text mode on Windows (qimg.py)
         return True
 
 

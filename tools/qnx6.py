@@ -55,17 +55,28 @@ def make(f, offset, size, volume_id=None, stamp=None):
     bm_bytes = (nb + 7) // 8
     bm_blocks = (bm_bytes + BS - 1) // BS
     it_blocks = ninodes * 128 // BS
-    assert bm_blocks <= PTRS and it_blocks <= 16 * PTRS * PTRS
+    assert bm_blocks <= PTRS * PTRS and it_blocks <= 16 * PTRS * PTRS
     writes = {}
 
-    # bitmap: block 0 = single indirect, blocks 1..bm_blocks = bitmap data
-    writes[0] = _ptrblock(list(range(1, 1 + bm_blocks)))
+    # bitmap: up to 2 GiB one indirect level (block 0, then the bitmap data from block 1); larger filesystems two:
+    # block 0 points to the second-level blocks, they to the data.
+    if bm_blocks <= PTRS:
+        bm_levels, bm_first = 1, 1
+        writes[0] = _ptrblock(list(range(1, 1 + bm_blocks)))
+    else:
+        n_bl2 = (bm_blocks + PTRS - 1) // PTRS
+        bm_levels, bm_first = 2, 1 + n_bl2
+        writes[0] = _ptrblock(list(range(1, 1 + n_bl2)))
+        for i in range(n_bl2):
+            writes[1 + i] = _ptrblock(list(range(bm_first + i * PTRS, bm_first + min((i + 1) * PTRS, bm_blocks))))
     # inode table: level-2 tree. L2 indirects, then the L1 indirect, then the data.
     n_l2 = (it_blocks + PTRS - 1) // PTRS
-    l2_first = 1 + bm_blocks
+    l2_first = bm_first + bm_blocks
+    n_l1 = (n_l2 + PTRS - 1) // PTRS            # the superblock's root holds up to 16 of them (> 2 GiB: more than 1)
     l1 = l2_first + n_l2
-    it_first = l1 + 1
-    writes[l1] = _ptrblock(list(range(l2_first, l2_first + n_l2)))
+    it_first = l1 + n_l1
+    for i in range(n_l1):
+        writes[l1 + i] = _ptrblock(list(range(l2_first + i * PTRS, l2_first + min((i + 1) * PTRS, n_l2))))
     for i in range(n_l2):
         data = list(range(it_first + i * PTRS, it_first + min((i + 1) * PTRS, it_blocks)))
         writes[l2_first + i] = _ptrblock(data)
@@ -91,11 +102,11 @@ def make(f, offset, size, volume_id=None, stamp=None):
     for i in range(bm_blocks):
         chunk = bytes(bm[i * BS:(i + 1) * BS])
         if chunk.strip(b'\0'):
-            writes[1 + i] = chunk
+            writes[bm_first + i] = chunk
 
     sb = struct.pack('<IIQIIIHH16sIIIIII', 0x68191122, 0, 1, stamp, stamp, 0x100, 4, 3, volume_id, BS,
                      ninodes, ninodes - 2, nb, nb - used, 4)
-    sb += _root(it_blocks * BS, [l1], 2) + _root(bm_bytes, [0], 1) + _root(0, [], 0) + _root(0, [], 0)
+    sb += _root(it_blocks * BS, list(range(l1, l1 + n_l1)), 2) + _root(bm_bytes, [0], bm_levels) + _root(0, [], 0) + _root(0, [], 0)
     sb += bytes(512 - len(sb))
     sb = sb[:4] + struct.pack('<I', crc32_be(sb[8:])) + sb[8:]
 

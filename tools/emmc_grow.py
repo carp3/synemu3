@@ -21,6 +21,7 @@ Host side is plain Python + qemu-img/qemu-io (portable)."""
 import json, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, time, zipfile, zlib
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = os.path.join(HERE, 'out')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import qimg
 BASE, MAPS, STATE = (os.path.join(OUT, f) for f in ('emmc.qcow2', 'maps.qcow2', 'state.qcow2'))
 LAYOUT = os.path.join(OUT, 'maps_layout.json')
 LICENCE = os.path.join(HERE, 'config', 'maps_licence.txt')
@@ -41,11 +42,8 @@ def run(*cmd, cwd=None):
     if r.returncode: raise Problem(f'{os.path.basename(cmd[0])} failed: {(r.stderr or r.stdout).strip()}')
     return r.stdout
 def write(img, off, data):
-    with tempfile.NamedTemporaryFile(delete=False, dir=OUT, prefix='tmp-') as t: t.write(data)
-    try:                                # qemu-io splits its command at spaces: give the bare file name, not the path
-        r = run(tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {os.path.basename(t.name)} {off} {len(data)}', os.path.abspath(img), cwd=OUT)
-        if 'wrote' not in r: raise Problem(f'writing {os.path.basename(img)} failed: {r.strip()}')
-    finally: os.unlink(t.name)
+    try: qimg.write(img, off, data)     # not qemu-io write -s: it reads its file in text mode on Windows (qimg.py)
+    except OSError as e: raise Problem(f'writing {os.path.basename(img)} failed: {e}')
 def read(img, off, n):
     """n bytes (a multiple of 512) at off, through the whole disk chain"""
     spec = json.dumps({'driver': 'raw', 'offset': off, 'size': n,
@@ -93,7 +91,10 @@ def build(imgs):
         plan.append({'name': name, 'type': next(v for k, v in TYPES.items() if name.startswith(k)), 'ebr': off,
                      'off': off + MiB, 'size': size, 'pkg': os.path.basename(pkg)})
         off += MiB + ((size + MiB - 1) & ~(MiB - 1))
-    if off > DISK - MiB: raise Problem(f'the maps need {off / GiB:.1f} GiB, the unit\'s disk has 64 GiB')
+    import disk
+    if off > disk.limit():
+        raise Problem(f'the maps need {off / GiB:.1f} GiB; the unit\'s disk has 64 GiB' +
+                      (f', {disk.config()["gib"]} GB of it for /fs/images' if disk.config().get('gib') else ''))
     new = MAPS + '.new'                                                       # the old maps stay until this one is complete
     if os.path.exists(new): os.unlink(new)
     need = sum(x[3] for x in imgs) + GiB
@@ -133,6 +134,7 @@ def attach():
     if dps is not None: write(STATE, DISK - MiB, dps)
     mbr = read(MAPS, 0, SECT)
     if read(STATE, 0, SECT) != mbr: write(STATE, 0, mbr)
+    import disk; disk.relayout(STATE)                                         # a larger /fs/images (tools/disk.py)
     with open(LAYOUT) as f: first = json.load(f)['parts'][0]
     if read(STATE, first['off'] + 0x2000, SECT)[:4] != b'\x22\x11\x19\x68': raise Problem('the maps are not visible to the unit (bug in emmc_grow.py)')
     os.utime(STATE)                                                           # newer than its base (run.py checks)

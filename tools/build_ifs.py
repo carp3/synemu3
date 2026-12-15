@@ -46,7 +46,11 @@ on -t /dev/ser1 /bin/ksh -l &
 #### Nothing in the firmware uses UART4, so unlike /dev/ser1 (= /dev/console) no other reader steals input.
 devc-seromap -e -F -b115200 -u4 -c48000000/16 0x4806e000^2,102 &
 waitfor /dev/ser4 10
-on -t /dev/ser4 /bin/ksh -l &
+#### It is started once: exit or Ctrl-D (web Terminal) would leave the unit without it until a restart, so this shell
+#### ignores both. (A loop that starts it again does not work: started from a background subshell, ksh gets no
+#### terminal session and exits at once.)
+echo 'set -o ignoreeof; alias exit="echo This shell stays open: close the page instead."; alias logout=exit' > /dev/shmem/ser4.rc
+ENV=/dev/shmem/ser4.rc on -t /dev/ser4 /bin/ksh -l &
 
 #### synemu3: fake display detection (I2C display probing is not emulated).
 #### 9 = SDM10_JDI (10" landscape) -> what disp_rsrmgr reports to clients;

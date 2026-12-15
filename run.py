@@ -59,6 +59,13 @@ if a.disk.endswith(('emmc.qcow2', 'maps.qcow2')) and not a.fresh:
         state.unlink()                                  # base changed (rebuilt, or maps layer added) -> start clean
     if not state.exists():
         subprocess.run([qimg, 'create', '-q', '-f', 'qcow2', '-b', os.path.abspath(a.disk), '-F', 'qcow2', str(state)], check=True)
+        # room for apps and mods: a new unit gets its /fs/images at the size chosen (features.py, tools/disk.py)
+        sys.path.insert(0, str(here / 'tools')); import disk
+        disk.forget()
+        try:
+            if disk.new_unit(features.images_gb(), str(state)): print(f'[run] /fs/images: {features.images_gb()} GB', flush=True)
+        except Exception as e:
+            disk.forget(str(state)); print(f"[run] /fs/images stays at 1 GB: {e}", flush=True)
         # A first boot cut short leaves the unit half set up: start.sh / synemu.py see this marker, follow the first
         # boot (firstboot.py) and start over with a clean unit if it goes wrong.
         (out / 'state.new').write_text('until the unit is set up (firstboot.py settle, or a graceful power-off); until then a hard stop discards state.qcow2\n')

@@ -4,7 +4,7 @@
 Link framing: 0x00 <COBS/ZPE payload> 0x00 (the CCPU may interrupt a frame, see Deframer). Packet = 14 bytes header+data + 16-bit LE byte-sum.
 Modes:  --echo   send every CCPU frame straight back (probe whether the link setup is symmetric)
 """
-import struct, socket, sys, time, os, argparse, json, queue, threading
+import struct, socket, subprocess, sys, time, os, argparse, json, queue, threading
 here = os.path.dirname(os.path.abspath(__file__))
 
 def zpe_decode(b):
@@ -85,11 +85,28 @@ def car_event(what, v):
 #  - Suspend button: standby, then the SoC sleeps with RAM powered = QEMU frozen (HMP stop); Resume = HMP cont + 0.
 #  - Shutdown button: pm_state 6; the CCPU closes its apps (~2-3 min here) and asks SET_PM_STATE(7) = OFF; the VMCU
 #    acks and cuts power = QEMU quits. Wakeup = cold boot (web UI runs start.sh).
+#  - A reboot the unit asks for itself (SET_PM_STATE(8), e.g. after a mod installed from USB): the VMCU power-cycles it.
+#    Here QEMU quits and the emulator starts again (restart_later).
 # out/vmcu_power: on | standby | suspending | shutting_down | suspended | off.
 PM_ON, PM_STANDBY, PM_SUSPEND, PM_OFF, PM_REBOOT = 0, 1, 6, 7, 8
 STANDBY_S = 600
 SHUTDOWN_FALLBACK_S = 1200 if hostipc.WINDOWS_PACED else 300
 P = {'s': 'on', 'at': 0, 'then': None}
+def restart_later():
+    """start the emulator again once this process has ended (a unit that asked for a reboot). The start stops what is
+    left first, and on Windows it kills a VMCU stand-in that still runs together with its process tree (this helper
+    too): so the helper waits 5 s, while this process quits right after starting it."""
+    try: ign = open(os.path.join(here, 'out', 'vmcu_ign.cur')).read().strip() or 'run'
+    except OSError: ign = 'run'
+    start = ([sys.executable, '-I', os.path.join(here, 'synemu.py'), 'start'] if hostipc.WINDOWS
+             else ['bash', os.path.join(here, 'start.sh')]) + ['--ign', ign]
+    code = 'import subprocess, sys, time; time.sleep(5); subprocess.run(sys.argv[1:])'
+    with open(os.path.join(here, 'out', 'logs', 'wake.log'), 'ab') as log:
+        subprocess.Popen([sys.executable, '-I', '-c', code] + start, cwd=here, stdin=subprocess.DEVNULL, stdout=log,
+                         stderr=log, start_new_session=True,
+                         creationflags=0x08 | 0x200 if hostipc.WINDOWS else 0)   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    print('[vmcu] the unit reboots: the emulator starts again', flush=True)
+
 def set_power(v):
     P['s'] = v; open(os.path.join(here, 'out', 'vmcu_power'), 'w').write(v); print(f'[vmcu] power -> {v}', flush=True)
     if v == 'off':                                   # the unit shut down cleanly: a new unit's state is kept (synemu.py)
@@ -391,6 +408,7 @@ def main():
             print(f'[vmcu] CCPU requests pm_state {msg[3]} ({ {6: "suspend", 7: "off", 8: "reboot"}.get(msg[3], "?") })', flush=True)
             if msg[3] == PM_OFF: schedule(1.0, 'off')            # let the ack go out, then cut power
             elif msg[3] == PM_SUSPEND: schedule(1.0, 'freeze')
+            elif msg[3] == PM_REBOOT: schedule(1.0, 'reboot')            # power-cycle: off, then on again
         elif port == 8 and msg[0] < 0x80:                 # power/RTC requests: reply id|0x80 (TID, status 0, ...)
             n = 1 if msg[0] == 0x42 else 4                # 0xC2 SetNmStatusComplete carries 1 byte; 0x83/0x85/... 4
             send_data(8, [msg[0] | 0x80, msg[1]] + [0] * n)
@@ -512,6 +530,7 @@ def main():
         if P['at'] and time.time() >= P['at']:
             then = P['then']; schedule(None, None)
             if then == 'off': set_power('off'); monitor('quit'); break
+            if then == 'reboot': set_power('off'); monitor('quit'); restart_later(); break
             if then == 'freeze': monitor('stop'); set_power('suspended')   # SoC asleep, RAM kept
         if P['s'] == 'suspended': continue                 # no heartbeat/credit/CAN traffic while asleep
         inj = os.path.join(here, 'out', 'vmcu_inject')     # runtime injection: lines "PORT HEXBYTES" (data msgs)

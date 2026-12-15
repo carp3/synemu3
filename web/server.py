@@ -13,7 +13,7 @@ Serves web/index.html and:
 Only the Python standard library is used (portable to Windows; there glhost's input socket is replaced by
 its glinput.cmd file fallback).
 """
-import argparse, json, mmap, os, socket, struct, subprocess, sys, threading, time, zipfile, zlib
+import argparse, base64, json, mmap, os, re, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import asbuilt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,7 @@ START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.W
          else ['bash', os.path.join(ROOT, 'start.sh')])
 from wifi_ap import AccessPoint, load_access_points, save_access_points
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import usbdisk
+import usbdisk, fmods, disk
 
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
@@ -134,6 +134,180 @@ def usb_upload(handler, name):
             usb_insert()
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
+
+MODS_DIR = os.path.join(OUT, 'mods')            # the user's FMods zips until they are installed (tools/fmods.py)
+MODS = {'step': '', 'error': '', 'done': '', 'unit': None}
+def mods_zip(kind): return os.path.join(MODS_DIR, kind + '.zip')
+
+def mods_upload(handler, kind):
+    """store the FMods Installer ('daemon', MD5-checked) or FMods Tools zip ('tools') once it checks out"""
+    n = int(handler.headers.get('Content-Length') or 0)
+    if not 0 < n <= 64 << 20: raise ValueError('Choose the zip file you downloaded.')
+    os.makedirs(MODS_DIR, exist_ok=True)
+    tmp = mods_zip(kind) + '.part'
+    try:
+        with open(tmp, 'wb') as f:
+            while n:
+                d = handler.rfile.read(min(n, 1 << 20))
+                if not d: raise ValueError('Upload interrupted.')
+                f.write(d); n -= len(d)
+        fmods.daemon_script(tmp) if kind == 'daemon' else fmods.tools_info(tmp)
+        os.replace(tmp, mods_zip(kind))
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    MODS['error'] = MODS['done'] = ''
+
+def mods_state(check=False):
+    if check and not MODS['step']:
+        try: MODS['unit'] = fmods.installed(wait=False)
+        except OSError as e:
+            if 'busy' not in str(e): MODS['unit'] = None    # busy: keep the last answer
+    tools = None
+    if os.path.exists(mods_zip('tools')):
+        try: tools = fmods.tools_info(mods_zip('tools'))
+        except ValueError: pass
+    return {'daemon_zip': os.path.exists(mods_zip('daemon')), 'tools_zip': tools, 'unit': MODS['unit'],
+            'step': MODS['step'], 'error': MODS['error'], 'done': MODS['done'], 'busy': bool(APPLYING[0])}
+
+def mods_install():
+    """FMods Installer straight into /fs/mp, then (if chosen) FMods Tools through it on a USB stick; restarts the unit"""
+    if MODS['step'] or APPLYING[0]: raise ValueError('The unit is busy. Wait until it is done.')
+    if read('setup_status') or os.path.exists(os.path.join(OUT, 'state.new')):
+        raise ValueError('The new unit is still being set up. Try again in a few minutes.')
+    try:                                          # the restart needs the car link for a graceful power-off
+        c = json.load(open(os.path.join(OUT, 'can_state.json')))
+        link = bool(c.get('link')) and time.time() - c.get('last_rx', 0) < 10
+    except (OSError, ValueError): link = False
+    if not link or get_state()['power'] != 'on': raise ValueError('Start the unit first and wait until its screen shows.')
+    # the zips are checked here; what the unit has, in the job (the shell can take minutes to answer on a slow PC)
+    zdaemon = fmods.daemon_script(mods_zip('daemon')) if os.path.exists(mods_zip('daemon')) else None
+    ztools = fmods.tools_info(mods_zip('tools')) if os.path.exists(mods_zip('tools')) else None
+    if not zdaemon and not ztools: raise ValueError('Choose the FMods Installer zip first.')
+    def say(s): MODS['step'] = APPLYING[0] = s
+    def restart(why):
+        say(why); WAKING[0] = time.time(); boot_unit()
+        say(why + ' (waiting for the unit, a few minutes)')
+        if not fmods.wait_ready():
+            raise OSError('After the restart the FMods installer did not run on the unit. Was it stopped hard? '
+                          'Install it again.')
+    def run():
+        try:
+            say('Checking the unit')
+            try: have = fmods.installed()
+            except OSError: raise OSError('The unit\'s shell does not answer (the unit is busy). Try again in a minute.')
+            daemon = None if have['daemon'] else zdaemon
+            if not have['daemon'] and not daemon: raise OSError('Choose the FMods Installer zip first.')
+            tools = ztools if ztools and ztools['modname'] != have['tools'] else None
+            if not daemon and not tools:
+                MODS['unit'] = have
+                MODS['done'] = 'Nothing to do: the FMods installer is on the unit' + \
+                    (f' and {have["tools"]} too.' if have['tools'] else '. Add FMods Tools if you want it.')
+                return
+            if daemon:
+                say('Installing the FMods installer'); fmods.install_daemon(daemon)
+                restart('Restarting the unit to start the FMods installer')
+            if tools:
+                say(f'Installing {tools["name"]} {tools["version"]} (from a USB stick)')
+                os.makedirs(USB_DIR, exist_ok=True)
+                with USB_LOCK:
+                    usb_eject()
+                    st = usbdisk.build(mods_zip('tools'), USB_IMG, 'FMODSTOOLS'); st['name'] = 'FMods Tools'
+                    with open(USB_INFO, 'w') as f: json.dump(st, f)
+                    time.sleep(20)                         # the HMI settles; the daemon picks the stick up in 2 s
+                    usb_insert()
+                if not fmods.wait_tools(tools['modname']):
+                    raise OSError(f'{tools["name"]} did not finish in time. See the screen of the unit.')
+                with USB_LOCK: usb_eject()             # the script then asks for a reboot (vmcu.py power-cycles)
+                say(f'{tools["name"]} is installed; the unit restarts')
+                t = time.time()
+                while time.time() - t < 300 and read('vmcu_power') not in ('off', 'booting'): time.sleep(2)
+                if read('vmcu_power') in ('off', 'booting'):
+                    WAKING[0] = time.time(); say('The unit restarts (waiting for it, a few minutes)')
+                    if not fmods.wait_ready():
+                        raise OSError(f'After the restart the FMods installer did not run on the unit.')
+                else: restart(f'Restarting the unit to start {tools["name"]}')   # no reboot request came
+            MODS['unit'] = fmods.installed()
+            MODS['done'] = 'Done. ' + ('The FMods installer runs on the unit' if daemon else '') + \
+                (' and ' if daemon and tools else '') + (f'{tools["name"]} {tools["version"]} is installed' if tools else '') + \
+                '. Other mods: put them on the USB stick (Unit page); the unit installs them when it sees the stick.'
+            for k in ('daemon', 'tools'):
+                try: os.remove(mods_zip(k))
+                except OSError: pass
+        except Exception as e:
+            MODS['error'] = str(e) or e.__class__.__name__
+        finally:
+            MODS['step'] = APPLYING[0] = ''
+    MODS['error'] = MODS['done'] = ''
+    say('Starting'); threading.Thread(target=run, daemon=True).start()
+
+# Room for apps and mods (Features page): a larger /fs/images for the unit in use (tools/disk.py). The unit is shut down
+# the normal way (as the Power card does), the new partition added, the unit started and made to copy /fs/images onto
+# it, shut down again, the partitions switched and the unit started. On the slow Windows PC each start takes minutes.
+DISK = {'step': '', 'error': '', 'done': ''}
+def link_up():
+    try:
+        c = json.load(open(os.path.join(OUT, 'can_state.json')))
+        return bool(c.get('link')) and time.time() - c.get('last_rx', 0) < 10 and get_state()['power'] == 'on'
+    except (OSError, ValueError): return False
+def disk_state():
+    g, half = disk.size_gib()
+    return {**DISK, 'gib': g, 'half': half, 'sizes': [x for x in disk.SIZES if x > g] if g == disk.STOCK else [],
+            'new_gib': features.images_gb(), 'new_sizes': features.IMAGES_SIZES, 'busy': bool(DISK['step'] or APPLYING[0])}
+def unit_off(limit=1800):
+    """graceful shutdown; returns once QEMU has ended"""
+    if get_state()['vm']:
+        with open(os.path.join(OUT, 'vmcu_cmd'), 'w') as f: f.write('shutdown')
+    t = time.time()
+    while get_state()['vm']:
+        if time.time() - t > limit: raise OSError('The unit did not shut down.')
+        time.sleep(3)
+    time.sleep(3)                                          # QEMU closes its disk files as it ends
+def unit_on(limit=1800):
+    """start the unit; returns once its shell answers"""
+    WAKING[0] = time.time(); boot_unit(); t = time.time()
+    while time.time() - t < limit:
+        if link_up():
+            try: fmods.guest('echo ok'); return
+            except OSError: pass
+        time.sleep(5)
+    raise OSError('The unit did not start.')
+def disk_grow(gib):
+    if DISK['step'] or MODS['step'] or APPLYING[0]: raise ValueError('The unit is busy. Wait until it is done.')
+    if read('setup_status') or os.path.exists(os.path.join(OUT, 'state.new')):
+        raise ValueError('The new unit is still being set up. Try again in a few minutes.')
+    if disk.size_gib()[0] != disk.STOCK: raise ValueError('/fs/images has been made larger already.')
+    try: disk.check_room(gib)
+    except disk.Problem as e: raise ValueError(str(e))
+    if not link_up(): raise ValueError('Start the unit first and wait until its screen shows.')
+    def say(t): DISK['step'] = APPLYING[0] = t
+    def run():
+        staged = False
+        try:
+            say('Shutting the unit down (it saves its settings first)'); unit_off()
+            say(f'Adding {gib} GB for /fs/images'); disk.stage(gib); staged = True
+            say('Starting the unit to copy /fs/images (a few minutes)'); unit_on()
+            say('Copying /fs/images to the new space (a few minutes)')
+            # (chkqnx6fs first took over 13 minutes on the slow PC for 4 GB: mounting it is the check)
+            out = fmods.guest(*disk.copy_commands(),
+                              timeout=3600)
+            with open(os.path.join(OUT, 'logs', 'disk.log'), 'a') as f: f.write(f'--- {time.ctime()} grow to {gib} GB\n{out}\n')
+            files = re.search(r'^@FILES\s+(\d+)\s+(\d+)', out, re.M)
+            # the running unit may add or drop a file meanwhile: an error from cp, or fewer files, is what counts
+            if '@MOUNTED' not in out or '@COPIED' not in out or not files or int(files[2]) < int(files[1]) or 'cp:' in out:
+                raise OSError('Copying /fs/images did not work: ' + ' '.join(out.split()[-40:]))
+            say('Shutting the unit down to switch to the new space'); unit_off()
+            disk.switch(); staged = False
+            say('Starting the unit'); unit_on()
+            DISK['done'] = f'Done: /fs/images has {gib} GB now.'
+        except Exception as e:
+            DISK['error'] = str(e) or e.__class__.__name__
+            if staged:                                     # back to the stock /fs/images, nothing lost
+                try:
+                    say('Putting /fs/images back as it was'); unit_off(); disk.cancel(); unit_on()
+                except Exception as e2: DISK['error'] += f' (and undoing it: {e2})'
+        finally: DISK['step'] = APPLYING[0] = ''
+    DISK['error'] = DISK['done'] = ''
+    say('Starting'); threading.Thread(target=run, daemon=True).start()
 
 WAKING = [0.0]                  # time of the last wake request (cold boot in progress)
 def read(name):
@@ -363,6 +537,73 @@ def read_log(src, after, maxbytes=64 << 10):
     elif src == 'guest': lines = [l for l in lines if not l.endswith(('e1 ffffffff 0', 'e2 ffffffff 0', 'e0 0 0'))]
     return {'off': after + cut, 'lines': lines[-500:]}
 
+# Terminal page: the unit's root shell on UART4 (out/shell2.sock). The other serial shell (/dev/ser1 = the console) is
+# no use for typing: the DAB client reads that port too and takes most keys. UART4 is also where sh.py and the Mods
+# installer run their commands, and QEMU serves one client at a time, so this server shares it: the terminal holds the
+# port only while a Terminal page is open, and steps aside while fmods.guest() runs (take/give). Status checks don't
+# take it from an open page; an install does (Ctrl-C first). Output is kept in a ring so a page that comes later (or
+# reloads) sees the recent screen. GET /api/term?after=N long-polls for output past byte N (base64); POST
+# /api/term/input sends keys. Only this server's own pages may use it (same_site), as it is a root shell.
+class Term:
+    KEEP, IDLE = 256 << 10, 30
+    def __init__(self):
+        self.buf = bytearray(); self.end = 0; self.sock = None; self.cv = threading.Condition(); self.used = 0
+        self.paused = False
+        threading.Thread(target=self.run, daemon=True).start()
+    def wanted(self): return not self.paused and time.time() - self.used < self.IDLE
+    def run(self):
+        while True:
+            if not self.wanted(): time.sleep(0.3); continue
+            try: s = hostipc.connect('shell2', 2.0)
+            except OSError: time.sleep(2); continue
+            s.settimeout(0.5)
+            with self.cv: self.sock = s; self.cv.notify_all()
+            try:
+                while self.wanted():
+                    try: d = s.recv(65536)
+                    except socket.timeout: continue
+                    if not d: break                          # QEMU quit (the unit was stopped or restarts)
+                    with self.cv:
+                        self.buf += d; self.end += len(d)
+                        if len(self.buf) > self.KEEP: del self.buf[:len(self.buf) - self.KEEP]
+                        self.cv.notify_all()
+            except OSError: pass
+            with self.cv: self.sock = None; self.cv.notify_all()
+            try: s.close()
+            except OSError: pass
+            if self.wanted(): time.sleep(2)
+    def read(self, after, up=None, wait=20):
+        """output past byte `after`; returns early when the connection state differs from `up` (the page's)"""
+        self.used = time.time(); t = time.time() + wait
+        with self.cv:
+            while (self.end <= after and time.time() < t and (after >= 0 or not self.buf)
+                   and (up is None or up == (self.sock is not None))):
+                self.cv.wait(t - time.time())
+            start = self.end - len(self.buf)
+            if after < 0 or after < start or after > self.end: after = start   # first call, fell behind, or a new unit
+            return {'off': self.end, 'data': base64.b64encode(bytes(self.buf[after - start:])).decode(),
+                    'up': self.sock is not None, 'busy': self.paused}
+    def write(self, data):
+        self.used = time.time()
+        with self.cv: s = self.sock
+        if s is None: raise OSError('The Mods installer is using the shell; try again in a moment.' if self.paused
+                                    else 'The unit is not running.')
+        s.sendall(data)
+    def take(self, force):
+        """fmods.guest() wants the port: False if a page is using it and this is only a check"""
+        with self.cv:
+            if self.sock is not None and not force: return False
+            self.paused = True
+            if self.sock is not None:
+                try: self.sock.sendall(b'\x03')            # whatever was typed or running: cancel it
+                except OSError: pass
+            t = time.time() + 5
+            while self.sock is not None and time.time() < t: self.cv.wait(0.5)
+        return True
+    def give(self):
+        self.paused = False
+TERM = Term(); fmods.HOOK.update(take=TERM.take, give=TERM.give)
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'synemu3-web'                   # web.sh looks for it to reuse a running server
@@ -376,10 +617,28 @@ class H(BaseHTTPRequestHandler):
     def body(self):
         n = int(self.headers.get('Content-Length') or 0)
         return json.loads(self.rfile.read(n) or b'{}')
+    def same_site(self):
+        """a request from this server's own pages: the Host is this machine (no DNS rebinding) and any Origin is ours.
+        The POST also needs a custom header, which other sites can't send without a preflight this server never allows."""
+        host = (self.headers.get('Host') or '').rsplit(':', 1)[0]
+        if host not in ('127.0.0.1', 'localhost', '[::1]'): return False
+        o = self.headers.get('Origin')
+        return o is None or urlparse(o).netloc == self.headers.get('Host')
     def do_HEAD(self):                                # asked first by some browser launchers (GNOME's gio open)
         self.do_GET()
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path in ('/terminal', '/terminal.html'):
+            return self.send(200, open(os.path.join(HERE, 'terminal.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path.startswith('/vendor/xterm/') and os.path.basename(u.path) in ('xterm.js', 'xterm.css', 'addon-fit.js'):
+            n = os.path.basename(u.path)
+            return self.send(200, open(os.path.join(HERE, 'vendor', 'xterm', n), 'rb').read(),
+                             'text/css' if n.endswith('.css') else 'text/javascript', {'Cache-Control': 'max-age=86400'})
+        if u.path == '/api/term':
+            if not self.same_site(): return self.send(403, b'{}')
+            q = parse_qs(u.query); after = int(q.get('after', ['-1'])[0] or -1)
+            up = {'0': False, '1': True}.get(q.get('up', [''])[0])
+            return self.send(200, json.dumps(TERM.read(after, up)).encode())
         if u.path in ('/', '/index.html'):
             return self.send(200, open(os.path.join(HERE, 'index.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/bezel.webp':
@@ -392,6 +651,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, data, 'application/octet-stream', {'X-Seq': seq, 'X-W': w, 'X-H': h})
         if u.path == '/state':
             return self.send(200, json.dumps(get_state()).encode())
+        if u.path in ('/mods', '/mods.html'):
+            return self.send(200, open(os.path.join(HERE, 'mods.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/disk':
+            return self.send(200, json.dumps(disk_state()).encode())
+        if u.path == '/api/mods':
+            return self.send(200, json.dumps(mods_state(check='check' in parse_qs(u.query, keep_blank_values=True))).encode())
         if u.path in ('/features', '/features.html'):
             return self.send(200, open(os.path.join(HERE, 'features.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/api/features':
@@ -435,12 +700,25 @@ class H(BaseHTTPRequestHandler):
         self.send(404, b'{}')
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == '/api/term/input':                   # body: the keys, as bytes
+            if not self.same_site() or self.headers.get('X-Synemu') != 'term': return self.send(403, b'{}')
+            data = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 16))
+            try: TERM.write(data)
+            except OSError as e: return self.send(503, json.dumps({'error': str(e)}).encode())
+            return self.send(200, b'{}')
         if u.path == '/api/usb/upload':                   # body: the zip file itself (?name=...)
             name = os.path.basename(parse_qs(u.query).get('name', ['stick.zip'])[0]) or 'stick.zip'
             try: usb_upload(self, name)
             except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
             except OSError as e: return self.send(503, json.dumps({'error': usb_error(e)}).encode())
             return self.send(200, json.dumps(usb_state()).encode())
+        if u.path == '/api/mods/upload':                  # body: an FMods zip (?kind=daemon|tools)
+            kind = parse_qs(u.query).get('kind', [''])[0]
+            if kind not in ('daemon', 'tools'): return self.send(400, b'{"error":"Unknown package."}')
+            try: mods_upload(self, kind)
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(mods_state()).encode())
         try: req = self.body()
         except ValueError: return self.send(400, b'{}')
         if u.path == '/api/features':                     # {"sound": bool, "wifi": bool}; read at the next start
@@ -449,6 +727,13 @@ class H(BaseHTTPRequestHandler):
             try: features.save(**ch)
             except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
             return self.send(200, json.dumps(features_state()).encode())
+        if u.path == '/api/disk/grow':                    # {"gib": 4|8|16}: a larger /fs/images for this unit
+            try: disk_grow(int(req.get('gib') or 0))
+            except ValueError as e: return self.send(409, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(disk_state()).encode())
+        if u.path == '/api/disk/new':                     # {"gib": n}: /fs/images of a new unit (factory reset)
+            if req.get('gib') not in features.IMAGES_SIZES: return self.send(400, b'{"error":"Unknown size."}')
+            features.save_images(req['gib']); return self.send(200, json.dumps(disk_state()).encode())
         if u.path == '/api/features/apply':
             restart_once(); return self.send(200, json.dumps(features_state()).encode())
         if u.path == '/api/wifi' and not features_state()['running']['wifi']:
@@ -521,6 +806,15 @@ class H(BaseHTTPRequestHandler):
                     else: return self.send(400, b'{"error":"Upload a zip file first."}')
             except OSError as e: return self.send(503, json.dumps({'error': usb_error(e)}).encode())
             return self.send(200, json.dumps(usb_state()).encode())
+        if u.path == '/api/mods/install':
+            try: mods_install()
+            except ValueError as e: return self.send(409, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(mods_state()).encode())
+        if u.path == '/api/mods/forget':                  # drop a chosen zip: {"kind": "daemon"|"tools"}
+            if req.get('kind') in ('daemon', 'tools') and not MODS['step']:
+                try: os.remove(mods_zip(req['kind']))
+                except OSError: pass
+            return self.send(200, json.dumps(mods_state()).encode())
         if u.path == '/api/restart':                      # apply: full restart of the unit (AsBuilt is read at boot)
             restart(); return self.send(200, json.dumps({'ok': True}).encode())
         if u.path == '/state':

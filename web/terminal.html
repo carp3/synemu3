@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Terminal</title>
+<link rel="stylesheet" href="/vendor/xterm/xterm.css">
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; --ok: #5bd18b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  a { color: var(--accent); text-decoration: none; }
+  #bar { display: flex; gap: 12px; align-items: center; padding: 8px 20px; color: var(--dim); font-size: 13px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #bar .st::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #777; }
+  #bar .st.up::before { background: var(--ok); }
+  #bar .tips { margin-left: auto; }
+  code { background: var(--panel); border-radius: 4px; padding: 1px 5px; }
+  button { font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; color: var(--fg); background: var(--panel); cursor: pointer; }
+  #term { flex: 1; min-height: 0; padding: 8px 0 8px 12px; background: #0e0f11; }
+  /* top bar, the same on every page */
+  #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; flex: none; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; flex-wrap: wrap; }
+  #top nav a { color: #9aa0a6; text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: #e8eaed; background: #1f2226; }
+  #top nav a.on { color: #e8eaed; background: #1f2226; box-shadow: inset 0 -2px 0 #3b8eea; }
+  @media (max-width: 700px) { #top { height: auto; padding: 8px 12px; } #top nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/terminal" class="on">Terminal</a></nav>
+</header>
+<div id="bar">
+  <span class="st" id="st">Connecting…</span>
+  <button id="clear">Clear</button>
+  <span class="tips">Root shell on the unit (QNX). Most tools need <code>export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin</code>.
+    Changes to <code>/fs/mp</code> need <code>mount -uw /fs/mp</code> and stay in the unit.</span>
+</div>
+<div id="term"></div>
+<script src="/vendor/xterm/xterm.js"></script>
+<script src="/vendor/xterm/addon-fit.js"></script>
+<script>
+const term = new Terminal({ cursorBlink: true, scrollback: 5000, convertEol: false,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13,
+  theme: { background: '#0e0f11', foreground: '#e8eaed', cursor: '#3b8eea', selectionBackground: '#3b8eea55' } });
+const fit = new FitAddon.FitAddon(); term.loadAddon(fit);
+term.open(document.getElementById('term')); fit.fit(); term.focus();
+addEventListener('resize', () => fit.fit());
+const st = document.getElementById('st');
+function status(up, text) { st.className = 'st' + (up ? ' up' : ''); st.textContent = text; }
+
+// keys: sent in order, batched while a send is on its way
+let queue = '', sending = false;
+async function flush() {
+  if (sending || !queue) return;
+  sending = true; const data = queue; queue = '';
+  try {
+    const r = await fetch('/api/term/input', { method: 'POST', body: new TextEncoder().encode(data),
+      headers: { 'X-Synemu': 'term', 'Content-Type': 'application/octet-stream' } });
+    if (!r.ok) status(false, (await r.json().catch(() => ({}))).error || 'Not connected');
+  } catch (e) { status(false, 'The web server is not reachable'); }
+  sending = false; flush();
+}
+term.onData(d => { queue += d; flush(); });
+document.getElementById('clear').onclick = () => { term.clear(); term.focus(); };
+
+// output: long-poll from where we are
+let off = -1, first = true, up = null;
+async function poll() {
+  for (;;) {
+    try {
+      const r = await fetch('/api/term?after=' + off + (up === null ? '' : '&up=' + (up ? 1 : 0))); const d = await r.json();
+      status(d.up, d.up ? 'Connected to the unit' : d.busy ? 'The Mods installer is using the shell (back in a moment)' : 'The unit is not running (waiting for it)');
+      if (d.data) term.write(Uint8Array.from(atob(d.data), c => c.charCodeAt(0)));
+      off = d.off; up = d.up;
+      if (first && d.up) { first = false; queue += '\r'; flush(); }   // show a prompt
+    } catch (e) { status(false, 'The web server is not reachable'); await new Promise(r => setTimeout(r, 2000)); }
+  }
+}
+poll();
+</script>
+</body>
+</html>

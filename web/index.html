@@ -9,10 +9,10 @@
   :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --acc: #3b8eea; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
-  main { display: flex; gap: 20px; height: 100%; padding: 20px; align-items: center; justify-content: center; }
+  main { display: flex; gap: 20px; height: calc(100% - 48px); padding: 16px 20px; align-items: center; justify-content: center; }
   /* head unit: everything positioned in % of the 1536x1024 bezel image */
   #left { display: flex; flex-direction: column; gap: 12px; flex: none; align-self: stretch; justify-content: center; }
-  #unit { position: relative; aspect-ratio: 1536 / 1024; height: min(calc(100vh - 260px), calc((100vw - 340px) * 1024 / 1536)); flex: none;
+  #unit { position: relative; aspect-ratio: 1536 / 1024; height: min(calc(100vh - 290px), calc((100vw - 380px) * 1024 / 1536)); flex: none;
           user-select: none; -webkit-user-select: none; }
   #unit img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .at { position: absolute; }
@@ -28,27 +28,52 @@
                 transform-origin: 50% 300%; pointer-events: none; }
   .knob.pressed { box-shadow: 0 0 0 4px rgba(80,160,255,.9), inset 0 0 30px rgba(80,160,255,.35); }
   body.debug .hot, body.debug .knob { outline: 1px dashed #f0f; }
-  /* side panel */
-  aside { width: 300px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; align-self: center; max-height: 100%; overflow-y: auto; }
-  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 8px; font-weight: 600; }
-  aside h2:first-child { margin-top: 0; }
-  #canlink, #wifilink, #featlink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; margin-right: 12px; }
+  /* top bar */
+  #top { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid var(--line); background: #191b1e; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; }
+  .chip { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
+  .chip b { color: var(--fg); font-weight: 500; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; }
+  #top nav a { color: var(--dim); text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: var(--fg); background: var(--panel); }
+  #top nav a.on { color: var(--fg); background: var(--panel); box-shadow: inset 0 -2px 0 var(--acc); }
+  /* side panel: one card per topic; explanations in the (i) tips */
+  aside { width: 320px; flex: none; align-self: stretch; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
+  aside section { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  aside section.foot { background: none; border: 0; padding: 0 4px; }
+  aside h2 { display: flex; align-items: center; gap: 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  aside h2 .val { margin-left: auto; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); font-weight: 500;
+                  max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .i { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line);
+       font: italic 600 10px/1 Georgia, serif; text-transform: none; color: var(--dim); cursor: help; }
+  .i:hover, .i:focus { color: var(--fg); border-color: var(--dim); outline: none; }
+  .i:hover::after, .i:focus::after { content: attr(data-tip); position: absolute; z-index: 10; top: 34px; left: 10px; right: 10px; padding: 8px 10px;
+       background: #0d0f11; border: 1px solid var(--line); border-radius: 8px; color: var(--fg); font: 12px/1.45 -apple-system, system-ui, sans-serif;
+       text-transform: none; letter-spacing: 0; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  .lbl { font-size: 12px; color: var(--dim); margin: 8px 0 4px; } .lbl:first-of-type { margin-top: 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   #r-off a { color: var(--acc); }
-  #asblink { float: right; color: var(--acc); text-decoration: none; font-size: 12px; }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .seg button { flex: 1; padding: 8px 0; background: none; border: 0; color: var(--fg); font: inherit; cursor: pointer; }
+  .seg button { flex: 1; padding: 7px 0; background: none; border: 0; color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; }
+  .seg button:hover:not(:disabled):not(.on) { background: rgba(255,255,255,.05); }
   .seg button + button { border-left: 1px solid var(--line); }
   .seg button.on { background: var(--acc); color: #fff; }
   .seg button:disabled { color: #555; cursor: default; }
+  .seg.slim { margin-top: 6px; border-style: dashed; } .seg.slim button { padding: 4px 0; font-size: 12px; color: var(--dim); }
   .row { display: flex; justify-content: space-between; gap: 12px; color: var(--dim); margin: 4px 0; }
-  .row b { text-align: right; overflow-wrap: anywhere; }
-  .row b { color: var(--fg); font-weight: 500; }
-  .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
-  .gps { display: flex; gap: 8px; }
-  .gps label { flex: 1; color: var(--dim); font-size: 12px; }
-  .gps input { width: 100%; box-sizing: border-box; margin-top: 2px; padding: 6px; background: none; color: var(--fg);
-               border: 1px solid var(--line); border-radius: 6px; font: inherit; }
-  label.chk { display: flex; gap: 8px; align-items: center; color: var(--dim); margin-top: 14px; cursor: pointer; }
+  .row b { text-align: right; overflow-wrap: anywhere; color: var(--fg); font-weight: 500; }
+  .note { color: var(--dim); font-size: 12px; margin-top: 6px; } .note:empty { display: none; }
+  .gps { display: flex; gap: 6px; margin-bottom: 6px; }
+  .gps input { flex: 1; min-width: 0; padding: 6px 8px; background: none; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 13px; }
+  .radio { display: flex; gap: 10px; align-items: center; } .radio .seg { flex: none; width: 110px; } .radio input { flex: 1; accent-color: var(--acc); }
+  label.chk { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 12px; cursor: pointer; }
+  /* narrow windows: the unit on top, the cards below in columns */
+  @media (max-width: 1000px) {
+    #top { height: auto; flex-wrap: wrap; padding: 8px 12px; } #top nav { margin-left: 0; flex-wrap: wrap; }
+    main { flex-direction: column; height: auto; padding: 12px; }
+    #left { align-self: stretch; } #unit { height: auto; width: 100%; }
+    aside { width: 100%; overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-items: start; }
+  }
   #console, #log { width: 0; min-width: 100%; box-sizing: border-box; }  /* long log lines must not widen #left (it sizes to #unit) */
   #console { background: #0d0f11; border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; height: 200px; }
   #console .bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 12px; }
@@ -66,6 +91,12 @@
 </style>
 </head>
 <body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <span class="chip" title="Power state of the unit">SYNC <b id="s-vm">–</b></span>
+  <span class="chip" title="Screen frames per second">Screen <b id="s-fps">–</b></span>
+  <nav><a href="/" class="on">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/terminal">Terminal</a></nav>
+</header>
 <main>
  <div id="left">
   <div id="unit">
@@ -93,53 +124,58 @@
   </div>
  </div>
   <aside>
-    <a id="asblink" href="/asbuilt">AsBuilt config →</a> <a id="canlink" href="/can">CAN / car →</a>
-    <a id="wifilink" href="/wifi">Wi-Fi →</a> <a id="featlink" href="/features">Features →</a>
-    <h2>Power</h2>
-    <div class="seg" id="pwr1"><button data-v="shutdown">Shutdown</button><button data-v="wakeup">Wakeup</button></div>
-    <div class="seg" id="pwr2" style="margin-top:6px"><button data-v="suspend">Suspend</button><button data-v="resume">Resume</button></div>
-    <div class="note">Ignition off + driver door open = standby (screen off, still running), like the car; it suspends after 10 min.
-      Suspend keeps RAM (Resume is instant). Shutdown closes all apps (~2–3 min here) and powers off; Wakeup = cold boot (3–4 min here).</div>
-    <div class="seg" id="battery" style="margin-top:8px"><button data-v="off">Battery disconnect</button></div>
-    <h2>Ignition</h2>
-    <div class="seg" id="ign">
-      <button data-v="off">Off</button><button data-v="acc">ACC</button><button data-v="run">Run</button><button data-v="start">Start</button>
-    </div>
-    <h2>Driver door</h2>
-    <div class="seg" id="door">
-      <button data-v="closed">Closed</button><button data-v="open">Open</button>
-    </div>
-    <div class="note">Sets the driver-door bit in the body CAN message (ignition off + door open = standby) and the door GPIO the welcome animation watches.</div>
-    <h2>Status</h2>
-    <div class="row">SYNC power <b id="s-vm">–</b></div>
-    <div class="note" id="s-setup" hidden></div>
-    <div class="row">Screen <b id="s-fps">–</b></div>
-    <div class="note">Faceplate keys and knobs go to the unit like a real faceplate (LIN button frames).</div>
-    <label class="chk"><input type="checkbox" id="dbg"> Show hotspots</label>
-    <h2>Location (GPS)</h2>
-    <div class="gps">
-      <label>Lat <input id="g-lat" type="number" step="any" min="-90" max="90" placeholder="48.8584"></label>
-      <label>Lon <input id="g-lon" type="number" step="any" min="-180" max="180" placeholder="2.2945"></label>
-    </div>
-    <div class="seg" style="margin-top:6px"><button id="g-set">Set location</button><button id="g-here">Use my location</button></div>
-    <div class="row">Current <b id="g-cur">–</b></div>
-    <div class="note" id="g-note">Fed to the unit as its GPS fix; stays on this computer (out/glctl/gps.json). "Use my location" asks the browser for your position.</div>
-    <h2>USB stick</h2>
-    <div class="row">Stick <b id="u-name">none</b></div>
-    <div class="seg" style="margin-top:6px"><button id="u-pick">Choose zip…</button><button id="u-ins" disabled>Insert</button><button id="u-ej" disabled>Eject</button></div>
-    <input type="file" id="u-file" accept=".zip,application/zip" hidden>
-    <div class="note" id="u-note">The zip's folders and files become a FAT32 flash drive in the unit's USB port (music, pictures, software updates). The zip itself isn't changed; files the unit writes to the stick are lost when you choose a new zip.</div>
-    <h2>Radio (emulated head unit)</h2>
-    <div class="note" id="r-off" hidden></div>
-    <div class="row">Station <b id="r-st">–</b></div>
-    <div class="seg" style="margin-top:6px"><button id="r-spk">Speaker off</button></div>
-    <label class="chk">Volume <input type="range" id="r-vol" min="0" max="1" step="0.05" value="0.6"></label>
-    <div class="note" id="r-note">The car's radio is a separate unit; the emulator plays its "broadcast" (a track from media/) here while SYNC has the radio source on.</div>
-    <audio id="r-audio" loop preload="none"></audio>
-    <h2>Instrument cluster (IPC)</h2>
-    <div class="ipc" id="ipc"></div>
-    <div class="note">There is no cluster in the emulator: what SYNC sends to it (nav street, maneuver, caller, track) is shown here.</div>
-    <div id="log"></div>
+    <section>
+      <h2>Power <span class="i" tabindex="0" data-tip="Ignition off + driver door open = standby (screen off, still running), like the car; it suspends after 10 min. Suspend keeps RAM (Resume is instant). Shutdown closes all apps (2 to 3 min) and powers off; Wakeup is a cold boot (3 to 4 min).">i</span></h2>
+      <div class="grid2">
+        <div class="seg" id="pwr1"><button data-v="shutdown">Shutdown</button><button data-v="wakeup">Wakeup</button></div>
+        <div class="seg" id="pwr2"><button data-v="suspend">Suspend</button><button data-v="resume">Resume</button></div>
+      </div>
+      <div class="note" id="s-setup" hidden></div>
+      <div class="seg slim" id="battery"><button data-v="off">Battery disconnect</button></div>
+    </section>
+    <section>
+      <h2>Car <span class="i" tabindex="0" data-tip="Ignition and the driver door go to the unit as body CAN signals (the door also as the GPIO the welcome animation watches). Ignition off + door open = standby.">i</span></h2>
+      <div class="lbl">Ignition</div>
+      <div class="seg" id="ign">
+        <button data-v="off">Off</button><button data-v="acc">ACC</button><button data-v="run">Run</button><button data-v="start">Start</button>
+      </div>
+      <div class="lbl">Driver door</div>
+      <div class="seg" id="door"><button data-v="closed">Closed</button><button data-v="open">Open</button></div>
+    </section>
+    <section>
+      <h2>Location <span class="i" tabindex="0" data-tip="Fed to the unit as its GPS fix; it stays on this computer (out/glctl/gps.json). &quot;My location&quot; asks the browser for your position.">i</span>
+        <b class="val" id="g-cur">–</b></h2>
+      <div class="gps">
+        <input id="g-lat" type="number" step="any" min="-90" max="90" placeholder="Lat 48.8584" aria-label="Latitude">
+        <input id="g-lon" type="number" step="any" min="-180" max="180" placeholder="Lon 2.2945" aria-label="Longitude">
+      </div>
+      <div class="seg"><button id="g-set">Set</button><button id="g-here">My location</button></div>
+      <div class="note" id="g-note"></div>
+    </section>
+    <section>
+      <h2>USB stick <span class="i" tabindex="0" data-tip="The zip's folders and files become a FAT32 flash drive in the unit's USB port (music, pictures, software updates, mods). The zip itself isn't changed; files the unit writes to the stick are lost when you choose a new zip.">i</span>
+        <b class="val" id="u-name">none</b></h2>
+      <div class="seg"><button id="u-pick">Choose zip…</button><button id="u-ins" disabled>Insert</button><button id="u-ej" disabled>Eject</button></div>
+      <input type="file" id="u-file" accept=".zip,application/zip" hidden>
+      <div class="note" id="u-note"></div>
+    </section>
+    <section>
+      <h2>Radio <span class="i" tabindex="0" data-tip="The car's radio is a separate unit; the emulator plays its &quot;broadcast&quot; (a track from media/) here while SYNC has the radio source on.">i</span>
+        <b class="val" id="r-st">–</b></h2>
+      <div class="note" id="r-off" hidden></div>
+      <div class="radio"><div class="seg"><button id="r-spk">Speaker off</button></div>
+        <input type="range" id="r-vol" min="0" max="1" step="0.05" value="0.6" aria-label="Volume" title="Volume"></div>
+      <div class="note" id="r-note"></div>
+      <audio id="r-audio" loop preload="none"></audio>
+    </section>
+    <section>
+      <h2>Instrument cluster <span class="i" tabindex="0" data-tip="There is no cluster in the emulator: what SYNC sends to it (navigation street, maneuver, caller, track) is shown here.">i</span></h2>
+      <div class="ipc" id="ipc"></div>
+    </section>
+    <section class="foot">
+      <label class="chk"><input type="checkbox" id="dbg"> Show faceplate hotspots</label>
+      <div id="log"></div>
+    </section>
   </aside>
 </main>
 <script>

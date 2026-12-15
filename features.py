@@ -4,6 +4,7 @@
 
   sound       off: the unit's audio drivers are not started (tools/build_ifs.py), QEMU opens no sound device
   wifi        off: no Wi-Fi chip model (wilink.py), no driver in the unit, no network in QEMU
+  images_gb   room for apps and mods (/fs/images) a new unit gets, in GB (tools/disk.py; the stock 1 or 4/8/16)
   navigation  off: AsBuilt says "no navigation" (web/asbuilt.py), so the unit neither loads nor shows it.
               Switched by setup_navigation.py, which adds the maps it needs.
 
@@ -50,8 +51,25 @@ def write(path, f):
     os.replace(path + '.tmp', path)
 
 
+def raw():
+    try:
+        with open(FILE) as f: d = json.load(f)
+    except (OSError, ValueError): return {}
+    return d if isinstance(d, dict) else {}
 def save(**change):
-    write(FILE, {**read(FILE), **{k: bool(v) for k, v in change.items() if k in NAMES}})
+    write(FILE, {**raw(), **{k: bool(v) for k, v in change.items() if k in NAMES}})
+IMAGES_DEFAULT, IMAGES_SIZES = 8, (1, 4, 8, 16)
+def images_gb():
+    """/fs/images size for a new unit (GB)"""
+    v = raw().get('images_gb', IMAGES_DEFAULT)
+    return v if v in IMAGES_SIZES else IMAGES_DEFAULT
+def save_images(gb):
+    if gb in IMAGES_SIZES: write(FILE, {**raw(), 'images_gb': gb})
+def ask_images():
+    while True:
+        a = input(f'Room for apps and mods (/fs/images) in GB: 1 (as in the car), 4, 8 or 16? [{images_gb()}] ').strip()
+        if not a: return save_images(images_gb())
+        if a.isdigit() and int(a) in IMAGES_SIZES: return save_images(int(a))
 
 
 # ---------- terminal menu ----------
@@ -99,7 +117,8 @@ def menu():
     print('\nWhat should the unit have? Fewer features start faster on a slow computer.')
     print('You can change this later on the Features page of the web interface.')
     print('Navigation needs map files: add it later with ' + ('sync3-setup-navigation.bat' if os.name == 'nt' else './setup-navigation.sh') + '.\n')
-    if os.name != 'nt' and os.environ.get('TERM', 'dumb') == 'dumb': f = ask_lines(f); save(**{k: f[k] for k, _, _ in MENU}); return
+    if os.name != 'nt' and os.environ.get('TERM', 'dumb') == 'dumb':
+        f = ask_lines(f); save(**{k: f[k] for k, _, _ in MENU}); ask_images(); return
     if os.name == 'nt': os.system('')                           # switches the console's escape sequences on
     print('Up/Down: move   Space: on/off   Enter: continue\n')
     at = 0; n = len(MENU); first = True
@@ -116,6 +135,7 @@ def menu():
         else: break
         draw()
     save(**{k: f[k] for k, _, _ in MENU}); print()
+    ask_images(); print()
 
 
 if __name__ == '__main__':

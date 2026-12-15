@@ -15,6 +15,9 @@ def drain(until=None, t=T):
         if until and until in buf: break
     return buf.decode('latin1')
 drain(t=0.5)
+# Ctrl-C first: a client that gave up before a busy unit had read its whole command leaves half a line behind (QEMU
+# drops what a closed connection had not delivered), and an open quote in it would swallow every later command.
+s.sendall(b'\x03'); drain(t=1.0)
 for c in sys.argv[1:]:
     n = int(time.time()*1000); mark = '__END_%d__' % n
     s.sendall((c + f'; echo __END_""{n}__\r').encode())

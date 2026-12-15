@@ -47,9 +47,12 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
 | `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
-| `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), AsBuilt cache (`oidcache.py`), USB stick images (`usbdisk.py`) |
-| `web/` | web interface (`server.py`, standard library only) |
+| `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), writing into images (`qimg.py`), AsBuilt cache (`oidcache.py`), USB stick images (`usbdisk.py`) |
+| `web/` | web interface (`server.py`, standard library only); every page starts with the same top bar (`#top`), copied into each HTML file |
+| `tools/fmods.py` | FMods installer and FMods Tools on the unit (Mods page) |
+| `tools/disk.py` | a larger `/fs/images` (room for apps and mods), Features page and new units |
 | `sh.py`, `mon.py`, `door.py` | root shell in the guest, QEMU monitor, door GPIO |
+| `web/terminal.html`, `web/vendor/xterm/` | Terminal page: xterm.js 6.0.0 and its fit add-on 0.11.0 (MIT, from npm, unchanged but for the source-map line) |
 
 Disk chain: `out/ford-emmc.raw` (never written) ← `out/emmc.qcow2` (patches) ← `out/maps.qcow2` (optional,
 64 GiB) ← `out/state.qcow2` (the unit's own writes; delete it for a factory reset).
@@ -222,7 +225,12 @@ Pick the lowest layer that is still simple, in this order:
   never half set up. `firstboot.py settle` removes the marker once the unit has stayed ready for a while, vmcu.py does
   at a clean power-off; a hard stop before that discards `state.qcow2`. Up to v0.3 the set-up ended with an automatic
   restart. `SYNEMU_NO_FIRSTBOOT=1` skips all this. `out/setup_status` is shown in the web interface.
-- Root shell: `python3 sh.py 'cmd' ...` (UART4). Commands in `/fs/mp/bin` need
+- Root shell: `python3 sh.py 'cmd' ...` (UART4). The web Terminal page uses the same port (`Term` in
+  `web/server.py`): while a Terminal page is open, sh.py gets "connection refused" (QEMU serves one client); it lets
+  go 30 s after the page closes. To type into the same shell yourself while a page is open: `POST /api/term/input`
+  (body = keys, header `X-Synemu: term`, `\r` ends a line) and read with `GET /api/term?after=N` (base64). `fmods.guest()` takes the port from it (`fmods.HOOK`). The other shell, on
+  `/dev/ser1` (`out/shell.sock`), is no use for typing: `Receiver_DAB_DDS_Client` reads that port as well and gets
+  most keys. `/dev/ser3` (the Ford console) is every boot program's stdin. Commands in `/fs/mp/bin` need
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Logs inside the unit: `sloginfo`.
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
   the shell. Read the disk from the host instead (`qemu-img convert` with a `json:` raw offset; add `-U` while
@@ -234,6 +242,15 @@ Pick the lowest layer that is still simple, in this order:
   QEMU's CPU time and bytes read until that message. If both stand still for a minute, it appends the unit's registers
   and interrupt counts to `out/logs/stalled-start.log` and starts QEMU again; `vmcu.py` then connects again. To test
   it, send the monitor `stop` a few seconds after the start.
+- Speed on the Windows test PC (i7-3632QM, 2012) against an M5 Pro Mac: per operation QEMU is 2.4x (translated code)
+  to 6-7x (its C helpers) slower there, about the CPU gap; nothing Windows-specific. But an idle unit has a fixed load
+  every real second (1 ms tick, about 8,000 context switches, the VMCU link, the HMI; about 62 % of one Mac core). On
+  the PC that needs more than the 2 emulated CPUs can get, so the guest never goes idle: priority-10 programs starve
+  (`RCN_DiagnosticsAgent`), `NAV_LocationService` piles up hundreds of threads waiting for it (clears by itself), and
+  everything looks 25-35x slower in `pidin times`. The PC's hard disk is not the cause (about 1 % busy). Halving that
+  fixed load would be the lever; not investigated further. Profiles show the same hot functions on both hosts (BQL
+  waits about 15 %). Each QNX context switch writes CONTEXTIDR twice and does a TLBIASID: in QEMU three full TLB
+  flushes plus a jump-cache wipe, about 24,000 flushes a second, roughly 30 % of vCPU time.
 - QEMU must end by its own `quit` (or SIGTERM on macOS): killed, it loses qcow2 metadata it holds in memory, and the unit
   finds "Corrupted file system" at the next start. The monitor serves one client at a time, so a tool that keeps it open
   blocks the power-off. `synemu.py` `quit_qemu()` tries for 20 s before it kills.
@@ -258,6 +275,47 @@ Pick the lowest layer that is still simple, in this order:
   through the shell.
 - `ls`, `grep` and most tools live in `/fs/mp/bin`, not `/bin`; a missing `/bin/ls` is normal.
 
+### FMods (`tools/fmods.py`, Mods page)
+
+- No FMods file is in the repository: the user picks the zips from syncdb.fmods.net. The FMods Installer zip must have
+  the published MD5 (`DAEMON_MD5`); only `usb_installer.sh` from its `SyncMyRide/DAEMON.tar.gz` is used. FMods Tools is
+  not pinned (it gets updates); it must have `SyncMyMod/autoinstall.sh` with `MODNAME="FMODS_TOOLS..."`.
+- The package's own route (jailbreak, then the updater runs `post_script.sh`) is not needed: the daemon goes straight
+  to `/fs/mp/scripts/usb_installer.sh` through the root shell (`printf` with octal escapes), and `# DC_USB_INSTALLER`
+  plus `/fs/mp/scripts/usb_installer.sh &` are appended to `/fs/mp/scripts/startup_gf.sh`, like `post_script.sh` does.
+  The unit's `printf` uses only its first argument: write each line with its own `echo`.
+- The daemon polls for `/pps/qnx/mount/umass0` and runs `/fs/usb0/SyncMyMod/autoinstall.sh` once per stick. Our USB
+  stick triggers it within seconds. FMods Tools then waits for the stick to go and asks the PowerManager to reboot
+  (`instutility`, through `libNS_MessageCenter`); the unit sends the VMCU SET_PM_STATE(8), and `vmcu.py` power-cycles
+  it: QEMU quits and a detached helper starts the emulator again once `vmcu.py` has ended (`restart_later`).
+- Whether the daemon runs: the line after its start line in `startup_gf.sh` writes its process ID to
+  `/fs/tmpfs/usb_installer.pid` (`fmods.PIDF`), and the check looks in `/proc`. `pidin ar` took 1-2 minutes on the
+  slow Windows PC, longer than the checks waited, and the install gave up although the daemon ran.
+- `Forensics: Failed IPC message send, code 13: Permission denied` on the console is stock boot noise (also on units
+  without FMods).
+- `web/server.py` `mods_install()` runs only with the car link up (the restarts must power off gracefully: a hard stop
+  soon after writing `/fs/mp` can lose the file) and not while a new unit is settling.
+- One shell client at a time (`fmods.SHELL`): the unit runs every command it was sent, also those of a client that gave
+  up waiting. On the slow Windows PC overlapping status checks piled up in the shell and each took minutes.
+
+### Room for apps and mods (`tools/disk.py`)
+
+- The stock `/fs/images` (1008 MiB, primary partition type 180) is full after FMods Tools (`fmods_apps_data`). The boot
+  image mounts `/dev/hd0t180` on `/fs/images` itself, so a larger one is a logical partition of type 180 at the end of
+  the 64 GiB disk (before the DPS, the last MiB), and the stock entry is retired (type 0x7f). Only `state.qcow2` is
+  written; `out/images.json` lists the sectors written outside the partition (MBR, EBRs) so `relayout()` can put them
+  back. The maps (`emmc_grow.py`) come first in the EBR chain, ours is linked from the last map EBR (or is the only EBR,
+  at 4 GiB); `emmc_grow.attach()` calls `relayout()` and `build()` keeps the maps below it (`disk.limit()`).
+- New unit: `run.py` formats it before the first start (`features.images_gb()`, asked at first launch, default 8).
+  Unit in use (Features page, `disk_grow` in `web/server.py`): graceful shutdown, `stage()` adds it as type 186, the
+  unit starts and copies `/fs/images` onto it (`copy_commands`; FMods' `devb-loopback` of `virtual_usb.img` keeps that
+  file open, so those drivers are ended first), shutdown, `switch()`, start. On a failure the stock table comes back
+  (`cancel`). One grow, from the stock size only. The copy's output goes to `out/logs/disk.log`.
+- `qnx6.make()` writes filesystems over 2 GiB with a two-level bitmap tree and several inode-table pointer blocks in
+  the superblock root (one block holds 256 pointers). `chkqnx6fs` on a mounted filesystem only says "potentially
+  unstable"; check an unmounted one (on the slow Windows PC it never finished, so the grow checks by mounting).
+  `qemu-io` writes at most 2 GiB per command. QNX `wc` pads its numbers.
+
 ### Features (`features.py`)
 
 - Read at every start. `run.py` rebuilds the boot image when `tools/build_ifs.py`, the guest libraries or the sound
@@ -271,6 +329,10 @@ Pick the lowest layer that is still simple, in this order:
 - `emmc_grow.attach()` grows `state.qcow2` before rebasing it onto `maps.qcow2`. In the other order qemu-img fills the new
   part with zeros and hides the maps. DPS (the last MiB: OID cache, licence text at end - 0xFD200) moves along.
 - `qemu-io` splits its command at spaces and has no quoting: give it bare file names and set the working directory.
+- Never write data into an image with `qemu-io` `write -s FILE`: it opens FILE with `fopen(..., "r")`, text mode on
+  Windows, so the data ends at the first 0x1A byte (CR LF becomes LF) and qemu-io repeats what it read to fill the length,
+  without an error. That made the 4 GB `/fs/images` unmountable on Windows. Use `tools/qimg.py` `write()` (qemu-img into
+  a raw window of the image, checked by reading back).
 
 ## Supporting another firmware version
 

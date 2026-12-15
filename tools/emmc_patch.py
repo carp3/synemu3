@@ -9,7 +9,7 @@ would make run.py discard out/state.qcow2 (the unit's settings); the patched blo
 never writes, so its own writes on top stay valid. run.py calls this when the patch list changes (STAMP)."""
 import hashlib, os, subprocess, sys, tempfile, mmap
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import qnx6
+import qnx6, qimg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARGS = [x for x in sys.argv[1:] if x != '--update']
@@ -149,11 +149,7 @@ def apply(img, edits, check=True):
     times = os.stat(img)
     if check: edits = [e for e in edits if read(img, e[1], len(e[2])) != e[2]]
     for desc, off, new in edits:
-        with tempfile.NamedTemporaryFile(delete=False) as t: t.write(new)
-        # qemu-io splits its command at spaces (a Windows user name may have one): bare file name, run in its folder
-        subprocess.run([tool('qemu-io'), '-f', 'qcow2', '-c', f'write -s {os.path.basename(t.name)} {off} {len(new)}',
-                        os.path.abspath(img)], check=True, capture_output=True, cwd=os.path.dirname(t.name))
-        os.unlink(t.name)
+        qimg.write(img, off, new)           # not qemu-io write -s: it reads its file in text mode on Windows (qimg.py)
         print(f'{os.path.basename(img)} {off:#x}: {desc}')
     if check: os.utime(img, ns=(times.st_atime_ns, times.st_mtime_ns))
 
