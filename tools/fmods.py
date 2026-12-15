@@ -124,7 +124,7 @@ def installed(wait=True):
     """what is on the unit: {'daemon': bool, 'running': bool, 'tools': MODNAME or ''}"""
     out = guest(f'[ -f {DAEMON} ] && grep -q "^{DAEMON} &" {STARTUP} && echo @DAEMON; '
                 f'if grep -q {PIDF} {STARTUP}; then [ -f {PIDF} ] && [ -d /proc/$(cat {PIDF}) ] && echo @RUNNING; '
-                'else pidin ar | grep -q "[u]sb_installer.sh" && echo @RUNNING; fi; '
+                f'elif [ -f {DAEMON} ]; then pidin ar | grep -q "[u]sb_installer.sh" && echo @RUNNING; fi; '
                 f'echo "@TOOLS $(cat {TOOLS_MARK} 2>/dev/null)"', wait=wait)
     tools = re.search(r'^@TOOLS ?(\S*)', out, re.M)
     return {'daemon': bool(re.search('^@DAEMON', out, re.M)), 'running': bool(re.search('^@RUNNING', out, re.M)),

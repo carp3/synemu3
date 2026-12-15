@@ -340,6 +340,9 @@ Pick the lowest layer that is still simple, in this order:
   `/proc/<pid>`, milliseconds), and only falls back to the shell when the helper does not answer. Through the shell
   that check took minutes on the slow PC, and while a Terminal page held the port it never ran: the page then said
   the unit was not running although it was.
+- The shell check runs `pidin ar` only when the daemon is there without its PID line (installed by an older synemu3).
+  Run on every check, it took more than the 4-minute limit on the slow PC, so a unit without FMods never got an answer
+  and the Mods page kept its Install button off (v0.4).
 - One shell client at a time (`fmods.SHELL`): the unit runs every command it was sent, also those of a client that gave
   up waiting. On the slow Windows PC overlapping status checks piled up in the shell and each took minutes.
 
