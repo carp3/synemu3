@@ -1916,12 +1916,10 @@
      }
  
      xhci_set_ep_state(xhci, epctx, sctx, EP_STOPPED);
-@@ -1750,6 +1756,87 @@
-     usb_handle_packet(xfer->packet.ep->dev, &xfer->packet);
-     xhci_try_complete_packet(xfer);
+@@ -1752,6 +1758,87 @@
      return 0;
-+}
-+
+ }
+ 
 +/*
 + * Control transfers queued one stage at a time. QEMU runs a control transfer once its SETUP, DATA and STATUS
 + * stages are all on the ring (xhci_ring_chain_length), as Linux queues them. The xHCI spec lets software queue
@@ -2001,9 +1999,11 @@
 +    default:
 +        return false;
 +    }
- }
- 
++}
++
  static void xhci_calc_intr_kick(XHCIState *xhci, XHCITransfer *xfer,
+                                 XHCIEPContext *epctx, uint64_t mfindex)
+ {
 @@ -1969,6 +2056,16 @@
      epctx->kick_active++;
      while (1) {
@@ -2021,12 +2021,10 @@
          if (length <= 0) {
              if (epctx->type == ET_ISO_OUT || epctx->type == ET_ISO_IN) {
                  /* 4.10.3.1 */
-@@ -2742,6 +2839,23 @@
- 
-     xhci->mfindex_start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+@@ -2744,6 +2841,23 @@
      xhci_mfwrap_update(xhci);
-+}
-+
+ }
+ 
 +/*
 + * Register layout. QEMU's own: capabilities and extended capabilities at 0 (0x40), operational at 0x40, runtime at
 + * 0x1000, doorbells at 0x2000. "dwc3-layout" uses the Synopsys DWC3's instead: CAPLENGTH 0x20, operational at
@@ -2042,9 +2040,11 @@
 +static uint32_t xhci_caplen(XHCIState *xhci)
 +{
 +    return xhci->dwc3_layout ? DWC3_CAPLEN : LEN_CAP;
- }
- 
++}
++
  static uint64_t xhci_cap_read(void *ptr, hwaddr reg, unsigned size)
+ {
+     XHCIState *xhci = ptr;
 @@ -2751,7 +2865,7 @@
  
      switch (reg) {
@@ -2087,18 +2087,10 @@
          }
          xhci->crcr_low &= ~(CRCR_CA | CRCR_CS);
          break;
-@@ -3209,6 +3325,22 @@
+@@ -3217,6 +3333,22 @@
+     .endianness = DEVICE_LITTLE_ENDIAN,
+ };
  
- static const MemoryRegionOps xhci_cap_ops = {
-     .read = xhci_cap_read,
-+    .write = xhci_cap_write,
-+    .valid.min_access_size = 1,
-+    .valid.max_access_size = 4,
-+    .impl.min_access_size = 4,
-+    .impl.max_access_size = 4,
-+    .endianness = DEVICE_LITTLE_ENDIAN,
-+};
-+
 +/* DWC3 layout: the extended capabilities, read as the same registers at 0x20.. of QEMU's layout */
 +static uint64_t xhci_extcap_read(void *ptr, hwaddr reg, unsigned size)
 +{
@@ -2107,9 +2099,17 @@
 +
 +static const MemoryRegionOps xhci_extcap_ops = {
 +    .read = xhci_extcap_read,
-     .write = xhci_cap_write,
-     .valid.min_access_size = 1,
-     .valid.max_access_size = 4,
++    .write = xhci_cap_write,
++    .valid.min_access_size = 1,
++    .valid.max_access_size = 4,
++    .impl.min_access_size = 4,
++    .impl.max_access_size = 4,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
+ static const MemoryRegionOps xhci_oper_ops = {
+     .read = xhci_oper_read,
+     .write = xhci_oper_write,
 @@ -3434,24 +3566,34 @@
      usb_xhci_init(xhci);
      xhci->mfwrap_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, xhci_mfwrap_timer, xhci);
@@ -2491,12 +2491,10 @@
 +}
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
-@@ -1371,8 +1371,59 @@
-     };
- 
+@@ -1373,6 +1373,57 @@
      gicv5_update_ppi_state(env, timeridx_to_ppi[timeridx], level);
-+}
-+
+ }
+ 
 +static uint64_t gt_indirect_access_timer_offset(CPUARMState *env, int timeridx);
 +
 +/*
@@ -2529,8 +2527,8 @@
 +
 +    return n < ARRAY_SIZE(gt_space) &&
 +           gt_space[n][timeridx].hold > qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
- }
- 
++}
++
 +static void gt_count_overdue(ARMCPU *cpu, int timeridx)
 +{
 +    unsigned n = CPU(cpu)->cpu_index;
@@ -2551,17 +2549,17 @@
  static void gt_update_irq(ARMCPU *cpu, int timeridx)
  {
      CPUARMState *env = &cpu->env;
-@@ -1388,6 +1439,10 @@
-     if ((ss == ARMSS_Root || ss == ARMSS_Realm) &&
-         ((timeridx == GTIMER_VIRT && (cnthctl & R_CNTHCTL_CNTVMASK_MASK)) ||
-          (timeridx == GTIMER_PHYS && (cnthctl & R_CNTHCTL_CNTPMASK_MASK)))) {
-+        irqstate = 0;
-+    }
-+
-+    if (gt_held(cpu, timeridx)) {
+@@ -1391,6 +1442,10 @@
          irqstate = 0;
      }
  
++    if (gt_held(cpu, timeridx)) {
++        irqstate = 0;
++    }
++
+     /*
+      * We update both the GICv5 PPI and the external-GIC irq line
+      * (whichever of the two mechanisms is unused will do nothing)
 @@ -1545,7 +1600,9 @@
           * set the timer for as far in the future as possible. When the
           * timer expires we will reset the timer for any remaining period.
@@ -2581,6 +2579,87 @@
      gt_recalc_timer(env_archcpu(env), timeridx);
  }
  
+@@ -9609,6 +9667,80 @@
+ #endif
+ 
+ /*
++ * synemu3: the only EL change hooks of an AArch32 CPU without EL2 and GICv3 are those of the PMU. They matter only if
++ * a counter can run in one EL and not in the other, which takes PMCR.E and a filter bit, or a change of the security
++ * state (through Monitor mode: the callers rule that out). Otherwise they just sample counts that every access to a
++ * PMU register samples anyway.
++ */
++bool arm_el_change_hooks_idle(CPUARMState *env)
++{
++    const uint64_t filt = PMXEVTYPER_P | PMXEVTYPER_U | PMXEVTYPER_NSK |
++                          PMXEVTYPER_NSU | PMXEVTYPER_NSH | PMXEVTYPER_M;
++    ARMCPU *cpu = env_archcpu(env);
++    ARMELChangeHook *hook;
++
++    if (arm_feature(env, ARM_FEATURE_AARCH64) ||
++        arm_feature(env, ARM_FEATURE_EL2) ||
++        arm_feature(env, ARM_FEATURE_M)) {
++        return false;
++    }
++    QLIST_FOREACH(hook, &cpu->pre_el_change_hooks, node) {
++        if (hook->hook != pmu_pre_el_change) {
++            return false;
++        }
++    }
++    QLIST_FOREACH(hook, &cpu->el_change_hooks, node) {
++        if (hook->hook != pmu_post_el_change) {
++            return false;
++        }
++    }
++    if (!(env->cp15.c9_pmcr & PMCRE)) {
++        return true;
++    }
++    if (env->cp15.pmccfiltr_el0 & filt) {
++        return false;
++    }
++    for (unsigned i = 0; i < pmu_num_counters(env); i++) {
++        if (env->cp15.c14_pmevtyper[i] & filt) {
++            return false;
++        }
++    }
++    return true;
++}
++
++/*
++ * synemu3: system calls, aborts and undefined instructions without the BQL. QNX makes thousands of system calls a
++ * second, and each one waited for the lock that the other CPU and the devices use too. arm_cpu_do_interrupt() needs
++ * it for the EL change hooks (idle here) and to set CPU_INTERRUPT_EXITTB, which is not needed: after an exception
++ * cpu_exec_loop() starts with last_tb = NULL and chains nothing to it. IRQs still take the BQL.
++ */
++bool arm_cpu_do_interrupt_nobql(CPUState *cs)
++{
++    CPUARMState *env = cpu_env(cs);
++    uint64_t last_pc = cs->cc->get_pc(cs);
++
++    switch (cs->exception_index) {
++    case EXCP_SWI:
++    case EXCP_UDEF:
++    case EXCP_PREFETCH_ABORT:
++    case EXCP_DATA_ABORT:
++        break;
++    default:
++        return false;
++    }
++    if (arm_el_is_aa64(env, env->exception.target_el) ||
++        qemu_loglevel_mask(CPU_LOG_INT) ||
++        (env->uncached_cpsr & CPSR_M) == ARM_CPU_MODE_MON ||
++        (env->exception.target_el == 3 && !arm_is_secure(env)) ||
++        !arm_el_change_hooks_idle(env)) {
++        return false;
++    }
++    arm_cpu_do_interrupt_aarch32(cs);
++    arm_do_plugin_vcpu_discon_cb(cs, last_pc);
++    return true;
++}
++
++/*
+  * Handle a CPU exception for A and R profile CPUs.
+  * Do any appropriate logging, handle PSCI calls, and then hand off
+  * to the AArch64-entry or AArch32-entry function depending on the
 --- a/hw/usb/meson.build
 +++ b/hw/usb/meson.build
 @@ -36,6 +36,7 @@
@@ -2855,3 +2934,108 @@
 +}
 +
 +type_init(pad_register_types)
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -729,9 +729,11 @@
+     if (replay_exception()) {
+         const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
+ 
+-        bql_lock();
+-        tcg_ops->do_interrupt(cpu);
+-        bql_unlock();
++        if (!tcg_ops->do_interrupt_nobql || !tcg_ops->do_interrupt_nobql(cpu)) {
++            bql_lock();
++            tcg_ops->do_interrupt(cpu);
++            bql_unlock();
++        }
+         cpu->exception_index = -1;
+ 
+         if (unlikely(cpu_single_stepping(cpu))) {
+--- a/include/accel/tcg/cpu-ops.h
++++ b/include/accel/tcg/cpu-ops.h
+@@ -171,6 +171,12 @@
+ #else
+     /** @do_interrupt: Callback for interrupt handling.  */
+     void (*do_interrupt)(CPUState *cpu);
++    /**
++     * @do_interrupt_nobql: synemu3: optional; take the pending synchronous
++     * exception without the BQL and return true, or return false to get
++     * @do_interrupt under the BQL.
++     */
++    bool (*do_interrupt_nobql)(CPUState *cpu);
+     /** @cpu_exec_interrupt: Callback for processing interrupts in cpu_exec */
+     bool (*cpu_exec_interrupt)(CPUState *cpu, int interrupt_request);
+     /** @cpu_exec_reset: Callback for reset in cpu_exec.  */
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -2607,6 +2607,7 @@
+     .cpu_exec_halt = arm_cpu_exec_halt,
+     .cpu_exec_reset = cpu_reset,
+     .do_interrupt = arm_cpu_do_interrupt,
++    .do_interrupt_nobql = arm_cpu_do_interrupt_nobql,
+     .do_transaction_failed = arm_cpu_do_transaction_failed,
+     .do_unaligned_access = arm_cpu_do_unaligned_access,
+     .adjust_watchpoint_address = arm_adjust_watchpoint_address,
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -1065,6 +1065,10 @@
+ #endif
+ 
+ /* Call any registered EL change hooks */
++/* synemu3: true if the EL change hooks have nothing to do (helper.c) */
++bool arm_el_change_hooks_idle(CPUARMState *env);
++bool arm_cpu_do_interrupt_nobql(CPUState *cs);
++
+ static inline void arm_call_pre_el_change_hook(ARMCPU *cpu)
+ {
+     ARMELChangeHook *hook, *next;
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -787,18 +787,26 @@
+ void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)
+ {
+     cpsr_write(env, val, mask, CPSRWriteByInstr);
+-    /* TODO: Not all cpsr bits are relevant to hflags.  */
+-    arm_rebuild_hflags(env);
++    /* synemu3: the interrupt masks are not part of hflags. QNX's kernel lock spins on cpsid/cpsie. */
++    if (mask & ~CPSR_AIF) {
++        arm_rebuild_hflags(env);
++    }
+ }
+ 
+ /* Write the CPSR for a 32-bit exception return */
+ void HELPER(cpsr_write_eret)(CPUARMState *env, uint32_t val)
+ {
+     uint32_t mask;
+-
+-    bql_lock();
+-    arm_call_pre_el_change_hook(env_archcpu(env));
+-    bql_unlock();
++    /* synemu3: no BQL if the hooks have nothing to do (see arm_cpu_do_interrupt_nobql) */
++    bool hooks = (env->uncached_cpsr & CPSR_M) == ARM_CPU_MODE_MON ||
++                 (val & CPSR_M) == ARM_CPU_MODE_MON ||
++                 !arm_el_change_hooks_idle(env);
++
++    if (hooks) {
++        bql_lock();
++        arm_call_pre_el_change_hook(env_archcpu(env));
++        bql_unlock();
++    }
+ 
+     mask = aarch32_cpsr_valid_mask(env->features, &env_archcpu(env)->isar);
+     cpsr_write(env, val, mask, CPSRWriteExceptionReturn);
+@@ -811,9 +819,11 @@
+     env->regs[15] &= (env->thumb ? ~1 : ~3);
+     arm_rebuild_hflags(env);
+ 
+-    bql_lock();
+-    arm_call_el_change_hook(env_archcpu(env));
+-    bql_unlock();
++    if (hooks) {
++        bql_lock();
++        arm_call_el_change_hook(env_archcpu(env));
++        bql_unlock();
++    }
+ }
+ 
+ /* Access to user mode registers from privileged modes.  */

@@ -211,6 +211,11 @@ Pick the lowest layer that is still simple, in this order:
 - Almost all of a start is spent emulating the two ARM cores, one host thread each. More host cores don't help.
 - `mc->minimum_page_bits = 12` in `omap5-uevm.c`: without it QEMU uses 1 KiB pages, and flushing one 4 KiB page of
   the guest empties the whole TLB. This alone made a start about a quarter shorter.
+- System calls, aborts and exception returns don't take QEMU's global lock (`arm_cpu_do_interrupt_nobql()` in
+  `target/arm/helper.c`); this holds only while the PMU has no per-EL filters, which is checked each time. Changing
+  the interrupt masks (`cpsid`, `cpsie`) does not recompute the CPU's translation flags.
+- To compare builds, start the same copy of `out/state.qcow2` several times, in turns, on an otherwise idle PC, and
+  take the time to `eglSwapBuffers 3` in `glhost.log`. Single starts differ by 10%.
 
 ### AsBuilt and region
 
