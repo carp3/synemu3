@@ -56,7 +56,12 @@ printf 'void %s(void){}\n' mmap_device_memory open close read write lseek64 lsta
   mkdir unlink rmdir rename delay __get_errno_ptr memcpy memmove strlen _init_libc exit > out/libc_exe.c
 clang "${CF[@]}" -fno-builtin -c out/libc_exe.c -o out/libc_exe.o
 "${LD[@]}" -soname libc.so.3 -o lib/exe/libc.so.3 out/libc_exe.o
+# MSYS2 (the Windows build) turns arguments that look like Unix paths into Windows ones for native programs: the
+# loader path became D:/a/_temp/msys64/usr/lib/ldqnx.so.2 and QNX could not start the helper. Keep it, and check.
+MSYS2_ARG_CONV_EXCL='--dynamic-linker=' \
 "$LLD" ${FLAVOR[@]+"${FLAVOR[@]}"} -z max-page-size=4096 -z norelro -z noseparate-code --hash-style=sysv --no-eh-frame-hdr \
   -z nognustack --image-base=0x100000 --dynamic-linker=/usr/lib/ldqnx.so.2 -o out/synemu-files out/files.o \
   -Llib/exe -l:libc.so.3
+interp=$(head -c 512 out/synemu-files | LC_ALL=C tr -c '[:print:]' '\n' | LC_ALL=C grep -m1 'ldqnx' || true)
+[ "$interp" = /usr/lib/ldqnx.so.2 ] || { echo "synemu-files: wrong program loader '$interp'" >&2; exit 1; }
 ls -l out/*.so* out/synemu-files

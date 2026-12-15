@@ -291,6 +291,10 @@ Pick the lowest layer that is still simple, in this order:
 - `synemu-files` is an executable built like the guest libraries: its own `_start` calls `_init_libc` like the
   firmware's programs, and it links against a `libc.so.3` stand-in that names the functions it calls (`build.sh`).
   Struct offsets (QNX `stat`: size at 8, mtime at 32, mode at 44; `dirent` name at 20) were checked against `ls`.
+- In the Windows build (MSYS2) bash rewrote `--dynamic-linker=/usr/lib/ldqnx.so.2` into a Windows path, so QNX could not
+  start the helper (v0.5 on Windows: no Files page, the Mods check fell back to the slow shell). `build.sh` now keeps the
+  argument (`MSYS2_ARG_CONV_EXCL`) and fails if the loader path is wrong. Any `/path` argument to a native tool there
+  needs the same care.
 - Creating a file in read-only `/fs/mp` fails with "No such file", not "Read-only"; `server.py` flags it so the page
   offers `mount -uw /fs/mp` (through the shell).
 
