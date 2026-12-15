@@ -172,22 +172,25 @@ def run_watched(tries=3, still=60, idle=0.25):
     """Run QEMU and wait for it (Windows has no exec). Until the first message on the car link a booting unit keeps more
     than one CPU busy, however slow the PC is, except while it waits for its disk: with another program using the PC's
     hard disk, that message came after 70 to 100 s instead of 20, the unit idle for most of it. Once nothing happened
-    for 15 minutes, and then it went on (cause not known). So if QEMU has used less than `idle` CPUs and read less than
-    1 MB for `still` seconds, note what it was doing (out/logs/stalled-start.log) and, if that did not wake the unit,
-    start QEMU again."""
+    for 15 minutes, and then it went on (cause not known). So if, after the unit's first output, QEMU has used less
+    than `idle` CPUs and read less than 1 MB for `still` seconds, note what it was doing (out/logs/stalled-start.log)
+    and, if that did not wake the unit, start QEMU again."""
     link = logs / 'uart1.log'                                # raw bytes from the unit's side of the car link
+    shell = logs / 'shell.log'                               # its first output: from there on it is watched
     for n in range(1, tries + 1):
-        try: link.unlink()                                  # QEMU makes it anew
-        except OSError: pass
-        p = subprocess.Popen(cmd, env=env); done = [work(p)]
+        for f in (link, shell):                             # QEMU makes them anew
+            try: f.unlink()
+            except OSError: pass
+        p = subprocess.Popen(cmd, env=env); done = []
         while p.poll() is None and not (link.exists() and link.stat().st_size):
-            time.sleep(1); done.append(work(p))
+            time.sleep(1)
+            if done or (shell.exists() and shell.stat().st_size): done.append(work(p))
             if len(done) <= still: continue
             (c0, r0), (c1, r1) = done[-1 - still], done[-1]
             if c1 - c0 > idle * still or r1 - r0 > 1e6: continue
             print('[run] the unit stands still', flush=True)
             with open(logs / 'stalled-start.log', 'a') as f:
-                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + f' standing still after {len(done)} s\n' + '\n'.join(
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + f' standing still for {still} s\n' + '\n'.join(
                     ask(c) for c in ('info status', 'info registers -a', 'info registers -a', 'info irq')) + '\n')
             time.sleep(10)
             if work(p)[0] - c1 > 5 or n == tries: done = [work(p)]; continue
