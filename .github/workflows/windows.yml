@@ -69,7 +69,9 @@ jobs:
         run: |
           git fetch --force origin "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"   # checkout leaves out the tag's message
           git for-each-ref --format='%(contents:body)' "refs/tags/${{ github.ref_name }}" | Out-File -Encoding utf8 notes.md
-          gh release create "${{ github.ref_name }}" dist/synemu3-windows.zip --verify-tag --title "${{ github.ref_name }}" --notes-file notes.md
+          # a tag with a dash (v0.5-rc1) is a test build: a pre-release, never "Latest"
+          $pre = if ("${{ github.ref_name }}" -like "*-*") { @("--prerelease", "--latest=false") } else { @() }
+          gh release create "${{ github.ref_name }}" dist/synemu3-windows.zip --verify-tag --title "${{ github.ref_name }}" --notes-file notes.md @pre
       - name: attach to release
         if: github.event_name == 'release'
         shell: pwsh
