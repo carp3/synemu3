@@ -226,6 +226,13 @@ Pick the lowest layer that is still simple, in this order:
 - Don't run `dd` with `skip` beyond 4 GiB on `/dev/hd0` in the guest: it reads through the whole disk and blocks
   the shell. Read the disk from the host instead (`qemu-img convert` with a `json:` raw offset; add `-U` while
   QEMU runs).
+- A start on Windows can stand almost idle between the first shell prompt and the first message on the car link. It
+  waits for its disk: while something else uses the PC's hard disk (unpacking, a scan), that message comes after 70 to
+  100 s instead of 20 (reproduced by copying big files next to it). That needs patience, not a restart. Once nothing at
+  all happened for 15 minutes, and then it went on (cause not known). For that `run_watched()` in `run.py` follows
+  QEMU's CPU time and bytes read until that message. If both stand still for a minute, it appends the unit's registers
+  and interrupt counts to `out/logs/stalled-start.log` and starts QEMU again; `vmcu.py` then connects again. To test
+  it, send the monitor `stop` a few seconds after the start.
 - QEMU must end by its own `quit` (or SIGTERM on macOS): killed, it loses qcow2 metadata it holds in memory, and the unit
   finds "Corrupted file system" at the next start. The monitor serves one client at a time, so a tool that keeps it open
   blocks the power-off. `synemu.py` `quit_qemu()` tries for 20 s before it kills.

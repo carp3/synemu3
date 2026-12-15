@@ -161,32 +161,36 @@ def ask(line):
                 b += d
     except OSError as e: b += repr(e).encode()
     return b.decode(errors='replace')
-def cpu_seconds(p):
-    """CPU time a child process has used so far (Windows)"""
+def work(p):
+    """(CPU seconds used, bytes read) by a child process so far (Windows)"""
     import ctypes
-    c = (ctypes.c_uint64 * 4)(); at = ctypes.addressof(c)
-    ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(p._handle)), *(ctypes.c_void_p(at + 8 * i) for i in range(4)))
-    return (c[2] + c[3]) / 1e7
-def run_watched(tries=3, still=45, idle=0.25):
-    """Run QEMU and wait for it (Windows has no exec). Very rarely the unit stands still there during its start, before
-    the first message on the car link: seen for 1.5 and for 15 minutes, then it went on as if nothing had happened.
-    Before that message a booting unit always keeps QEMU busy (more than one CPU), however slow the PC is. So if QEMU
-    has used less than `idle` CPUs for `still` seconds, note what it was doing (out/logs/stalled-start.log) and, if that
-    did not wake the unit, start QEMU again."""
+    c = (ctypes.c_uint64 * 10)(); k = ctypes.windll.kernel32; h = ctypes.c_void_p(int(p._handle))
+    at = [ctypes.c_void_p(ctypes.addressof(c) + 8 * i) for i in range(5)]
+    k.GetProcessTimes(h, *at[:4]); k.GetProcessIoCounters(h, at[4])
+    return (c[2] + c[3]) / 1e7, c[7]
+def run_watched(tries=3, still=60, idle=0.25):
+    """Run QEMU and wait for it (Windows has no exec). Until the first message on the car link a booting unit keeps more
+    than one CPU busy, however slow the PC is, except while it waits for its disk: with another program using the PC's
+    hard disk, that message came after 70 to 100 s instead of 20, the unit idle for most of it. Once nothing happened
+    for 15 minutes, and then it went on (cause not known). So if QEMU has used less than `idle` CPUs and read less than
+    1 MB for `still` seconds, note what it was doing (out/logs/stalled-start.log) and, if that did not wake the unit,
+    start QEMU again."""
     link = logs / 'uart1.log'                                # raw bytes from the unit's side of the car link
     for n in range(1, tries + 1):
         try: link.unlink()                                  # QEMU makes it anew
         except OSError: pass
-        p = subprocess.Popen(cmd, env=env); used = [0.0]
+        p = subprocess.Popen(cmd, env=env); done = [work(p)]
         while p.poll() is None and not (link.exists() and link.stat().st_size):
-            time.sleep(1); used.append(cpu_seconds(p))
-            if len(used) <= still or used[-1] - used[-1 - still] > idle * still: continue
+            time.sleep(1); done.append(work(p))
+            if len(done) <= still: continue
+            (c0, r0), (c1, r1) = done[-1 - still], done[-1]
+            if c1 - c0 > idle * still or r1 - r0 > 1e6: continue
             print('[run] the unit stands still', flush=True)
             with open(logs / 'stalled-start.log', 'a') as f:
-                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + f' standing still after {len(used)} s\n' + '\n'.join(
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S') + f' standing still after {len(done)} s\n' + '\n'.join(
                     ask(c) for c in ('info status', 'info registers -a', 'info registers -a', 'info irq')) + '\n')
             time.sleep(10)
-            if cpu_seconds(p) - used[-1] > 5 or n == tries: used = [cpu_seconds(p)]; continue
+            if work(p)[0] - c1 > 5 or n == tries: done = [work(p)]; continue
             print(f'[run] starting QEMU again (try {n + 1} of {tries})', flush=True)
             ask('quit')
             try: p.wait(10)

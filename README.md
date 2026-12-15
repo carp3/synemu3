@@ -91,9 +91,10 @@ unit.
 
 **First start:** you are asked what the unit should have (sound, Wi-Fi: arrow keys, Space, Enter). Then a new unit
 sets itself up on its first boot. `start.sh` (and `sync3-start.bat` on Windows) watches that boot, and the web
-interface shows how far it is; the screen appears after @TIMES@. If something goes wrong
-it starts over, up to three times. Stopping it with a hard stop during its first minutes discards the half set-up
-unit, so the next start begins anew.
+interface shows how far it is; the screen appears after about half a minute on a fast Mac and
+after 5 to 6 minutes on our test PC (a 2012 laptop with a hard disk). An SSD helps, and the start takes longer while
+something else keeps the disk busy. If something goes wrong it starts over, up to three times. Stopping it with a hard
+stop during its first minutes discards the half set-up unit, so the next start begins anew.
 
 **Sound:** what the unit plays comes out of your computer's speakers: USB music, and any prompt or chime, since
 they use the same audio ports. SYNC's own volume control acts on the car's amplifier, which isn't emulated, so set the level on your
