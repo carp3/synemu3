@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,810 @@
+@@ -0,0 +1,911 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -605,6 +605,106 @@
 +    memory_region_init_ram(&g->buf, NULL, "omap5.glb.buf", GLB_BUFSZ, &error_fatal);
 +    memory_region_add_subregion(sysmem, GLB_BUF, &g->buf);
 +    g->ptr = memory_region_get_ram_ptr(&g->buf);
++}
++
++/* synemu3: file pipe for the web file manager. A byte stream between the guest helper synemu-files and the host
++ * (chardev "files", a socket the web server connects to), through a 512 KiB window of RAM. Nothing here blocks the
++ * vCPU: host bytes collect in a ring (filled from the main loop), the helper polls.
++ * Registers at FP_REGS: 0x00 ID 'SYF1'; 0x04 bytes waiting from the host; 0x08 write: copy up to the value (at most
++ * the window) from the ring into the window, read: how many bytes that copied; 0x0c write N: send the first N bytes of
++ * the window to the host; 0x10 connection generation (changes when the host connects again: the helper starts over). */
++#include "chardev/char-fe.h"
++#define FP_REGS  0x7ff01000ULL
++#define FP_BUF   0x7ff80000ULL
++#define FP_BUFSZ 0x80000
++#define FP_RING  (4 * 1024 * 1024)
++typedef struct FilePipe {
++    MemoryRegion mmio, buf;
++    uint8_t *ptr;
++    CharFrontend chr;
++    uint8_t *ring;
++    uint32_t head, len, got, gen;
++} FilePipe;
++
++static int fp_can_receive(void *opaque)
++{
++    FilePipe *f = opaque;
++    return FP_RING - f->len;
++}
++
++static void fp_receive(void *opaque, const uint8_t *b, int n)
++{
++    FilePipe *f = opaque;
++    while (n > 0 && f->len < FP_RING) {
++        uint32_t tail = (f->head + f->len) % FP_RING;
++        uint32_t k = MIN((uint32_t)n, MIN(FP_RING - tail, FP_RING - f->len));
++        memcpy(f->ring + tail, b, k);
++        f->len += k; b += k; n -= k;
++    }
++}
++
++static void fp_event(void *opaque, QEMUChrEvent ev)
++{
++    FilePipe *f = opaque;
++    if (ev == CHR_EVENT_OPENED || ev == CHR_EVENT_CLOSED) {
++        f->head = f->len = 0;
++        f->gen++;
++    }
++}
++
++static uint64_t fp_read(void *opaque, hwaddr off, unsigned size)
++{
++    FilePipe *f = opaque;
++    switch (off) {
++    case 0x00: return 0x31465953;                    /* 'SYF1' */
++    case 0x04: return f->len;
++    case 0x08: return f->got;
++    case 0x10: return f->gen;
++    }
++    return 0;
++}
++
++static void fp_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    FilePipe *f = opaque;
++    if (off == 0x08) {
++        uint32_t want = MIN(MIN((uint32_t)val, (uint32_t)FP_BUFSZ), f->len), done = 0;
++        while (done < want) {
++            uint32_t k = MIN(want - done, FP_RING - f->head);
++            memcpy(f->ptr + done, f->ring + f->head, k);
++            f->head = (f->head + k) % FP_RING; f->len -= k; done += k;
++        }
++        f->got = done;
++        if (done) {
++            qemu_chr_fe_accept_input(&f->chr);
++        }
++    } else if (off == 0x0c && val <= FP_BUFSZ && val) {
++        qemu_chr_fe_write_all(&f->chr, f->ptr, (int)val);
++    }
++}
++
++static const MemoryRegionOps fp_ops = {
++    .read = fp_read, .write = fp_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4, .valid.max_access_size = 4,
++};
++
++static void fp_init(MemoryRegion *sysmem)
++{
++    Chardev *c = qemu_chr_find("files");
++    FilePipe *f;
++    if (!c) {
++        return;
++    }
++    f = g_new0(FilePipe, 1);
++    f->ring = g_malloc(FP_RING);
++    qemu_chr_fe_init(&f->chr, c, &error_abort);
++    qemu_chr_fe_set_handlers(&f->chr, fp_can_receive, fp_receive, fp_event, NULL, f, NULL, true);
++    memory_region_init_io(&f->mmio, NULL, &fp_ops, f, "omap5.files.regs", 0x1000);
++    memory_region_add_subregion_overlap(sysmem, FP_REGS, &f->mmio, 1);
++    memory_region_init_ram(&f->buf, NULL, "omap5.files.buf", FP_BUFSZ, &error_fatal);
++    memory_region_add_subregion_overlap(sysmem, FP_BUF, &f->buf, 1);
++    f->ptr = memory_region_get_ram_ptr(&f->buf);
 +}
 +
 +/* synemu3: minimal OMAP4/5 I2C controller (master mode). Every slave ACKs (unless listed in
@@ -994,6 +1094,7 @@
 +    }
 +
 +    glb_init(sysmem);
++    fp_init(sysmem);
 +    omap5_i2c_init(sysmem, pic);
 +    omap5_gpio_init(sysmem, pic);
 +

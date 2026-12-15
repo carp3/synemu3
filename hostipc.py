@@ -6,7 +6,7 @@ import os, socket
 WINDOWS = os.name == 'nt'
 WINDOWS_PACED = WINDOWS and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')
-NAMES = ('monitor', 'shell', 'vmcu', 'shell2', 'glbridge', 'wifi', 'wifi-net')
+NAMES = ('monitor', 'shell', 'vmcu', 'shell2', 'glbridge', 'wifi', 'wifi-net', 'files')
 BASE = int(os.environ.get('SYNEMU_PORT_BASE', '18450'))
 
 

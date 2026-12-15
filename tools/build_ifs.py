@@ -21,7 +21,8 @@ feat = features.load()
 def build_id():
     """what the image depends on besides the firmware: this script, the guest libraries and the features"""
     h = hashlib.sha256(f'sound={feat["sound"]}'.encode())
-    for p in [Path(__file__), Path(ifs_patch.__file__)] + sorted((here / 'src' / 'shim' / 'out').glob('*.so*')):
+    for p in [Path(__file__), Path(ifs_patch.__file__)] + sorted((here / 'src' / 'shim' / 'out').glob('*.so*')) + \
+             sorted((here / 'src' / 'shim' / 'out').glob('synemu-files')) + sorted((here / 'src' / 'shim' / 'prebuilt').glob('synemu-files')):
         h.update(p.read_bytes())
     return h.hexdigest()
 
@@ -51,6 +52,9 @@ waitfor /dev/ser4 10
 #### terminal session and exits at once.)
 echo 'set -o ignoreeof; alias exit="echo This shell stays open: close the page instead."; alias logout=exit' > /dev/shmem/ser4.rc
 ENV=/dev/shmem/ser4.rc on -t /dev/ser4 /bin/ksh -l &
+
+#### synemu3: the unit's side of the web file manager (src/shim/files.c; exits at once without the file pipe)
+[ -x /proc/boot/synemu-files ] && on -p 15 /proc/boot/synemu-files &
 
 #### synemu3: fake display detection (I2C display probing is not emulated).
 #### 9 = SDM10_JDI (10" landscape) -> what disp_rsrmgr reports to clients;
@@ -117,9 +121,13 @@ if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
         adds['proc/boot/' + n] = (shim / n).read_bytes()
     # HLE video decode: libdce (IVA-HD over rpmsg) -> host decoder; libmemmgr (TILER) -> plain memory
     # GNSS: libagnss.so.1 stand-in feeds NAV_Manager the web UI position; libagnsT.so.1 = TI original (renamed)
-    for n in ('libdce.so.1', 'libmemmgr.so.1', 'libtracelog.so', 'libagnss.so.1', 'libagnsT.so.1'):
+    for n in ('libdce.so.1', 'libmemmgr.so.1', 'libtracelog.so', 'libagnss.so.1', 'libagnsT.so.1', 'synemu-files'):
         if (shim / n).exists():
             adds['proc/boot/' + n] = (shim / n).read_bytes()
+    # Files page helper: a Windows package updated in place keeps its old src/shim/out; take it from prebuilt/
+    pre = here / 'src' / 'shim' / 'prebuilt' / 'synemu-files'
+    if 'proc/boot/synemu-files' not in adds and pre.exists():
+        adds['proc/boot/synemu-files'] = pre.read_bytes()
 elif '--no-shim' not in sys.argv:
     sys.exit(f'guest libraries missing in {shim}: run prepare.py (without them no program can draw)')
 # Nav: emmc_grow.py puts every map / nav-voice image (QNX6 fs) in its own logical partition, type 183 = map

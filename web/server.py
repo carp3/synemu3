@@ -13,7 +13,7 @@ Serves web/index.html and:
 Only the Python standard library is used (portable to Windows; there glhost's input socket is replaced by
 its glinput.cmd file fallback).
 """
-import argparse, base64, json, mmap, os, re, socket, struct, subprocess, sys, threading, time, zipfile, zlib
+import argparse, base64, json, mmap, os, posixpath, re, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import asbuilt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,7 @@ START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.W
          else ['bash', os.path.join(ROOT, 'start.sh')])
 from wifi_ap import AccessPoint, load_access_points, save_access_points
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import usbdisk, fmods, disk
+import usbdisk, fmods, disk, qfiles
 
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
@@ -604,6 +604,22 @@ class Term:
         self.paused = False
 TERM = Term(); fmods.HOOK.update(take=TERM.take, give=TERM.give)
 
+# ---- Files page: the unit's files through the board model's file pipe (tools/qfiles.py, src/shim/files.c).
+# Root access to the whole unit, so like the Terminal only this server's own pages may use it (same_site), and
+# every change needs the X-Synemu: files header.
+FILES = qfiles.Client(timeout=60)
+def files_path(p):
+    """a full path in the unit (guest paths use / on every host)"""
+    if not isinstance(p, str) or not p.startswith('/') or '\0' in p or len(p) > 1000:
+        raise ValueError('Give a full path (starting with /).')
+    return posixpath.normpath(p)
+def files_writable(path):
+    """mount the read-only system partition writable until the next start (only /fs/mp is read-only)"""
+    if not (path == '/fs/mp' or path.startswith('/fs/mp/')): raise ValueError('Only /fs/mp can be made writable.')
+    out = fmods.guest('mount -uw /fs/mp && echo @RW', timeout=120)
+    if '@RW' not in out: raise OSError('The unit did not make /fs/mp writable: ' + out.strip()[-200:])
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'synemu3-web'                   # web.sh looks for it to reuse a running server
@@ -639,6 +655,28 @@ class H(BaseHTTPRequestHandler):
             q = parse_qs(u.query); after = int(q.get('after', ['-1'])[0] or -1)
             up = {'0': False, '1': True}.get(q.get('up', [''])[0])
             return self.send(200, json.dumps(TERM.read(after, up)).encode())
+        if u.path in ('/files', '/files.html'):
+            return self.send(200, open(os.path.join(HERE, 'files.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path in ('/api/files', '/api/files/get'):
+            if not self.same_site(): return self.send(403, b'{"error":"Open the Files page on this computer."}')
+            q = parse_qs(u.query)
+            try:
+                path = files_path(q.get('path', [''])[0])
+                if u.path == '/api/files':
+                    return self.send(200, json.dumps({'path': path, 'entries': FILES.list(path)}).encode())
+                info = FILES.stat(path)
+                if info['type'] != 'f': raise ValueError('Only files can be downloaded.')
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(404 if 'No such' in str(e) else 503, json.dumps({'error': str(e)}).encode())
+            name = os.path.basename(path).replace('"', '_')
+            self.send_response(200); self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(info['size'])); self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Disposition', f'attachment; filename="{name}"'); self.end_headers()
+            if self.command == 'HEAD': return
+            try:
+                if FILES.read(path, self.wfile, info['size']) != info['size']: self.close_connection = True
+            except OSError: self.close_connection = True     # the browser sees a cut-off download
+            return
         if u.path in ('/', '/index.html'):
             return self.send(200, open(os.path.join(HERE, 'index.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/bezel.webp':
@@ -705,6 +743,35 @@ class H(BaseHTTPRequestHandler):
             data = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 1 << 16))
             try: TERM.write(data)
             except OSError as e: return self.send(503, json.dumps({'error': str(e)}).encode())
+            return self.send(200, b'{}')
+        if u.path.startswith('/api/files/'):
+            if not self.same_site() or self.headers.get('X-Synemu') != 'files': return self.send(403, b'{}')
+            q, path = parse_qs(u.query), None
+            try:
+                if u.path == '/api/files/put':                # body: the file itself (?path=/folder/name)
+                    path, n = files_path(q.get('path', [''])[0]), int(self.headers.get('Content-Length') or 0)
+                    FILES.write(path, self.rfile, n)
+                    return self.send(200, json.dumps({'path': path, 'size': n}).encode())
+                req = self.body()
+                if not isinstance(req, dict): raise ValueError('Bad request.')
+                path = files_path(req.get('from') if u.path == '/api/files/rename' else req.get('path'))
+                if u.path == '/api/files/mkdir': FILES.mkdir(path)
+                elif u.path == '/api/files/new':
+                    try: FILES.stat(path); raise ValueError('Something with that name is already there.')
+                    except qfiles.Error as e:
+                        if 'No such' not in str(e): raise
+                    FILES.write(path, None, 0)
+                elif u.path == '/api/files/delete': FILES.remove(path, tree=req.get('tree') is True)
+                elif u.path == '/api/files/rename': FILES.rename(path, files_path(req.get('to')))
+                elif u.path == '/api/files/writable': files_writable(path)
+                else: return self.send(404, b'{}')
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e:
+                self.close_connection = True                  # an upload may have stopped half way through its body
+                # /fs/mp is mounted read-only. Creating something there fails with "No such file", not "Read-only".
+                ro = 'Read-only' in str(e) or ('No such' in str(e) and u.path in ('/api/files/put', '/api/files/new', '/api/files/mkdir')
+                                                and (path or '').startswith('/fs/mp/'))
+                return self.send(409, json.dumps({'error': str(e), 'readonly': ro}).encode())
             return self.send(200, b'{}')
         if u.path == '/api/usb/upload':                   # body: the zip file itself (?name=...)
             name = os.path.basename(parse_qs(u.query).get('name', ['stick.zip'])[0]) or 'stick.zip'

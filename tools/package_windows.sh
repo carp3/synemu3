@@ -22,7 +22,7 @@ rm -rf "$SRC"
 cp bin/*.exe "$A/bin/"
 # the DLLs the programs need from MSYS2
 for f in bin/*.exe; do ldd "$f"; done | awk '/\/ucrt64\//{print $3}' | sort -u | xargs -I{} cp {} "$A/bin/"
-cp src/shim/out/*.so* "$A/src/shim/prebuilt/"
+cp src/shim/out/*.so* src/shim/out/synemu-files "$A/src/shim/prebuilt/"
 rm -f "$A/src/shim/prebuilt/libagnsT.so.1"     # never built without firmware; extracted by prepare.py
 curl -fsSL -o dist/py.zip "https://www.python.org/ftp/python/$PYVER/python-$PYVER-embed-amd64.zip"
 unzip -q dist/py.zip -d "$A/python"

@@ -52,6 +52,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `tools/fmods.py` | FMods installer and FMods Tools on the unit (Mods page) |
 | `tools/disk.py` | a larger `/fs/images` (room for apps and mods), Features page and new units |
 | `sh.py`, `mon.py`, `door.py` | root shell in the guest, QEMU monitor, door GPIO |
+| `web/files.html`, `tools/qfiles.py`, `src/shim/files.c` | Files page: the board model's file pipe and the unit's helper `/proc/boot/synemu-files` |
 | `web/terminal.html`, `web/vendor/xterm/` | Terminal page: xterm.js 6.0.0 and its fit add-on 0.11.0 (MIT, from npm, unchanged but for the source-map line) |
 
 Disk chain: `out/ford-emmc.raw` (never written) ← `out/emmc.qcow2` (patches) ← `out/maps.qcow2` (optional,
@@ -274,6 +275,24 @@ Pick the lowest layer that is still simple, in this order:
   nothing from the launcher (HMI, Wi-Fi manager) starts. Copy the file back from `out/emmc.qcow2` (patched copy)
   through the shell.
 - `ls`, `grep` and most tools live in `/fs/mp/bin`, not `/bin`; a missing `/bin/ls` is normal.
+
+### Files page (file pipe)
+
+- A byte stream between the web server and `/proc/boot/synemu-files` (`src/shim/files.c`, started by the boot script at
+  priority 15). The board model (`fp_init` in the QEMU patch) has registers at `0x7ff01000` and a 512 KiB RAM window at
+  `0x7ff80000` (both in the top MiB of the unused shim window), and a `-chardev socket,id=files` (`out/files.sock`; TCP
+  on Windows). Host bytes collect in a 4 MiB ring from QEMU's main loop; nothing blocks a vCPU. The helper polls: every
+  millisecond for two seconds after a request, then ten times a second.
+- Protocol and operations: top of `files.c`; host side `tools/qfiles.py` (`Client`, also a command line). Reads and
+  writes go in 256 KiB pieces, four in flight. On a Mac: 100 MB/s up, 40 MB/s down. (The serial shell managed
+  9 KB/s, and lost bytes at higher baud rates.)
+- QEMU serves one connection: while the web server runs, `qfiles.py` gets "connection refused". When the client
+  connects again, the device's generation counter changes and the helper drops half a request.
+- `synemu-files` is an executable built like the guest libraries: its own `_start` calls `_init_libc` like the
+  firmware's programs, and it links against a `libc.so.3` stand-in that names the functions it calls (`build.sh`).
+  Struct offsets (QNX `stat`: size at 8, mtime at 32, mode at 44; `dirent` name at 20) were checked against `ls`.
+- Creating a file in read-only `/fs/mp` fails with "No such file", not "Read-only"; `server.py` flags it so the page
+  offers `mount -uw /fs/mp` (through the shell).
 
 ### FMods (`tools/fmods.py`, Mods page)
 

@@ -48,4 +48,15 @@ clang "${CF[@]}" -c out/agnsT.c -o out/agnsT.o
 "${LD[@]}" -soname libagnss.so.1 -o out/libagnss.so.1 out/agnss.o -Llib -l:libc.so.3 -Lout -l:libscreen.so.1 -l:libagnsT.so.1
 # Debug helper: LD_PRELOAD=/proc/boot/libtracelog.so prints trace_logf() output to stderr
 "${LD[@]}" -soname libtracelog.so -o out/libtracelog.so out/tracelog.o -Llib -l:libc.so.3
-ls -l out/*.so*
+# File manager helper (/proc/boot/synemu-files): a plain executable. Its libc.so.3 stand-in names the functions it
+# calls (an executable may not leave symbols unresolved); the loader takes them from the unit's real libc.
+clang "${CF[@]}" -c files.c -o out/files.o
+mkdir -p lib/exe
+printf 'void %s(void){}\n' mmap_device_memory open close read write lseek64 lstat stat readlink opendir readdir closedir \
+  mkdir unlink rmdir rename delay __get_errno_ptr memcpy memmove strlen _init_libc exit > out/libc_exe.c
+clang "${CF[@]}" -fno-builtin -c out/libc_exe.c -o out/libc_exe.o
+"${LD[@]}" -soname libc.so.3 -o lib/exe/libc.so.3 out/libc_exe.o
+"$LLD" ${FLAVOR[@]+"${FLAVOR[@]}"} -z max-page-size=4096 -z norelro -z noseparate-code --hash-style=sysv --no-eh-frame-hdr \
+  -z nognustack --image-base=0x100000 --dynamic-linker=/usr/lib/ldqnx.so.2 -o out/synemu-files out/files.o \
+  -Llib/exe -l:libc.so.3
+ls -l out/*.so* out/synemu-files

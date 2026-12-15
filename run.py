@@ -107,7 +107,7 @@ def boot_stub(base, entry):
     code += ret0
     return struct.pack('<%dI' % len(code), *code).ljust(512, b'\0')
 (out / 'stub.bin').write_bytes(boot_stub(STUB, IMAGE))
-for n in ('shell', 'vmcu', 'shell2', 'monitor'): hostipc.clear(n)
+for n in ('shell', 'vmcu', 'shell2', 'monitor', 'files'): hostipc.clear(n)
 env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBITS.items()),
            OMAP5_CLRBITS=','.join(f'{k:#x}={v:#x}' for k, v in CLRBITS.items()),
            OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', hostipc.env_addr('glbridge')),
@@ -151,6 +151,8 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-chardev', f'socket,id=s0,{hostipc.qemu_addr("shell")},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
        '-serial', f'file:{logs/"console.log"}',
        '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{hostipc.qemu_addr("shell2")},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
+       # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
+       '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',
