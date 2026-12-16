@@ -5,7 +5,7 @@
 cd "$(dirname "$0")"
 HERE=$PWD
 [[ -f out/QNX-IFS-emu && -f out/ford-emmc.raw ]] || { echo "not prepared yet: run ./install.sh (or python3 prepare.py)"; exit 1; }
-[[ -f config/features.json ]] || python3 -I features.py menu || exit 1     # first launch: sound, Wi-Fi
+[[ -f config/features.json ]] || python3 -I features.py menu || exit 1     # first launch: sound, Wi-Fi, performance mode on Linux
 ./stop.sh ${BOOT_HARD:+--hard}        # graceful power-down of a running unit first, so its settings are saved
 mkdir -p out/logs
 [[ -f out/state.qcow2 && ! -f out/state.new ]] || NEW=1          # new unit (run.py creates and marks its state)

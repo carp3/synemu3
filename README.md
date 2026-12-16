@@ -35,8 +35,17 @@ You need 8 GB of memory and about 12 GB of free disk space. An SSD helps a lot.
 Download `synemu3-windows.zip` from the latest GitHub release (64-bit Windows 10/11; QEMU, the renderer and Python
 are included). Unzip it and drag your firmware package onto `sync3-start.bat`. The first start prepares the unit in
 `data\` and starts it; later, just run `sync3-start.bat`. It opens the web interface in your browser. Ctrl+C in its
-window, or `sync3-stop.bat`, shuts the unit down. On a very slow PC there is an
-[opt-in paced mode](docs/windows-retained-boot.md).
+window, or `sync3-stop.bat`, shuts the unit down.
+
+### Performance mode on Windows and Linux
+
+After Sound and Wi-Fi, use ↑ or ↓ to select **Normal** (default) or **Lite**, then press Enter.
+Normal uses two virtual CPUs. Try Lite if typing or menu taps lag after startup. It uses one virtual CPU
+and gives the guest more time between timer events. The guest clock and animations can slow down.
+Change modes later on **Features** and restart the unit. Both modes use the same saved state.
+
+The [older Windows pacing override](docs/windows-retained-boot.md) still works. Clear
+`SYNEMU_WINDOWS_PACED=1` to use the menu.
 
 ### macOS and Linux
 
@@ -84,7 +93,7 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Radio:** the car's radio is a separate module, so its "broadcast" plays in your browser while SYNC has a demo
   station on. Put your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/` (a name containing `fm` or `dab` is
   used for that station).
-- **Features:** switch sound and Wi-Fi on or off (applies at the next restart). Under *Room for apps and mods*,
+- **Features:** change sound, Wi-Fi and, on Windows and Linux, performance mode at the next restart. Under *Room for apps and mods*,
   make `/fs/images` of the unit larger (4, 8 or 16 GB; the unit restarts twice and keeps its files), or choose what
   a new unit gets.
 - **Wi-Fi:** set up virtual open access points. Connect on the SYNC screen (Settings › Wi-Fi) to put the unit on the

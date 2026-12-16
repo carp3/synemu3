@@ -98,7 +98,7 @@ def stop(hard=False, web=False):
             open(os.path.join(OUT, 'vmcu_cmd'), 'w').write('shutdown')
             # Allow the paced VMCU's 1200 s fallback and time for QEMU to exit.
             t0 = time.time()
-            limit = int(os.environ.get('STOP_TIMEOUT', '1230' if hostipc.WINDOWS_PACED else '300'))
+            limit = int(os.environ.get('STOP_TIMEOUT', '1230' if features.paced(features.running()) else '300'))
             off_at = None
             while up('qemu') and time.time() - t0 < limit:
                 # the VMCU says off once the unit has shut down; QEMU then quits (if its monitor took the 'quit')

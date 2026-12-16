@@ -21,6 +21,8 @@ feat = features.load()
 def build_id():
     """what the image depends on besides the firmware: this script, the guest libraries and the features"""
     h = hashlib.sha256(f'sound={feat["sound"]}'.encode())
+    if feat.get('lite'):
+        h.update(b'lite-shell')
     for p in [Path(__file__), Path(ifs_patch.__file__)] + sorted((here / 'src' / 'shim' / 'out').glob('*.so*')) + \
              sorted((here / 'src' / 'shim' / 'out').glob('synemu-files')) + sorted((here / 'src' / 'shim' / 'prebuilt').glob('synemu-files')):
         h.update(p.read_bytes())
@@ -108,6 +110,10 @@ ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap543
   done
 ) &
 '''
+# Keep the interactive shell responsive behind the priority-10 startup queue.
+# Limit this to the dedicated terminal. Commands inherit the shell's priority.
+if feat.get('lite'):
+    cc = cc.replace(b'on -t /dev/ser4 ', b'on -p 15 -t /dev/ser4 ', 1)
 profile = b'''export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/apps:/fs/mp/bin:/fs/mp/usr/bin:/fs/mp/sbin:/fs/mp/usr/sbin
 export LD_LIBRARY_PATH=/proc/boot:/lib:/lib/dll:/usr/lib:/apps/lib:/fs/mp/lib:/fs/mp/usr/lib
 export TERM=dumb PS1='SYNC3# '

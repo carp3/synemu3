@@ -696,6 +696,8 @@ class H(BaseHTTPRequestHandler):
             if not self.same_site(): return self.send(403, b'{}')
             q = parse_qs(u.query); after = int(q.get('after', ['-1'])[0] or -1)
             up = {'0': False, '1': True}.get(q.get('up', [''])[0])
+            # A quiet Lite shell needs the page to request a prompt as soon as it connects.
+            if after < 0 and up is None and features.running().get('lite'): up = False
             return self.send(200, json.dumps(TERM.read(after, up)).encode())
         if u.path in ('/files', '/files.html'):
             return self.send(200, open(os.path.join(HERE, 'files.html'), 'rb').read(), 'text/html; charset=utf-8')
@@ -835,8 +837,9 @@ class H(BaseHTTPRequestHandler):
             try: pad_send(req)
             except (OSError, ValueError, TypeError) as e: return self.send(503, json.dumps({'error': f'No gamepad ({e}).'}).encode())
             return self.send(200, b'{}')
-        if u.path == '/api/features':                     # {"sound": bool, "wifi": bool}; read at the next start
-            ch = {k: req[k] for k in ('sound', 'wifi') if isinstance(req, dict) and isinstance(req.get(k), bool)}
+        if u.path == '/api/features':
+            allowed = ('sound', 'wifi', 'lite') if features.HAS_MODES else ('sound', 'wifi')
+            ch = {k: req[k] for k in allowed if isinstance(req, dict) and isinstance(req.get(k), bool)}
             if not ch: return self.send(400, b'{"error":"Nothing to change."}')
             try: features.save(**ch)
             except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())

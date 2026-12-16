@@ -4,7 +4,6 @@ macOS/Linux: unix sockets in out/<name>.sock. Windows (no AF_UNIX in Python): TC
 (SYNEMU_PORT_BASE, default 18450)."""
 import os, socket
 WINDOWS = os.name == 'nt'
-WINDOWS_PACED = WINDOWS and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')
 NAMES = ('monitor', 'shell', 'vmcu', 'shell2', 'glbridge', 'wifi', 'wifi-net', 'files', 'pad')
 BASE = int(os.environ.get('SYNEMU_PORT_BASE', '18450'))

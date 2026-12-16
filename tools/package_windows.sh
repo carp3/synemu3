@@ -68,11 +68,12 @@ Supported firmware packages (APIM software part number, SYNC version), Europe wi
   NU5T-14G381-AD  SYNC 3.4.23188  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AD
 
 First start: drag your firmware package (the .tar.gz / .TAR.GZ file) onto sync3-start.bat. You are asked
-about sound and Wi-Fi (arrow keys, Space, Enter). Then the unit is prepared and started; its screen appears after
+about sound and Wi-Fi (arrow keys, Space, Enter). Choose Normal (default) or Lite with Up/Down and Enter.
+Lite uses one virtual CPU and can slow the guest clock. The unit is prepared and started. Its screen appears after
 several minutes. The web interface in your browser shows how far it is.
 Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
-Sound and Wi-Fi: "Features" in the web interface.
+Change sound, Wi-Fi and performance mode on the Features page. Restart to apply.
 Navigation: download the map packages, stop the unit, double-click sync3-setup-navigation.bat.
 
 app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's

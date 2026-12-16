@@ -36,7 +36,7 @@ IPC_PORTS = (0, 4, 8, 24, 28, 33, 34, 38, 63)
 
 # AsBuilt: the VMCU owns the vehicle configuration and the CCPU (VS_DiagService) reads it at boot as OIDs on port 38.
 sys.path.insert(0, os.path.join(here, 'web'))
-import hostipc
+import hostipc, features
 import asbuilt                                            # config/asbuilt.json store (shared with the web UI)
 _OIDMAP = {}
 def oid_fields():
@@ -90,7 +90,7 @@ def car_event(what, v):
 # out/vmcu_power: on | standby | suspending | shutting_down | suspended | off.
 PM_ON, PM_STANDBY, PM_SUSPEND, PM_OFF, PM_REBOOT = 0, 1, 6, 7, 8
 STANDBY_S = 600
-SHUTDOWN_FALLBACK_S = 1200 if hostipc.WINDOWS_PACED else 300
+SHUTDOWN_FALLBACK_S = 1200 if features.paced(features.load()) else 300
 P = {'s': 'on', 'at': 0, 'then': None}
 def restart_later():
     """start the emulator again once this process has ended (a unit that asked for a reboot). The start stops what is

@@ -17,7 +17,9 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')
 STATUS = os.path.join(OUT, 'setup_status')
 NEW = os.path.join(OUT, 'state.new')                         # run.py: the unit's state was made at this start
 DONE, FAILED, STOPPED = 0, 1, 2
-PACED = os.name == 'nt' and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'   # hostipc.py: everything takes longer
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also run directly with python3 -I
+import features
+PACED = features.paced(features.load())
 LOGPOS = int(os.environ.get('FIRSTBOOT_LOGPOS', '0'))        # glhost.log is appended to on Windows: this boot starts here
 
 

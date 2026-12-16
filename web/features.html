@@ -54,6 +54,9 @@
       <small>The unit plays through your speakers and hears your microphone.</small></label></li>
     <li><label><input type="checkbox" data-f="wifi"> <b>Wi-Fi</b>
       <small>Virtual access points; the unit goes online through your computer.</small></label></li>
+    <li id="performance" hidden><div><span></span><b>Performance mode
+      <select id="mode" aria-label="Performance mode"><option value="normal">Normal</option><option value="lite">Lite</option></select></b>
+      <small>Normal uses two virtual CPUs. Lite uses one and can slow the guest clock.</small></div></li>
     <li><div><span id="nav-mark"></span> <b>Navigation</b> <small id="nav"></small></div></li>
   </ul>
   <button id="apply" disabled>Restart the unit</button>
@@ -76,6 +79,9 @@ const boxes = [...document.querySelectorAll('[data-f]')];
 let busy = false;
 function show(f) {
   for (const b of boxes) { b.checked = f.set[b.dataset.f]; b.disabled = !!f.applying; }
+  $('#performance').hidden = !('lite' in f.set);
+  $('#mode').value = f.set.lite ? 'lite' : 'normal';
+  $('#mode').disabled = !!f.applying;
   const script = f.windows ? 'sync3-setup-navigation.bat' : './setup-navigation.sh';
   $('#nav-mark').textContent = f.set.navigation ? '✓' : '–';
   $('#nav').innerHTML = (f.set.navigation ? 'On. ' : f.maps ? 'Off; the maps are installed. ' : 'Off: it needs map files. ') +
@@ -96,6 +102,7 @@ async function call(url, body) {
   busy = false;
 }
 for (const b of boxes) b.addEventListener('change', () => call('/api/features', { [b.dataset.f]: b.checked }));
+$('#mode').addEventListener('change', () => call('/api/features', { lite: $('#mode').value === 'lite' }));
 $('#apply').addEventListener('click', () => call('/api/features/apply', {}));
 // room for apps and mods
 function disk(d) {

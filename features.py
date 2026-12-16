@@ -4,6 +4,7 @@
 
   sound       off: the unit's audio drivers are not started (tools/build_ifs.py), QEMU opens no sound device
   wifi        off: no Wi-Fi chip model (wilink.py), no driver in the unit, no network in QEMU
+  lite        one virtual CPU with instruction pacing on Windows and Linux
   images_gb   room for apps and mods (/fs/images) a new unit gets, in GB (tools/disk.py; the stock 1 or 4/8/16)
   navigation  off: AsBuilt says "no navigation" (web/asbuilt.py), so the unit neither loads nor shows it.
               Switched by setup_navigation.py, which adds the maps it needs.
@@ -19,7 +20,11 @@ FILE = os.path.join(ROOT, 'config', 'features.json')
 RUN = os.path.join(OUT, 'features.run')
 MENU = [('sound', 'Sound', 'the unit plays through your speakers and hears your microphone'),
         ('wifi', 'Wi-Fi', 'the unit can go online through your computer')]
-NAMES = ('sound', 'wifi', 'navigation')
+# The older Windows pacing override keeps its original timing and takes precedence.
+LEGACY_PACED = os.name == 'nt' and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'
+HAS_MODES = (os.name == 'nt' or sys.platform.startswith('linux')) and not LEGACY_PACED
+NAMES = ('sound', 'wifi', 'navigation') + (('lite',) if HAS_MODES else ())
+MODES = ('Normal', 'Lite')
 
 
 def has_maps():
@@ -30,20 +35,29 @@ def read(path):
     try:
         with open(path) as f: d = json.load(f)
     except (OSError, ValueError): return {}
-    return {k: bool(v) for k, v in d.items() if k in NAMES} if isinstance(d, dict) else {}
+    if not isinstance(d, dict): return {}
+    if 'lite' in d: d['lite'] = d['lite'] is True
+    return {k: bool(v) for k, v in d.items() if k in NAMES}
 
 
 def load():
-    """the chosen features. Without a choice: everything on, navigation only if maps are installed."""
+    """Normal by default, with sound, Wi-Fi and any installed maps."""
     maps = has_maps()
     f = {'sound': True, 'wifi': True, 'navigation': maps, **read(FILE)}
+    if HAS_MODES: f.setdefault('lite', False)
     f['navigation'] = f['navigation'] and maps                 # without maps it only shows "Navigation malfunction"
     return f
 
 
 def running():
     """what the unit was last started with"""
-    return {**load(), **read(RUN)}
+    current = read(RUN)
+    if current and HAS_MODES: current.setdefault('lite', False)  # units started before Lite existed
+    return {**load(), **current}
+
+
+def paced(f):
+    return LEGACY_PACED or f.get('lite', False)
 
 
 def write(path, f):
@@ -89,7 +103,7 @@ def keys():
         try:
             tty.setcbreak(fd); buf = ''
             while True:
-                b = os.read(fd, 16)
+                b = os.read(fd, 1)  # leave keys for the next prompt in the terminal
                 if not b: raise EOFError
                 buf += b.decode('latin1')
                 while buf:
@@ -110,6 +124,35 @@ def ask_lines(f):
     return f
 
 
+def ask_mode(lite, arrows):
+    print('\nPerformance mode')
+    print('Normal (default) uses two virtual CPUs. Lite uses one and can slow the guest clock.')
+    if not arrows:
+        while True:
+            answer = input(f'Normal or Lite? [{MODES[lite]}] ').strip().lower()
+            if not answer: return lite
+            if answer in ('normal', 'n', 'lite', 'l'): return answer.startswith('l')
+    print('Use Up/Down to choose and Enter to continue.')
+    def draw():
+        for i, name in enumerate(MODES):
+            print(f'\r\x1b[K{">" if i == lite else " "} {name}')
+        sys.stdout.flush()
+    draw()
+    for key in keys():
+        if key == 'enter': return lite
+        if key in ('up', 'down'):
+            lite = not lite
+            sys.stdout.write('\x1b[2A')
+            draw()
+
+
+def finish_menu(f, arrows):
+    choices = {k: f[k] for k, _, _ in MENU}
+    if HAS_MODES: choices['lite'] = ask_mode(f['lite'], arrows)
+    save(**choices)
+    ask_images()
+
+
 def menu():
     """first launch: choose the features. Returns at once when there is nobody to ask."""
     if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()): return
@@ -118,7 +161,7 @@ def menu():
     print('You can change this later on the Features page of the web interface.')
     print('Navigation needs map files: add it later with ' + ('sync3-setup-navigation.bat' if os.name == 'nt' else './setup-navigation.sh') + '.\n')
     if os.name != 'nt' and os.environ.get('TERM', 'dumb') == 'dumb':
-        f = ask_lines(f); save(**{k: f[k] for k, _, _ in MENU}); ask_images(); return
+        return finish_menu(ask_lines(f), False)
     if os.name == 'nt': os.system('')                           # switches the console's escape sequences on
     print('Up/Down: move   Space: on/off   Enter: continue\n')
     at = 0; n = len(MENU); first = True
@@ -134,8 +177,7 @@ def menu():
         elif k == 'space': f[MENU[at][0]] = not f[MENU[at][0]]
         else: break
         draw()
-    save(**{k: f[k] for k, _, _ in MENU}); print()
-    ask_images(); print()
+    finish_menu(f, True); print()
 
 
 if __name__ == '__main__':
@@ -144,4 +186,5 @@ if __name__ == '__main__':
         try: menu()
         except (KeyboardInterrupt, EOFError): sys.exit('\nstopped')
     elif a[:1] == ['get'] and len(a) == 2 and a[1] in NAMES: sys.exit(0 if load()[a[1]] else 1)
+    elif a == ['running-lite']: sys.exit(0 if running().get('lite') else 1)
     else: sys.exit(__doc__)

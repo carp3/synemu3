@@ -27,7 +27,7 @@ ap.add_argument('--ifs', default=str(here / 'out' / 'QNX-IFS-emu'))
 ap.add_argument('--disk', default=str(here / 'out' / 'emmc.qcow2'))   # overlay from tools/emmc_patch.py; --disk out/ford-emmc.raw for stock
 ap.add_argument('--qemu', default=hostipc.exe(str(here), 'qemu-system-arm'))
 ap.add_argument('--mem', default='2048')
-ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '1' if hostipc.WINDOWS_PACED else '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
+ap.add_argument('--smp', default=os.environ.get('SYNC3_SMP', '1' if features.paced(FEAT) else '2'))   # OMAP5432 = 2x Cortex-A15; core 1 is released via AUX_CORE_BOOT (qemu/omap5-uevm.c)
 ap.add_argument('--trace', action='store_true')
 ap.add_argument('--fresh', action='store_true')    # throw guest writes away at exit (old behaviour: snapshot=on)
 ap.add_argument('extra', nargs='*')
@@ -146,14 +146,18 @@ if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice comm
 pad = ['-device', 'synemu-pad,chardev=pad,id=pad,port=1'] if b'synemu-pad' in subprocess.run(
     [a.qemu, '-device', 'help'], capture_output=True).stdout else []
 accel = ['-accel', 'tcg,thread=multi']
-if hostipc.WINDOWS_PACED:
-    accel = ['-accel', 'tcg,thread=single', '-icount', 'shift=3,sleep=on']
+if features.paced(FEAT):
+    # Lite gives the guest twice as many instructions per tick as the legacy Windows override.
+    shift = 2 if FEAT.get('lite') else 3
+    accel = ['-accel', 'tcg,thread=single', '-icount', f'shift={shift},sleep=on']
+# Deliver small key echoes immediately on the Windows terminal socket.
+shell2 = hostipc.qemu_addr('shell2') + (',nodelay=on' if hostipc.WINDOWS and FEAT.get('lite') else '')
 cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-cpu', 'cortex-a15,cntfrq=6144000,has_el3=off,has_el2=off',
        '-display', 'none', '-monitor', hostipc.qemu_monitor(), '-nic', 'none', '-no-reboot',
        '-chardev', f'socket,id=s0,{hostipc.qemu_addr("shell")},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
        '-serial', f'file:{logs/"console.log"}',
-       '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{hostipc.qemu_addr("shell2")},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
+       '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{shell2},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
        # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
        '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
        # gamepad the Unit page drives from the keyboard (web/server.py moves it out of the one USB port for the stick)
