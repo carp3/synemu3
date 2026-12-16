@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,914 @@
+@@ -0,0 +1,906 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1077,15 +1077,7 @@
 +                          "omap5.l4", OMAP5_L4_SIZE);
 +    memory_region_add_subregion_overlap(sysmem, OMAP5_L4_BASE, &regs->iomem, -1);
 +
-+    /* "eMMC" RAM disk window: host-prepared disk images get loaded here */
 +    {
-+        /* sda (OS, QNX4): 0x60000000-0x7e000000; sdb (HMI data, QNX6): 0x01000000-0x40000000 */
-+        MemoryRegion *disk = g_new(MemoryRegion, 1);
-+        memory_region_init_ram(disk, NULL, "omap5.sda", 0x1e000000, &error_fatal);
-+        memory_region_add_subregion(sysmem, 0x60000000, disk);
-+        MemoryRegion *disk2 = g_new(MemoryRegion, 1);
-+        memory_region_init_ram(disk2, NULL, "omap5.sdb", 0x3f000000, &error_fatal);
-+        memory_region_add_subregion(sysmem, 0x01000000, disk2);
 +        /* shim disk window 0x7e000000-0x80000000. glb_init() maps the GL bridge buffer over the first 16 MB and its registers at 0x7ff00000,
 +         * so the runtime loads the shim (15 MB) at 0x7f000000-0x7ff00000; older 32 MB shims at 0x7e000000 got overwritten by GL traffic. */
 +        MemoryRegion *disk3 = g_new(MemoryRegion, 1);

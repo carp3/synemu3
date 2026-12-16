@@ -187,6 +187,13 @@ def main():
     if not any(f.endswith(('.wav', '.mp3', '.ogg')) for f in (os.listdir(media) if os.path.isdir(media) else [])):
         subprocess.run([PY, os.path.join(ROOT, 'tools', 'demo_tunes.py')])
     start([])
+    time.sleep(4)
+    if not alive(pids().get('qemu', 0)):                     # otherwise the window just stays black
+        with open(os.path.join(OUT, 'qemu.out'), errors='replace') as f: why = f.read().strip().splitlines()[-1:]
+        stop(hard=True)
+        sys.exit('\nQEMU did not start: ' + ''.join(why) + '\n' + (
+            'Not enough free memory. Close other programs (or restart the PC) and start again.'
+            if 'memory' in ''.join(why) or 'allocate' in ''.join(why) else 'Log: ' + os.path.join(OUT, 'qemu.out')))
     web = spawn('web', [PY, '-I', os.path.join(ROOT, 'web', 'server.py'), '--port', str(PORT)])
     time.sleep(1.5)
     webbrowser.open(f'http://127.0.0.1:{PORT}/')
