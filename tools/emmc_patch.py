@@ -89,6 +89,28 @@ def wifi_timeout(vol, m):
         out.append((desc, at + lit[o], b))
     return out
 
+# APP_SUM's write patrol: to keep old flash cells readable, the unit rewrites its whole apps partition and every map
+# image in place (64 KiB read + write, 50 ms pause, sync) when the last round is 6 months old, or when it finds no
+# record of one, which is the case on every new image here. Half of the first hours of running went into copying
+# 1.5 GB onto itself: the eMMC driver busy all the time, and state.qcow2 grown by the same amount. Its record
+# (sectors 16-23 of the disk, before the first partition): u32 time of the last round, u32, 25 items of 0x48 bytes
+# (name, u64 blocks done at +0x38, u32 pending at +0x40), u32 magic at +0x710. Write one with nothing pending; time 0
+# makes the unit count from the current start, so no round ever becomes due. A round already begun ends with it.
+# The record is written only over zeros (no record yet) or over a record of the unit's own (its magic number in
+# place); anything else in those sectors means another disk layout, and nothing is written.
+PATROL_AT, PATROL_MAGIC = 0x2000, bytes.fromhex('afbeadde')
+
+def patrol_done():
+    rec = bytearray(0x1000)
+    for i, name in enumerate((b'APPS', b'DPS')): rec[8 + i * 0x48:8 + i * 0x48 + len(name)] = name
+    rec[0x710:0x714] = PATROL_MAGIC
+    return 'flash refresh (write patrol): nothing to do', PATROL_AT, bytes(rec)
+
+def patrol_check(cur, where):
+    if any(cur) and cur[0x710:0x714] != PATROL_MAGIC:
+        sys.exit(f'flash refresh (write patrol): sectors 16-23 of {where} hold neither zeros nor a patrol record '
+                 '(unsupported disk layout?)')
+
 # Whole-file edits: (description, path on the /fs/mp partition, [(old, new), ...]).  The file
 # must appear verbatim (contiguously) exactly once in the image; replacements keep its length.
 FILE_PATCHES = [
@@ -127,6 +149,8 @@ def main():
             sys.exit(f'{desc}: pattern not found exactly once')
         edits.append((desc, i + len(ctx), new))
     edits += wifi_timeout(vol, m)
+    patrol_check(m[PATROL_AT:PATROL_AT + 0x1000], os.path.basename(raw))
+    edits.append(patrol_done())
     times = None
     if UPDATE and os.path.exists(OUT):
         times = os.stat(OUT)
@@ -147,7 +171,14 @@ def main():
 def apply(img, edits, check=True):
     """Write the edits into img; with check, only those it doesn't show yet, keeping img's time stamp."""
     times = os.stat(img)
-    if check: edits = [e for e in edits if read(img, e[1], len(e[2])) != e[2]]
+    if check:
+        todo = []
+        for e in edits:
+            cur = read(img, e[1], len(e[2]))
+            if cur == e[2]: continue
+            if e[1] == PATROL_AT: patrol_check(cur, os.path.basename(img))
+            todo.append(e)
+        edits = todo
     for desc, off, new in edits:
         qimg.write(img, off, new)           # not qemu-io write -s: it reads its file in text mode on Windows (qimg.py)
         print(f'{os.path.basename(img)} {off:#x}: {desc}')
@@ -161,7 +192,7 @@ def read(img, off, n):
 
 def patch_id():
     """Identifies this patch list; run.py compares it with STAMP."""
-    return hashlib.sha256(repr((PATCHES, FILE_PATCHES, 'wifi_timeout v1')).encode()).hexdigest()
+    return hashlib.sha256(repr((PATCHES, FILE_PATCHES, 'wifi_timeout v1', patrol_done())).encode()).hexdigest()
 
 if __name__ == '__main__':
     main()
