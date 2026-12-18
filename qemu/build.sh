@@ -55,13 +55,17 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) AUDIO=dsound; EXE=.exe ;;   # MSYS2 UCRT64 (see .github/workflows/windows.yml)
   *) AUDIO=pa ;;
 esac
+# Linux: -O3 and link-time optimisation, about 10% less time to the HMI (3 starts of each, in turns). Not on Windows:
+# clang's LTO tears apart the __try1 block that closes sockets (util/oslib-win32.c), so QEMU crashes when a connection
+# ends. Not tried on macOS.
+OPT=(); [[ $(uname -s) == Linux ]] && OPT=(-Doptimization=3 --enable-lto --disable-qom-cast-debug)
 B=$WORK/build-$VER
 mkdir -p "$B"
 if [[ ! -f $B/build.ninja ]]; then
   (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt --enable-slirp \
      --enable-$AUDIO --audio-drv-list=$AUDIO \
      --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
-     --disable-guest-agent --disable-rust)
+     --disable-guest-agent --disable-rust ${OPT[@]+"${OPT[@]}"})
 else
   # meson writes '#define X' (no value); with the Windows Python of MSYS2 its lines end in CRLF
   conf() { tr -d '\r' < "$B/config-host.h" | grep -iE "^#define $1( 1)?\$" >/dev/null; }
