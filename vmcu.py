@@ -354,6 +354,31 @@ class Deframer:
             if len(self.parts) > 8:
                 self.lost += 1; print('[vmcu] incomplete frame', self.parts.pop(0).hex(' '), flush=True)
 
+TAKEN = {}                                       # name -> time it was renamed to NAME.work
+
+def take(name):
+    """Contents of out/NAME, which the web UI or a tool writes, and remove it; None if there is nothing (yet).
+    The file is renamed first and read 0.2 s later: text appended meanwhile goes to a new file, and a writer that opened
+    the file just before the rename has finished. On Windows a file another program has open can be neither renamed nor
+    deleted: then it is taken later. Up to v0.5 these files were read and then deleted: lines written in between were
+    lost, and on Windows the delete could fail with PermissionError, which ended vmcu.py (the unit was cut off from the
+    car)."""
+    path = os.path.join(here, 'out', name); work = path + '.work'
+    if os.path.exists(work):
+        if time.time() - TAKEN.get(name, 0) < 0.2: return None
+        try:
+            with open(work, errors='replace') as f: text = f.read()
+            os.unlink(work)
+        except OSError:
+            return None                                 # still open in a writer (Windows): later
+        TAKEN.pop(name, None)
+        return text
+    try:
+        os.replace(path, work); TAKEN[name] = time.time()
+    except OSError:
+        pass                                            # no file (the usual case), or open in a writer (Windows)
+    return None
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--echo', action='store_true'); ap.add_argument('--pm-state', type=int, default=0); ap.add_argument('--ign', choices=IGN, default='run'); a = ap.parse_args()
     CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); car_park(); set_power('on'); pm_tid = [0x40]
@@ -563,9 +588,9 @@ def main():
             # VS_CLOCK_QUEUE and drops the message when the second word is 0.
             rtc['next'] = time.time() + 60; t = int(time.time() + rtc['ofs'])
             pm_tid[0] = (pm_tid[0] + 1) & 0xff; send_data(8, [0x0a, pm_tid[0]] + list(struct.pack('<II', t, t)), quiet=True)
-        setf = os.path.join(here, 'out', 'vmcu_set')      # web UI car / CAN controls: lines "key value"
-        if os.path.exists(setf):
-            for line in open(setf).read().splitlines():
+        setl = take('vmcu_set')                            # web UI car / CAN controls: lines "key value"
+        if setl is not None:
+            for line in setl.splitlines():
                 k, _, v = line.strip().partition(' ')
                 try:
                     if k == 'gear' and v in GEAR: CAR['gear'] = v; car_109(); car_park()
@@ -586,7 +611,6 @@ def main():
                     else: continue
                     print(f'[vmcu] set {k} {v}', flush=True); last_can = 0
                 except Exception as e: print(f'[vmcu] bad set {line!r}: {e!r}', flush=True)   # never take the VMCU down
-            os.unlink(setf)
         if time.time() - last_state >= 0.5:
             last_state = time.time()
             try:
@@ -598,23 +622,23 @@ def main():
                              'polled': sorted('%03X' % i for i in CANLOG['polled']),
                              'radio': {'on': AHU.get('on', False), 'band': TUNER['band'],   # web UI plays the demo track
                                        'name': 'DEMO FM' if TUNER['band'] == 'FM' else 'DEMO DAB'}})
-        ignf = os.path.join(here, 'out', 'vmcu_ign')      # runtime ignition change (web UI): off|acc|run|start
-        if os.path.exists(ignf):
-            v = open(ignf).read().strip(); os.unlink(ignf)
+        v = take('vmcu_ign')                               # runtime ignition change (web UI): off|acc|run|start
+        if v is not None:
+            v = v.strip()
             if v in IGN:
                 car_event('ign', v); last_can = 0
                 if v != 'off' and P['s'] in ('standby', 'suspended', 'suspending'): wake()
                 open(os.path.join(here, 'out', 'vmcu_ign.cur'), 'w').write(v)
-        doorf = os.path.join(here, 'out', 'vmcu_door')    # runtime driver-door change (web UI / door.py): open|closed
-        if os.path.exists(doorf):
-            v = open(doorf).read().strip(); os.unlink(doorf)
+        v = take('vmcu_door')                              # runtime driver-door change (web UI / door.py): open|closed
+        if v is not None:
+            v = v.strip()
             if v in ('open', 'closed'):
                 last_can = 0
                 if car_event('door', v) and P['s'] == 'on' and link_up:      # accessory delay over -> standby
                     pm(PM_STANDBY); set_power('standby'); schedule(STANDBY_S, 'freeze')
-        cmdf = os.path.join(here, 'out', 'vmcu_cmd')      # web UI power buttons: shutdown | suspend | resume
-        if os.path.exists(cmdf):
-            v = open(cmdf).read().strip(); os.unlink(cmdf)
+        v = take('vmcu_cmd')                               # web UI power buttons: shutdown | suspend | resume
+        if v is not None:
+            v = v.strip()
             if v == 'resume': wake()
             elif v == 'relink':                          # VMCU-initiated link teardown: the CCPU sets the link up again
                 send([0x01, 0x00, 0x03, 0x01, 0x02]); link_up = False; txseq.clear(); startup.clear()
@@ -624,8 +648,7 @@ def main():
             elif v == 'shutdown' and P['s'] == 'suspended': monitor('cont'); set_power('off'); monitor('quit'); break
             elif v == 'shutdown' and P['s'] != 'shutting_down' and link_up:
                 pm(PM_SUSPEND); set_power('shutting_down'); schedule(SHUTDOWN_FALLBACK_S, 'off')
-        if os.path.exists(os.path.join(here, 'out', 'vmcu_wake')):          # unlock (older web UI)
-            os.unlink(os.path.join(here, 'out', 'vmcu_wake')); wake()
+        if take('vmcu_wake') is not None: wake()          # unlock (older web UI)
         if P['s'] == 'shutting_down' and P['then'] == 'off' and time.time() - max(last_rx, P['at'] - SHUTDOWN_FALLBACK_S) > 45:
             P['at'] = time.time()            # silent for 45 s: the unit has shut down (its last PM message was lost)
         if P['at'] and time.time() >= P['at']:
@@ -634,13 +657,14 @@ def main():
             if then == 'reboot': set_power('off'); monitor('quit'); restart_later(); break
             if then == 'freeze': monitor('stop'); set_power('suspended')   # SoC asleep, RAM kept
         if P['s'] == 'suspended': continue                 # no heartbeat/credit/CAN traffic while asleep
-        inj = os.path.join(here, 'out', 'vmcu_inject')     # runtime injection: lines "PORT HEXBYTES" (data msgs)
-        if link_up and os.path.exists(inj):
-            for line in open(inj).read().splitlines():
+        inj = take('vmcu_inject') if link_up else None    # runtime injection: lines "PORT HEXBYTES" (data msgs)
+        if inj is not None:
+            for line in inj.splitlines():
                 if line.strip() and not line.startswith('#'):
-                    pt, hx = line.split(None, 1); print(f'[vmcu] inject port {pt}: {hx}', flush=True)
-                    send_data(int(pt, 0), bytes.fromhex(hx))
-            os.unlink(inj)
+                    try:
+                        pt, hx = line.split(None, 1); print(f'[vmcu] inject port {pt}: {hx}', flush=True)
+                        send_data(int(pt, 0), bytes.fromhex(hx))
+                    except ValueError as e: print(f'[vmcu] bad inject {line!r}: {e!r}', flush=True)
         if link_up and time.time() - last_wd >= 1.0:       # VMCU heartbeat on port 4: the CCPU tears the link
             last_wd = time.time(); send_data(4, [0x01, 0x00], quiet=True)  # down after 3000 ms without one (port cfg)
         if not r: continue

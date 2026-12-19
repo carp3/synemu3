@@ -114,7 +114,9 @@ Pick the lowest layer that is still simple, in this order:
   often. The QEMU patch (`target/arm/helper.c`) leaves 1 ms after every 20 overdue ticks. To reproduce:
   `OMAP5_TICK_BURST=0`, then stop and continue the QEMU process (`kill -STOP`, `kill -CONT`) a few times.
 - Runtime control: `out/vmcu_set` lines (`gear R`, `speed 50`, `can 3B3 ...`), `out/vmcu_inject`. The web CAN page
-  shows live traffic (`out/can_state.json`).
+  shows live traffic (`out/can_state.json`). `vmcu.py` takes these files (and `vmcu_ign`, `vmcu_door`, `vmcu_cmd`)
+  with `take()`: rename to `.work`, read 0.2 s later. Read-then-delete (up to v0.5) lost lines written in between, and
+  on Windows the delete failed with PermissionError while a writer had the file open, which ended `vmcu.py`.
 
 ### Wi-Fi (WL18xx)
 
