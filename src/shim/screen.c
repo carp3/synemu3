@@ -13,6 +13,7 @@ static int trace = 1;           /* log first calls of each kind */
 #define T(s, a, b, c) do { if (trace) L(s, (u32)(a), (u32)(b), (u32)(c)); } while (0)
 
 static void send_raster(struct sobj *o, struct sobj *b);
+extern void *mmap(void *, unsigned long, int, int, int, long); extern int mem_offset64(const void *, int, unsigned, long long *, unsigned *);
 static sobj_t *newobj(u32 k) { sobj_t *o = (sobj_t *)calloc(1, sizeof(sobj_t)); o->kind = k; return o; }
 
 /* number of ints a property carries (QNX writes exactly this many) */
@@ -86,21 +87,31 @@ static int setcv(sobj_t *o, u32 pn, s32 len, const char *v) {
 /* ---------------- buffers ---------------- */
 static sobj_t *alloc_buffer(u32 w, u32 h, u32 fmt, u32 want_stride) {
     sobj_t *b = newobj(K_BUF);
-    u32 stride = (w * 4 + 63) & ~63u, size = stride * h;
-    if (want_stride >= w * (fmt == FMT_NV12 ? 1 : 4)) { stride = want_stride; size = stride * h; }   /* client-set SCREEN_PROPERTY_STRIDE */
+    u32 yuv = fmt == 14 || fmt == 15;   /* UYVY / YUY2: 2 bytes a pixel */
+    u32 stride = yuv ? (w * 2 + 31) & ~31u : (w * 4 + 63) & ~63u, size = stride * h;
+    if (want_stride >= w * (fmt == FMT_NV12 ? 1 : yuv ? 2 : 4)) { stride = want_stride; size = stride * h; }   /* client-set SCREEN_PROPERTY_STRIDE */
     if (fmt == FMT_NV12) {      /* luma plane then interleaved CbCr, same stride (OMAP Screen: 128-aligned) */
         if (want_stride < w) stride = (w + 127) & ~127u;
         size = stride * h + stride * ((h + 1) / 2);
         b->iv[P_PLANAR_OFFSETS][0] = 0; b->iv[P_PLANAR_OFFSETS][1] = stride * h; b->iv[P_PLANAR_OFFSETS][2] = stride * h;
         b->set[P_PLANAR_OFFSETS] = 1;
     }
-    b->mem = calloc(1, size + 64);
+    b->mem = 0;
+    if (yuv) {   /* camera window (SS_RVC): the ISS capture DMA writes into it by physical address, so like the real
+                  * Screen give it physically contiguous memory (MAP_PHYS | MAP_ANON) and its real address */
+        void *m = mmap(0, size + 64, 0x300 /* PROT_READ|PROT_WRITE */, 0x10000 | 0x80000 | 1 /* MAP_PHYS|MAP_ANON|MAP_SHARED */, -1, 0);
+        if (m != (void *)-1) { b->mem = m; b->contig = 1; }
+    }
+    if (!b->mem) b->mem = calloc(1, size + 64);
     b->iv[P_BUFFER_SIZE][0] = w; b->iv[P_BUFFER_SIZE][1] = h; b->set[P_BUFFER_SIZE] = 1;
     b->iv[P_STRIDE][0] = stride; b->set[P_STRIDE] = 1;
     b->iv[P_FORMAT][0] = fmt ? fmt : FMT_RGBA8888; b->set[P_FORMAT] = 1;
     b->iv[P_PHYS_CONTIG][0] = 1; b->set[P_PHYS_CONTIG] = 1;
     /* no real physical memory; same fake non-TILER window as libmemmgr's TilerMem_VirtToPhys */
     b->iv[P_PHYSICAL_ADDRESS][0] = 0x78000000u | ((u32)b->mem & 0x07ffffffu); b->set[P_PHYSICAL_ADDRESS] = 1;
+    if (b->contig) { long long off = 0; unsigned cl = 0;
+        if (mem_offset64(b->mem, -1, size, &off, &cl) == 0) b->iv[P_PHYSICAL_ADDRESS][0] = (u32)off;
+        L("contig buffer", (u32)b->mem, b->iv[P_PHYSICAL_ADDRESS][0], size); }
     b->pv[P_POINTER] = b->mem;
     {   /* SCREEN_PROPERTY_NATIVE_IMAGE: OMAP Screen's per-buffer descriptor. screen_writer adds the words at
          * +0x20 and +0x24 to get the buffer's physical address (it crashed on NULL); keep it consistent with
@@ -183,7 +194,7 @@ int screen_get_device_property_iv(void *d, u32 pn, s32 *v) { return geti((sobj_t
  * CREATE / PROPERTY / CLOSE events. Our Screen is per-process, so windows are published in a
  * guest POSIX shm table and manager contexts turn table changes into events on local proxies. */
 extern int shm_open(const char *, int, int); extern int ftruncate(int, long);
-extern void *mmap(void *, unsigned long, int, int, int, long); extern int fchmod(int, int);
+extern int fchmod(int, int);
 #define NWIN 64
 typedef struct { u32 used, gen, closed; s32 pid; u32 handle; s32 visible, zorder, type; char id[64]; s32 x, y, w, h; char grp[64]; } swin_t;
 /* touch from the host, routed to the process owning the window under the finger */
@@ -381,7 +392,8 @@ static int create_win(void **pw, void *ctx, int type) {
 }
 int screen_create_window(void **pw, void *ctx) { return create_win(pw, ctx, 0); }
 int screen_create_window_type(void **pw, void *ctx, int type) { return create_win(pw, ctx, type); }
-int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); } return 0; }
+static sobj_t *live_win[4], *live_buf[4];
+int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; u32 i; for (i = 0; i < 4; i++) if (live_win[i] == o) live_win[i] = 0; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); } return 0; }
 int screen_create_window_buffers(void *w, int n) {
     sobj_t *o = (sobj_t *)w; u32 x, y; make_buffers(o, n); scr_win_size(o, &x, &y);
     L("screen_create_window_buffers", (u32)w, n, (x << 16) | y); return 0;
@@ -391,10 +403,19 @@ int screen_share_window_buffers(void *w, void *share) { return 0; }
 void scr_raster_update(sobj_t *o);
 int screen_set_window_property_iv(void *w, u32 pn, const s32 *v) {
     sobj_t *o = (sobj_t *)w; seti(o, pn, v);
-    if (o && o->remote) { wt_remote_set(o, pn); T("wm set", o->remote - 1, pn, v ? v[0] : 0); return 0; }
+    if (o && o->remote) {
+        wtab_t *t = wt(); wt_remote_set(o, pn); T("wm set", o->remote - 1, pn, v ? v[0] : 0);
+        if (t && (pn == P_VISIBLE || pn == P_ZORDER)) {   /* tell the compositor now: the owner may not draw again soon */
+            swin_t *sw = &t->w[o->remote - 1]; u32 *p;
+            gb_lock(); p = gb_put(GB_WINSTATE, 3); p[0] = (u32)sw->pid; p[1] = (u32)sw->zorder; p[2] = (u32)sw->visible;
+            gb_flush(); gb_unlock();
+        }
+        return 0;
+    }
     if (pn == P_VISIBLE || pn == P_ZORDER || pn == P_TYPE || pn == P_POSITION || pn == P_SIZE) wt_publish(o, 0);
     if (pn == P_VISIBLE || pn == P_POSITION || pn == P_ZORDER || pn == P_SIZE || pn == P_GLOBAL_ALPHA) scr_raster_update(o);
-    if (pn == P_SIZE || pn == P_BUFFER_SIZE || pn == P_USAGE || pn == P_FORMAT || pn == P_ZORDER || pn == P_VISIBLE)
+    if (pn == P_SIZE || pn == P_BUFFER_SIZE || pn == P_USAGE || pn == P_FORMAT || pn == P_ZORDER || pn == P_VISIBLE
+        || pn == P_SOURCE_SIZE || pn == P_SOURCE_POSITION || pn == P_POSITION)
         T("screen_set_window_property_iv", pn, v ? v[0] : 0, (v && pcount(pn) > 1) ? v[1] : 0);
     return 0;
 }
@@ -449,7 +470,10 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     gb_lock();
     p = gb_put(GB_RASTER, 13 + n / 4);
     p[0] = (u32)o; p[1] = x; p[2] = y; p[3] = dw; p[4] = dh; p[5] = sw; p[6] = sh; p[7] = row; p[8] = fmt;
-    p[9] = o->set[P_ZORDER] ? o->iv[P_ZORDER][0] : 0; p[10] = o->set[P_VISIBLE] ? o->iv[P_VISIBLE][0] : 1;
+    {   /* z-order and visibility as the window manager set them (SS_PLM shows the camera window through its proxy) */
+        s32 g[5]; scr_win_geom(o, g);
+        p[9] = g[2]; p[10] = g[3]; o->sum = (u32)g[2] << 1 ^ (u32)g[3];
+    }
     p[11] = o->set[P_GLOBAL_ALPHA] ? o->iv[P_GLOBAL_ALPHA][0] : 255; p[12] = n;
     if (n) { u32 r; const u8 *src = (const u8 *)b->mem + sy * stride + sx * bpp; for (r = 0; r < sh; r++) memcpy((u8 *)(p + 13) + r * row, src + r * stride, sw * bpp);
         if (fmt == FMT_NV12) {   /* interleaved CbCr plane at PLANAR_OFFSETS[1] */
@@ -459,12 +483,38 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     gb_flush();                  /* show it now, not with the next GL batch */
     gb_unlock();
 }
+/* Camera windows: the capture hardware writes the posted buffer without further posts, and the display shows the
+ * memory as it is. A thread stands in for that scan-out: it sends such a window again whenever its pixels changed. */
+extern int pthread_create(void *, const void *, void *(*)(void *), void *); extern int delay(unsigned);
+static sobj_t *live_win[4], *live_buf[4];
+static void *live_scan(void *arg) {
+    u32 i, k, sum, n, *m;
+    for (;;) {
+        delay(40);
+        for (i = 0; i < 4; i++) {
+            sobj_t *o = live_win[i], *b = live_buf[i];
+            if (!o || !b || !b->mem) continue;
+            {   s32 g[5]; scr_win_geom(o, g);    /* the manager showed or hid it, or changed its z-order */
+                if (((u32)g[2] << 1 ^ (u32)g[3]) != o->sum) { send_raster(o, b); continue; } }
+            n = b->iv[P_STRIDE][0] * b->iv[P_BUFFER_SIZE][1] / 4; m = (u32 *)b->mem;
+            for (k = 0, sum = 0; k < 509; k++) sum = sum * 31 + m[(u32)((unsigned long long)k * n / 509)];
+            if (sum != b->sum) { b->sum = sum; send_raster(o, b); }
+        }
+    }
+    return arg;
+}
 int screen_post_window(void *w, void *buf, int count, const int *dirty, int flags) {
-    sobj_t *o = (sobj_t *)w; u32 i;
+    sobj_t *o = (sobj_t *)w, *b = (sobj_t *)buf; u32 i;
+    static int scanning; static u32 tid;
     for (i = 0; o && i < o->nbuf; i++) if (o->bufs[i] == buf) o->front = i;
     if (nposts++ < 8) L("screen_post_window", (u32)w, (u32)buf, o && o->set[P_FORMAT] ? o->iv[P_FORMAT][0] : 0);
     if (o) o->posted = 1;
-    send_raster(o, (sobj_t *)buf);
+    if (o && b && b->contig) {
+        for (i = 0; i < 4 && live_win[i] && live_win[i] != o; i++) ;
+        if (i < 4) { live_buf[i] = b; live_win[i] = o; }
+        if (!scanning) { scanning = 1; pthread_create(&tid, 0, live_scan, 0); }
+    }
+    send_raster(o, b);
     return 0;
 }
 /* window visibility/geometry changes of an already-posted raster window */

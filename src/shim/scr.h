@@ -78,6 +78,8 @@ typedef struct sobj {
     void *mem;                  /* buffer memory */
     struct sobj *owner;
     u32 posted;                 /* raster window has been posted to the host */
+    u32 contig;                 /* buffer: physically contiguous (camera capture writes it), sum: last refresh sample */
+    u32 sum;
     s32 slot;                   /* 1 + index in the shared window table (0 = none) */
     s32 remote;                 /* proxy for another process's window: 1 + table index */
     char grp[64];               /* window group this window joined (screen_join_window_group) */

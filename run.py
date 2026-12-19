@@ -14,7 +14,8 @@ IMAGE = 0x80100000
 # Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
 # and maps 1:1. Keep in sync with OMAP5_STUB_VBAR in qemu/omap5-uevm.c.
 STUB = 0xBFF00000
-SETBITS = {0x4A096804: 2, 0x4809A130: 0x26, 0x4A008F00: 0x100, 0x4A004400: 0x100,
+SETBITS = {0x52000088: 0xffffffff,  # ISS_CLKSTAT: camera subsystem clocks running (SS_RVC, the camera driver, exits otherwise)
+           0x4A096804: 2, 0x4809A130: 0x26, 0x4A008F00: 0x100, 0x4A004400: 0x100,
            0x4A084C04: 2, 0x48070090: 1, 0x48072090: 1, 0x48060090: 1, 0x4807A090: 1, 0x4807C090: 1,
            0x4A00232C: 0x400,  # dvfsmgr-omap5 polls this (ABB/LDO ready)
            0x48066014: 0x60,   # UART5 (BT HCI, not emulated) LSR: THRE+TEMT
@@ -45,6 +46,11 @@ out = here / 'out'; logs = out / 'logs'; logs.mkdir(parents=True, exist_ok=True)
 if a.ifs.endswith('QNX-IFS-emu') and (out / 'fw' / 'QNX-IFS').exists():      # features or build_ifs.py changed
     subprocess.run([sys.executable, str(here / 'tools' / 'build_ifs.py'), '--if-needed'], check=True)
 features.write(str(out / 'features.run'), FEAT)
+sys.path.insert(0, str(here / 'tools'))
+import camera                                               # reverse camera video for the ISS model (out/camera.uyvy)
+try:
+    if camera.needed(): camera.make()
+except Exception as e: print(f'camera: {e}')
 # Persistent unit state: guest writes (DPS / AsBuilt copy, settings, pairings, /fs/rwdata) go to out/state.qcow2 on
 # top of the patched eMMC, like a real unit keeps them across ignition cycles. Without it every boot started blank and
 # the VMCU's AsBuilt answer (~45 s in) reconfigured the running HMI -> fordhmi ViewManager::widgetLoaded race/crash.
@@ -113,10 +119,13 @@ env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBI
            OMAP5_GLSOCK=os.environ.get('OMAP5_GLSOCK', hostipc.env_addr('glbridge')),
            OMAP5_WLSOCK=os.environ.get('OMAP5_WLSOCK', hostipc.env_addr('wifi')),      # WiLink stand-in (wilink.py)
            # I2C slave presets (bus:addr:reg=val): DS90UB925 SERDES on I2C3 @0x15, reg 0x0C General Status:
-           # bit0 link detect, bit2 PCLK detect -> display link up
-           OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05'))
+           # bit0 link detect, bit2 PCLK detect -> display link up. ADV7281 video decoder (reverse camera) on I2C4
+           # @0x20: reg 0x10 Status 1 = IN_LOCK | FSC_LOCK, reg 0x13 Status 3 = 0x60; SS_RVC (RVC_Camera_IsVideoLocked) wants
+           # these, otherwise the HMI says the camera is unavailable.
+           OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05,4:20:10=05,4:20:13=60'))
 if not FEAT['wifi']: env.pop('OMAP5_WLSOCK')                # no chip model: the board then answers without looking for it
 if a.trace: env['OMAP5_TRACE'] = '1'
+if (out / 'camera.uyvy').exists(): env.setdefault('OMAP5_CAMERA', str(out / 'camera.uyvy'))
 net_help = subprocess.run([a.qemu, '-M', 'none', '-netdev', 'help'], capture_output=True, text=True, check=False)
 netdevs = (net_help.stdout + net_help.stderr).split()
 wifi_network = []
@@ -142,9 +151,10 @@ elif audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
 if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
     env['OMAP5_AUDIO_NOMIC'] = '1'
 # Keep virtual timer delivery regular on Windows hosts where the IPC worker falls behind.
-# The gamepad needs a QEMU built from this checkout's patch (install.sh); an older one starts without it.
-pad = ['-device', 'synemu-pad,chardev=pad,id=pad,port=1'] if b'synemu-pad' in subprocess.run(
-    [a.qemu, '-device', 'help'], capture_output=True).stdout else []
+# The gamepad needs a QEMU built from this checkout's patch (install.sh). It is not plugged at start: SYNC shows
+# "This USB device is not supported" for it. web/server.py plugs it while the Unit page drives it from the keyboard.
+pad_ok = b'synemu-pad' in subprocess.run([a.qemu, '-device', 'help'], capture_output=True).stdout
+(out / 'pad_ok').write_text('1' if pad_ok else '0')
 accel = ['-accel', 'tcg,thread=multi']
 if features.paced(FEAT):
     # Lite gives the guest twice as many instructions per tick as the legacy Windows override.
@@ -161,7 +171,7 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
        '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
        # gamepad the Unit page drives from the keyboard (web/server.py moves it out of the one USB port for the stick)
-       '-chardev', f'socket,id=pad,{hostipc.qemu_addr("pad")},server=on,wait=off', *pad,
+       '-chardev', f'socket,id=pad,{hostipc.qemu_addr("pad")},server=on,wait=off',
        '-device', f'loader,file={a.ifs},addr={IMAGE:#x},force-raw=on',
        '-device', f'loader,file={out/"stub.bin"},addr={STUB:#x},force-raw=on',
        '-device', f'loader,addr={STUB:#x},cpu-num=0',

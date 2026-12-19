@@ -13,7 +13,7 @@ SRC=$(mktemp -d)
 if git rev-parse --git-dir >/dev/null 2>&1; then git archive HEAD | tar -x -C "$SRC"
 else tar -c --exclude=./build --exclude=./out --exclude=./bin --exclude=./dist --exclude=./src/shim/out --exclude=./src/shim/lib . | tar -x -C "$SRC"; fi
 # only what runs: the Python host programs, web interface, image tools, default config
-cp "$SRC"/*.py "$SRC/vmcu_oidmap.json" "$A/"
+cp "$SRC"/*.py "$SRC/vmcu_oidmap.json" "$SRC/vmcu_fw.json" "$A/"
 cp -r "$SRC/web" "$SRC/config" "$A/"
 mkdir -p "$A/tools" "$A/media"; cp "$SRC"/tools/*.py "$A/tools/"
 cp "$SRC/src/shim/agnss_orig.py" "$A/src/shim/"

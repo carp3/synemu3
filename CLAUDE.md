@@ -47,6 +47,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
 | `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
+| `vmcu_fw.json` | VMCU tables (OID lengths and access, AsBuilt OID map, CAN send lengths) decoded from the VMCU firmware; see "AsBuilt and region" |
 | `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), writing into images (`qimg.py`), AsBuilt cache (`oidcache.py`), USB stick images (`usbdisk.py`) |
 | `web/` | web interface (`server.py`, standard library only); every page starts with the same top bar (`#top`), copied into each HTML file |
 | `tools/fmods.py` | FMods installer and FMods Tools on the unit (Mods page) |
@@ -219,8 +220,20 @@ Pick the lowest layer that is still simple, in this order:
 
 ### AsBuilt and region
 
-- At every boot, `VS_DiagService` asks the VMCU for 115 OIDs (port 38). `vmcu.py` answers them from
-  `config/asbuilt.json` via `vmcu_oidmap.json`.
+- At every boot, `VS_DiagService` asks the VMCU for its software version, OID (210, 0), and then for the AsBuilt OIDs
+  that version has (280 for 05.04.13, in three requests; 115 when the version was unknown, up to v0.5). `vmcu.py`
+  answers them from `config/asbuilt.json` via `vmcu_oidmap.json`, which covers only the 115.
+- `vmcu_fw.json` holds each OID's length and access, the VMCU's own AsBuilt OID map and the length of each signal the
+  CCPU sends on CAN, decoded from VMCU firmware 1U5T-14G374-DA (the one exception to hard rule 1, the maintainer's
+  decision, 2026-12-19; tables only, no code or bytes of the VMCU image). With it,
+  `vmcu.py` and `tools/oidcache.py` answer all 280 AsBuilt OIDs from the AsBuilt (without it the 165 unmapped ones are
+  0, which switches off features the AsBuilt has on), GET replies carry each OID's real length, an unknown OID fails the
+  whole request with status 10 (SYNC asks for (0xDC, 15..19), which this VMCU does not have), SETs are checked (9 not
+  writable, 10 unknown, 11 length) and kept for later GETs, and CAN sends are split by the real lengths. Loaded by
+  `asbuilt.vmcu_fw()`.
+- Port 8 replies have a length per type ([type, tid] included: 0x81 8, 0x82/0x89/0x8B/0xC2 4, 0x83/0x84/0x85 6, 0xC1
+  10). After a start the VMCU answers 0x83 (why it stays awake) 10 00 00 and 0x84 (a stored duration) 00:30:00.
+  SET_RTC (0x09, u32 little-endian Unix seconds) sets the VMCU clock that `vmcu.py` also sends as the car's clock.
 - `SS_SetRegion` decides REGION, COUNTRY and NAVIGATION before the link is up. It reads a raw cache block at
   `/dev/hd0` end − `0xFF400`. On a real unit the firmware keeps that block filled; in the emulator nothing
   writes it (open question why). So `run.py` fills it with `tools/oidcache.py` before each boot. Without that, the
@@ -320,8 +333,10 @@ Pick the lowest layer that is still simple, in this order:
   D-pad, a0/a1 left stick, a2/a3 right stick. Its state comes over `-chardev socket,id=pad` (`out/pad.sock`): frames of
   0xA5 plus the 7 bytes; when the connection closes, every key is released.
 - The board's DWC3 has one physical USB port (`p2=1`, `p3=1`; a third xHCI port register would land on the runtime
-  registers at 0x440). `run.py` plugs the pad at start (only if this QEMU has it: `-device help`); `web/server.py`
-  unplugs it for the stick and plugs it back at eject. A hub would put the stick behind a 12 Mbit/s port.
+  registers at 0x440). The pad is plugged only while the Unit page's "Keyboard -> gamepad" is on (`/api/pad`
+  `{"plug": ...}`): SYNC shows "This USB device is not supported" for it, and up to v0.5 run.py plugged it at every
+  start. `run.py` writes `out/pad_ok` (this QEMU has it: `-device help`); `web/server.py` unplugs it for the stick and
+  plugs it back at eject if it is on. A hub would put the stick behind a 12 Mbit/s port.
 - Key mapping: `PAD_KEYS` in `web/index.html` (`KeyboardEvent.code`); the card's legend is generated from it.
 
 ### Opaque windows
@@ -330,6 +345,53 @@ Pick the lowest layer that is still simple, in this order:
   opaque on a real unit (Screen format RGBX8888, or transparency NONE) must not be: Need for Speed (a Direct3D port)
   leaves junk alpha, and the HMI showed through. The shim sends bit 8 of the global alpha in `GB_SWAP` for those, and
   glhost then uses only the window's own alpha. `glhost.log` marks them "opaque".
+
+### Park aids (Unit page card, `vmcu.py` `car_park()`, reverse camera)
+
+- Signal layouts are from the public Ford DBC (commaai/opendbc `ford_lincoln_base_pt.dbc`); its IDs match what
+  VS_CANShadow subscribes to: 0x3AA front/side sensors, chimes and `PrkAidMsgTxt_D_Rq`, 0x3AB rear/side sensors,
+  0x3A6/0x3A7 cross traffic, 0x202 GearRvrse_D_Actl. `out/vmcu_set` lines: `gear R`,
+  `park fl 3`, `park cta_l 2`, `park clear`. Sensors are sent in any gear.
+- Gear: with AsBuilt Reverse Gear = Legacy (DE05) VS_CANShadow takes it from 0x109 record byte 1 bits 0-1 and passes
+  GearInfo 0 / 1 / 17 / 18 to SS_RVC; 1 is reverse. 2 and 3 made the unit's gear position flap, so P, N, D send 0.
+- 0x3B3 (ignition) must be sent byte-reversed like every record; up to v0.5 it was not, the unit read Ignition_Status 0
+  and PASA_HMI_IF dropped the park sensors ("received before ignition run").
+- `PrkAidMsgTxt_D_Rq` 0 means All_Park_Sensors_Off: the HMI then hides the distance display. 1 rear, 2 front, 5 both.
+- Reverse camera, the real path:
+  - `/apps/SS_RVC` (started by sys_manager) is the camera driver. It exits at once unless ISS_CLKSTAT (0x52000088) shows
+    the clocks running (`run.py` SETBITS).
+  - It talks to an ADV7281 video decoder on I2C4 @0x20 and polls its lock status: Status 1 (0x10) needs IN_LOCK |
+    FSC_LOCK and Status 3 (0x13) 0x60 (`OMAP5_I2C_PRESET`; preset registers are read-only in the board model, since
+    SS_RVC's setup writes would clear them). Without lock: DTC, "Camera is unavailable, please contact your dealership".
+  - SS_RVC creates a Screen window (UYVY, one 720x1900 buffer, source 720x480), takes the buffer's physical address
+    (`mem_offset64`) and programs the ISS CSI2-A context 0 with it (ping = pong, line offset 1440) and a line-number
+    interrupt. The shim gives UYVY/YUY2 buffers physically contiguous memory (`MAP_PHYS | MAP_ANON`).
+  - The board model's ISS CSI2-A receiver (`iss_tick` in the QEMU patch) writes frames from `OMAP5_CAMERA`
+    (`out/camera.uyvy`, made by `tools/camera.py` from `media/reverse-camera.*` with ffmpeg, else a test pattern) to
+    that address while the receiver and context 0 are on, and raises CTX0 -> CSI2A -> ISS HL_IRQSTATUS_5 bit 4 -> GIC
+    SPI 24 (SS_RVC logs "Line count trigger" for each frame).
+  - SS_RVC posts the window once; the display scans the buffer. The shim's `live_scan` thread stands in for that and
+    sends the window to glhost whenever its pixels change.
+  - SS_PLM stacks it: camera window z 75 under the HMI's transparent camera screen (z 100: text, zoom, distance
+    display, CTA icons). glhost composes GL and raster windows in one z-ordered pass, and the window manager's
+    visibility / z changes of other processes' windows reach it at once (`GB_WINSTATE`): the HMI's overlay is shown
+    again without redrawing.
+  - The display type matters: `disp_rsrmgr` reports what `tools/build_ifs.py` patches in. With 9 (SDM10_JDI, up to
+    v0.5) SS_RVC laid the picture out for a 1280x800 panel; 8 (SDM8_SHARP) is the 8" 800x480 one.
+- AsBuilt: Cross-Traffic Alert is OID (0xA0, 120), DE01 byte 7 bit 2 (the VMCU's map). VS_DiagService disables AsBuilt
+  fields by VMCU software version (`g_VS_VMCU_MAP_DETAILS`, "Vector_VMCU_05.xx.yy"). The version is OID (210, 0) on port
+  38, asked by VS_DiagService at boot (with (0x5a, 0) and (0x32, 2)); answered with one zero byte (as up to v0.5), 189
+  fields were disabled, CTA among them. `vmcu.py` answers it with a 64-byte string (`VMCU_VERSION`): 05.04.13, what VMCU
+  firmware 1U5T-14G374-DA reports. A newer version (05.04.28 was tried) makes SYNC ask for OIDs this VMCU lacks.
+- `asbuilt.NO_MODULE`: AsBuilt OIDs answered 0 whatever the AsBuilt says: 202 (Active Park Assist: without an APA module
+  SYNC turns the camera off) and 127 (reverse gear source: only Legacy, 0x109, is emulated).
+- CTA on screen is not done: the web page has no CTA buttons (`park cta_l` / `cta_r` lines still work).
+- Sensor zones: zone 1 is the closest. SYNC turns zones into bars per sensor (hmirvc `ParkDistanceControl.qml`, CGEA
+  1.3): centre and corner sensors red 1, yellow 2-3, green 4+ (rear centre: more green bars up to 12); side sensors
+  red 1-4, yellow 5-8, green 9-13. The web card sends per-sensor values (`ZONE` in `web/index.html`).
+- Guide lines and zoom come from the camera module on these cars (SYNC passes a steering angle only to a digital
+  camera; it decodes the camera's zoom and line state from 0x303: byte 5 bits 0-2 zoom, 3-4 path lines, byte 4 bits 2-3
+  fixed lines, bytes as sent). Not emulated.
 
 ### FMods (`tools/fmods.py`, Mods page)
 

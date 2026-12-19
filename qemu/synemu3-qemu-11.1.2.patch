@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,1044 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -472,6 +472,140 @@
 +    }
 +}
 +
++/*
++ * synemu3: ISS CSI2-A receiver, the reverse camera's video input. On the unit an ADV7281 decoder (I2C4 @0x20, its
++ * status preset by run.py) turns the analog camera into CSI-2; SS_RVC programs context 0 with the physical address of
++ * its Screen window buffer (ping and pong), the line offset and a line-number interrupt, and the display shows that
++ * buffer. Here frames come from a host file, OMAP5_CAMERA (tools/camera.py: "UYVY", width, height, frames, fps as
++ * little-endian u32, then UYVY frames), and are written while the receiver (CTRL bit 0) and context 0 (CTX_CTRL1
++ * bit 0) are on. The file is opened again at each start, so a new video needs no restart.
++ * Interrupts: CTX0 IRQSTATUS -> CSI2A IRQSTATUS bit 0 -> ISS HL_IRQSTATUS_5 bit 4 (CSIA) -> GIC SPI 24. The status
++ * registers clear by writing ones; HL_IRQENABLE_SET_5 / _CLR_5 set and clear the enables (Linux omap4iss layout).
++ */
++#define ISS_HL_RAW5   0x52000070ULL
++#define ISS_HL_ST5    0x52000074ULL
++#define ISS_HL_EN5    0x52000078ULL
++#define ISS_HL_ENCLR5 0x5200007cULL
++#define CSI2A_IRQST   0x52001018ULL
++#define CSI2A_IRQEN   0x5200101cULL
++#define CSI2A_CTRL    0x52001040ULL
++#define CSI2A_CTX0    0x52001070ULL     /* CTRL1, CTRL2, DAT_OFST, PING, PONG, IRQENABLE, IRQSTATUS, CTRL3 */
++static struct {
++    QEMUTimer *timer;
++    qemu_irq irq;
++    FILE *f;
++    uint32_t w, h, n, fps, frame;
++    bool on, pong;
++    uint8_t *buf;
++} iss;
++
++static uint32_t iss_rd(hwaddr a) { return omap5_get32(omap5_regs, a - OMAP5_L4_BASE); }
++static void iss_wr(hwaddr a, uint32_t v) { memcpy(omap5_regs->store + (a - OMAP5_L4_BASE), &v, 4); }
++static void iss_irq_update(void)
++{
++    if (iss.irq) {
++        qemu_set_irq(iss.irq, (iss_rd(ISS_HL_ST5) & iss_rd(ISS_HL_EN5)) != 0);
++    }
++}
++
++/* register writes with side effects; true if handled */
++static bool iss_write(hwaddr a, uint32_t v, unsigned size)
++{
++    if (size != 4) {
++        return false;
++    }
++    switch (a) {
++    case ISS_HL_ST5: case CSI2A_IRQST: case CSI2A_CTX0 + 0x18:
++        iss_wr(a, iss_rd(a) & ~v);
++        if (a == ISS_HL_ST5) {
++            iss_wr(ISS_HL_RAW5, iss_rd(ISS_HL_RAW5) & ~v);
++        }
++        break;
++    case ISS_HL_EN5:
++        iss_wr(a, iss_rd(a) | v);
++        break;
++    case ISS_HL_ENCLR5:
++        iss_wr(ISS_HL_EN5, iss_rd(ISS_HL_EN5) & ~v);
++        break;
++    default:
++        return false;
++    }
++    iss_irq_update();
++    return true;
++}
++
++static void iss_open(void)
++{
++    const char *path = getenv("OMAP5_CAMERA");
++    uint32_t hd[5];
++    if (iss.f) {
++        fclose(iss.f);
++        iss.f = NULL;
++    }
++    if (!path || !*path || !(iss.f = fopen(path, "rb"))) {
++        return;
++    }
++    if (fread(hd, 4, 5, iss.f) != 5 || hd[0] != 0x59565955 /* "UYVY" */ || !hd[1] || !hd[2] || !hd[3]
++        || hd[1] > 2048 || hd[2] > 2048) {
++        fprintf(stderr, "omap5 camera: %s is not a camera file\n", path);
++        fclose(iss.f);
++        iss.f = NULL;
++        return;
++    }
++    iss.w = hd[1]; iss.h = hd[2]; iss.n = hd[3]; iss.fps = hd[4] ? hd[4] : 25;
++    iss.frame = 0;
++    iss.buf = g_realloc(iss.buf, (size_t)iss.w * iss.h * 2);
++}
++
++static void iss_tick(void *opaque)
++{
++    bool on = (iss_rd(CSI2A_CTRL) & 1) && (iss_rd(CSI2A_CTX0) & 1);
++    int64_t period = NANOSECONDS_PER_SECOND / 25;
++
++    if (on && !iss.on) {
++        iss_open();
++    }
++    iss.on = on;
++    if (on && iss.f) {
++        size_t fsz = (size_t)iss.w * iss.h * 2;
++        uint32_t ofs = iss_rd(CSI2A_CTX0 + 8) ? iss_rd(CSI2A_CTX0 + 8) : iss.w * 2;
++        hwaddr dst = iss_rd(CSI2A_CTX0 + (iss.pong ? 0x10 : 0x0c));
++        uint32_t y;
++
++        period = NANOSECONDS_PER_SECOND / iss.fps;
++        if (iss_rd(CSI2A_CTX0) & 8) {           /* PING_PONG */
++            iss.pong = !iss.pong;
++        }
++        if (dst >= OMAP5_RAM_BASE && fseek(iss.f, 20 + (long)(iss.frame * fsz), SEEK_SET) == 0
++            && fread(iss.buf, 1, fsz, iss.f) == fsz) {
++            for (y = 0; y < iss.h; y++) {
++                address_space_write(&address_space_memory, dst + (hwaddr)y * ofs, MEMTXATTRS_UNSPECIFIED,
++                                    iss.buf + (size_t)y * iss.w * 2, iss.w * 2);
++            }
++        }
++        iss.frame = (iss.frame + 1) % iss.n;
++        /* frame start, frame end, and the line-number event (CTX_CTRL3) once the frame passed that line */
++        iss_wr(CSI2A_CTX0 + 0x18, iss_rd(CSI2A_CTX0 + 0x18) | 3
++               | ((iss_rd(CSI2A_CTX0 + 0x1c) & 0xffff) <= iss.h ? 0x80 : 0));
++        if (iss_rd(CSI2A_CTX0 + 0x18) & iss_rd(CSI2A_CTX0 + 0x14)) {
++            iss_wr(CSI2A_IRQST, iss_rd(CSI2A_IRQST) | 1);
++        }
++        if (iss_rd(CSI2A_IRQST) & iss_rd(CSI2A_IRQEN)) {
++            iss_wr(ISS_HL_RAW5, iss_rd(ISS_HL_RAW5) | 0x10);
++            iss_wr(ISS_HL_ST5, iss_rd(ISS_HL_ST5) | 0x10);
++        }
++        iss_irq_update();
++    }
++    timer_mod(iss.timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + period);
++}
++
++static void omap5_iss_init(qemu_irq irq)
++{
++    iss.irq = irq;
++    iss.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, iss_tick, NULL);
++    timer_mod(iss.timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
++}
++
 +static void omap5_regs_write(void *opaque, hwaddr off, uint64_t val,
 +                             unsigned size)
 +{
@@ -479,6 +613,9 @@
 +    if (r->trace) {
 +        fprintf(stderr, "OMAP5 W%u 0x%08" PRIx64 " <- 0x%08" PRIx64 "\n", size,
 +                OMAP5_L4_BASE + off, val);
++    }
++    if (OMAP5_L4_BASE + off >= 0x52000000 && OMAP5_L4_BASE + off < 0x52002000 && iss_write(OMAP5_L4_BASE + off, val, size)) {
++        return;
 +    }
 +    memcpy(r->store + off, &val, size);
 +    if (OMAP5_L4_BASE + off >= 0x4e000400 && OMAP5_L4_BASE + off < 0x4e000800) {
@@ -727,7 +864,7 @@
 +    uint32_t left, done;
 +    uint8_t ptr[128];
 +    uint8_t ptrmask[128];                       /* register pointer bits (0x7f: bit 7 = auto-increment flag) */
-+    uint8_t mem[128][256];
++    uint8_t mem[128][256], ro[128][256];        /* ro: preset registers (chip status), bus writes ignored */
 +    bool trace;
 +} OmapI2C;
 +
@@ -806,7 +943,7 @@
 +    case I2C_DATA: {
 +        int a = s->reg[I2C_SA / 4] & 0x7f;
 +        if (s->active && !s->rx && s->left) {
-+            if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else s->mem[a][s->ptr[a]++] = val;
++            if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else { if (!s->ro[a][s->ptr[a]]) s->mem[a][s->ptr[a]] = val; s->ptr[a]++; }
 +            s->left--; s->done++;
 +            if (s->trace) fprintf(stderr, "[i2c%d] %02x wr %02x\n", s->bus, a, (unsigned)val & 0xff);
 +        }
@@ -864,11 +1001,11 @@
 +        if (s->bus == 5) {
 +            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x37] = 0x01;
 +        }
-+        /* OMAP5_I2C_PRESET="bus:addr:reg=val,...": initial slave register contents (hex) */
++        /* OMAP5_I2C_PRESET="bus:addr:reg=val,...": fixed slave register contents (hex; status, so bus writes are ignored) */
 +        for (const char *e = getenv("OMAP5_I2C_PRESET"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
 +            unsigned b, a, r, v;
 +            if (sscanf(e, "%u:%x:%x=%x", &b, &a, &r, &v) == 4 && b == (unsigned)s->bus && a < 128 && r < 256) {
-+                s->mem[a][r] = v;
++                s->mem[a][r] = v; s->ro[a][r] = 1;
 +            }
 +        }
 +        memory_region_init_io(&s->mmio, NULL, &i2c_ops, s, "omap5.i2c", 0x100);
@@ -1089,6 +1226,7 @@
 +    fp_init(sysmem);
 +    omap5_i2c_init(sysmem, pic);
 +    omap5_gpio_init(sysmem, pic);
++    omap5_iss_init(pic[24]);          /* ISS interrupt line 5: SPI 24 */
 +
 +    /* MMC2 on the Ford APIM exposes an SDHCI register bank at +0x200; below it sit the OMAP wrapper registers. */
 +    hsmmc_wrapper_init(sysmem, 0x480b4000);

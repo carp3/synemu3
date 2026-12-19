@@ -107,8 +107,9 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   start. Deleting outside `/fs/tmpfs` and the USB stick asks you to type the name: it can break the unit, and then
   only a new unit helps. Open it on the computer that runs the emulator.
 - **Gamepad:** a USB gamepad in the unit that your keyboard drives from the Unit page (switch it on there; the card
-  lists the keys). Games that read gamepads, such as FMods' Need for Speed: Underground 2, can be played. It shares the
-  one USB port with the stick: while a stick is in, the gamepad is unplugged.
+  lists the keys). Games that read gamepads, such as FMods' Need for Speed: Underground 2, can be played. It is plugged
+  in only while it is switched on (SYNC shows "This USB device is not supported" for it), and it shares the one USB
+  port with the stick: while a stick is in, the gamepad is unplugged.
 - **Terminal:** a root shell on the unit (QNX 6.6). Most tools are in `/fs/mp/bin`: start with
   `export PATH=$PATH:/fs/mp/bin:/fs/mp/usr/bin`. Only pages of the web interface itself can use it.
 
@@ -138,6 +139,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | FMods | ✅ | Installer written straight to the unit; mods from the virtual USB stick; the unit's own reboot request restarts it |
 | Root shell | ✅ | Terminal page of the web interface (xterm.js), or `sh.py` |
 | Gamepad | ✅ | A USB HID pad in the board model (it presents itself as a Logitech Dual Action); the Unit page maps keys to it |
+| Park aids, reverse camera | ✅ | Unit page card: reverse / neutral / park and parking sensors (rear, front and rear, 360) as CAN signals from `vmcu.py`. SYNC's own camera screen shows `media/reverse-camera.*` (any video, converted with ffmpeg) through a camera input in the board model (`tools/camera.py`) |
 | File access | ✅ | Files page of the web interface, or `tools/qfiles.py`: a shared-memory device in the board model and a helper in the boot image (tens of MB/s) |
 | Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU |
 | Start-up animation (H.264) | ✅ | Decoded on the host (VideoToolbox, Media Foundation or libavcodec) |

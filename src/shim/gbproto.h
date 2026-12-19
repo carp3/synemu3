@@ -77,6 +77,7 @@ enum {
     GB_READ_PIXELS,     /* x y w h fmt type row_bytes -> rows */
     GB_FB_STATUS,       /* target -> status */
     GB_ATTACHED,        /* program, max -> n, shader names */
+    GB_WINSTATE,        /* pid z visible: the window manager changed another process's GL window (no redraw needed) */
     GB_PLAIN_BASE = 64  /* GB_PLAIN_BASE + index in GB_PLAIN_CALLS */
 };
 

@@ -493,45 +493,52 @@ static void compose(void)
     glEnable(GL_TEXTURE_2D);
     glEnable(GL_BLEND);
 
-    /* GL windows by z order: the lowest one opaque, the others blended (premultiplied alpha, like Screen) */
+    /* All windows by z order, GL and CPU-drawn (raster) alike, as Screen stacks them: the camera window (SS_RVC,
+     * raster) lies under the HMI, whose camera screen is transparent where the picture shows. The lowest window is
+     * drawn opaque, the GL windows above it blended (premultiplied alpha, like Screen). order[] holds client
+     * indexes, and raster indexes + MAX_CLIENTS. */
     for (i = 0; i < MAX_CLIENTS; i++)
         if (clients[i].shown && clients[i].visible && clients[i].color) order[n++] = i;
-    for (i = 1; i < n; i++)
-        for (j = i; j > 0 && clients[order[j]].z < clients[order[j - 1]].z; j--) {
-            int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
-        }
-    for (i = 0; i < n; i++) {
-        Client *c = &clients[order[i]];
-        float a = (c->alpha < 0 ? 0 : c->alpha > 255 ? 255 : c->alpha) / 255.0f;
-        glBindTexture(GL_TEXTURE_2D, c->color);
-        if (i == 0) glBlendFunc(GL_ONE, GL_ZERO);
-        else if (c->opaque) {                    /* its pixels' alpha means nothing: only the window's own alpha */
-            glBlendColor(0, 0, 0, a);
-            glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
-        } else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-        if (c->opaque) glColor4f(1, 1, 1, 1); else glColor4f(i ? a : 1, i ? a : 1, i ? a : 1, i ? a : 1);
-        quad(nx(c->x), ny(c->y + c->h), nx(c->x + c->w), ny(c->y),
-             0, 0, c->fw ? (float)c->w / c->fw : 1, c->fh ? (float)c->h / c->fh : 1);
-    }
-
-    /* CPU-drawn windows on top, by z order (rows are stored top-down) */
-    n = 0;
     for (i = 0; i < 16; i++)
-        if (rasters[i].id && rasters[i].ready && rasters[i].visible) order[n++] = i;
+        if (rasters[i].id && rasters[i].ready && rasters[i].visible) order[n++] = MAX_CLIENTS + i;
+#define WZ(k) ((k) < MAX_CLIENTS ? clients[k].z : rasters[(k) - MAX_CLIENTS].z)
     for (i = 1; i < n; i++)
-        for (j = i; j > 0 && rasters[order[j]].z < rasters[order[j - 1]].z; j--) {
+        for (j = i; j > 0 && WZ(order[j]) < WZ(order[j - 1]); j--) {
             int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
         }
+    {   /* log the stacking when it changes: pid (GL) or R<id> (raster), z, bottom first */
+        static char last[512]; char cur[512]; int l = 0;
+        for (i = 0; i < n && l < 480; i++)
+            l += order[i] < MAX_CLIENTS ? snprintf(cur + l, sizeof cur - l, " %d:%d", clients[order[i]].pid, WZ(order[i]))
+                                        : snprintf(cur + l, sizeof cur - l, " R%x:%d", rasters[order[i] - MAX_CLIENTS].id, WZ(order[i]));
+        cur[l] = 0;
+        if (strcmp(cur, last)) { memcpy(last, cur, l + 1); fprintf(stderr, "[glhost] stack%s\n", cur); }
+    }
+#undef WZ
     for (i = 0; i < n; i++) {
-        Raster *r = &rasters[order[i]];
-        float a = r->alpha / 255.0f;
-        glBindTexture(GL_TEXTURE_2D, r->tex);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, r->opaque && a >= 1 ? GL_REPLACE : GL_MODULATE);
-        if (r->opaque) glColor4f(1, 1, 1, a);
-        else glColor4f(1, 1, 1, a);
-        quad(nx(r->x), ny(r->y), nx(r->x + r->w), ny(r->y + r->h), 0, 0, 1, 1);
+        if (order[i] < MAX_CLIENTS) {
+            Client *c = &clients[order[i]];
+            float a = (c->alpha < 0 ? 0 : c->alpha > 255 ? 255 : c->alpha) / 255.0f;
+            glBindTexture(GL_TEXTURE_2D, c->color);
+            if (i == 0) glBlendFunc(GL_ONE, GL_ZERO);
+            else if (c->opaque) {                    /* its pixels' alpha means nothing: only the window's own alpha */
+                glBlendColor(0, 0, 0, a);
+                glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+            } else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            if (c->opaque) glColor4f(1, 1, 1, 1); else glColor4f(i ? a : 1, i ? a : 1, i ? a : 1, i ? a : 1);
+            quad(nx(c->x), ny(c->y + c->h), nx(c->x + c->w), ny(c->y),
+                 0, 0, c->fw ? (float)c->w / c->fw : 1, c->fh ? (float)c->h / c->fh : 1);
+    } else {
+            Raster *r = &rasters[order[i] - MAX_CLIENTS];
+            float a = r->alpha / 255.0f;
+            glBindTexture(GL_TEXTURE_2D, r->tex);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, r->opaque && a >= 1 ? GL_REPLACE : GL_MODULATE);
+            if (r->opaque) glColor4f(1, 1, 1, a);
+            else glColor4f(1, 1, 1, a);
+            quad(nx(r->x), ny(r->y), nx(r->x + r->w), ny(r->y + r->h), 0, 0, 1, 1);
+    }
     }
     glDisable(GL_BLEND);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
@@ -943,6 +950,15 @@ static void execute(u32 *w, u32 bytes)
         if (op >= GB_PLAIN_BASE && op < GB_PLAIN_BASE + GB_P_COUNT) { plain_call(op - GB_PLAIN_BASE, a); continue; }
         switch (op) {
         case GB_SWAP: swap(a); break;
+        case GB_WINSTATE: {          /* the window manager showed, hid or restacked a process's GL window */
+            int i;
+            if (n < 3) break;
+            for (i = 1; i < MAX_CLIENTS; i++)
+                if (clients[i].used && clients[i].pid == (int)a[0]) {
+                    clients[i].z = (int)a[1]; clients[i].visible = (int)a[2];
+                    enter_main(); present();
+                }
+            break; }
         case GB_GEN: {
             u32 i, kind = a[0];
             for (i = 0; i < a[1] && i + 2 < n; i++) {

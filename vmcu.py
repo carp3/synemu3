@@ -45,6 +45,7 @@ def oid_fields():
         with open(os.path.join(here, 'vmcu_oidmap.json')) as f:
             for fl in json.load(f)['fields']:
                 if fl['bits']: _OIDMAP[(fl['major'], fl['minor'])] = [tuple(x) for x in fl['bits']]
+        _OIDMAP.update(asbuilt.vmcu_fw()['asbuilt'])      # the VMCU's own map wins (vmcu_fw.json)
     return _OIDMAP
 
 # CAN IL (port 28). Signal ids are 0x0180xxxx | CAN-ID; a record is id32 + the 8 raw CAN data bytes.
@@ -54,19 +55,76 @@ IGN = {'off': 1, 'acc': 2, 'run': 4, 'start': 8}
 # byte7 bit1 Delay_Accy, bit4 DrStatPsngr_B_Actl, bit5 DrStatDrv_B_Actl (1 = door ajar).
 # SS_PowerManager watches Ignition_Status / Delay_Accy / DriverDoorStatus to decide on shutdown.
 CAR = {'ign': 'run', 'door': 'closed', 'accy': 0, 'gear': 'P', 'speed': 0}
-# 0x109 (powertrain: RPM b0-1, gear b2, speed b3-4, ignition b7) after stm32_can_sim; the gear codes are not
-# verified against VS_CANShadow yet (its GearStrategy_0x* handlers are stubs on this build).
-GEAR = {'P': 1, 'R': 2, 'N': 3, 'D': 4}
+# 0x109 (powertrain: RPM b0-1, speed b3-4, ignition b7) after stm32_can_sim. The gear lever position is bits 0-1 of
+# record byte 1: VS_CANShadow (AsBuilt Reverse Gear = Legacy) passes it on as GearInfo 0 / 1 / 17 / 18, and SS_RVC turns
+# the camera on for 1 (found by experiment, 2026-12-16; 17 and 18 SS_RVC calls unexpected, 0 is not reverse).
+# VMCU software version, OID (210, 0) (publishDataToApplication): VS_DiagService enables AsBuilt fields per VMCU version (its table
+# g_VS_VMCU_MAP_DETAILS, "Vector_VMCU_05.02.00" .. "05.04.28"); unknown or empty, it disabled 189 fields, Cross-Traffic
+# Alert among them. SS_PowerManager wants the string in 64 bytes. 05.04.13 is what VMCU firmware 1U5T-14G374-DA reports (it
+# patches the digits into its string); a newer one makes SYNC ask for AsBuilt OIDs that this VMCU does not have.
+# Port 8 reply lengths, type byte and tid included, as the VMCU firmware builds them (1U5T-14G374-DA, port 8 loop).
+P8_REPLY_LEN = {0x01: 8, 0x03: 6, 0x04: 6, 0x05: 6, 0x09: 4, 0x0B: 4, 0x41: 10, 0x42: 4}
+# Reply bytes after [type, tid] as the VMCU has them after a start: 0x83 status, then the 3-byte reason it stays awake
+# (code 6 = 10 00 00); 0x84 status, then a stored duration hh mm ss (parameter default 1800 s = 00:30:00).
+P8_BOOT = {0x03: [0, 0x10, 0, 0], 0x04: [0, 0, 30, 0]}
+VMCU_VERSION_OID, VMCU_VERSION = (210, 0), 'Vector_VMCU_05.04.13'
+GEAR = {'P': 0, 'R': 1, 'N': 0, 'D': 0}   # 2 and 3 (GearInfo 17 / 18) made the unit's gear position flap with 0
 IGN_109 = {'off': 0x08, 'acc': 0x28, 'start': 0x48, 'run': 0x58}
 def car_109():
     rpm = 0 if CAR['ign'] in ('off', 'acc') else int(800 + 30 * CAR['speed']) & 0xffff
     v = int(CAR['speed'] * 100) & 0xffff
-    CAN_DATA[0x109] = bytes([rpm >> 8 & 0xff, rpm & 0xff, GEAR[CAR['gear']], v >> 8 & 0xff, v & 0xff, 0, 0, IGN_109[CAR['ign']]])
+    CAN_DATA[0x109] = bytes([rpm >> 8 & 0xff, rpm & 0xfc | GEAR[CAR['gear']], 1, v >> 8 & 0xff, v & 0xff, 0, 0, IGN_109[CAR['ign']]])
 def car_3b3():
-    b = bytearray(CAN_DATA[0x3B3])
+    # BodyInfo_3 in DBC byte order (opendbc ford_lincoln_base_pt.dbc BO_ 947): Ignition_Status 7|4, Key_In_Ignition_Stat
+    # 11, DrStatDrv_B_Actl 61, Delay_Accy 57. Sent byte-reversed like every record (dec8). Up to synemu3 v0.5 this frame
+    # went out in DBC order, so the unit read Ignition_Status 0 ("Unknown"): PASA_HMI_IF then dropped every park aid
+    # sensor value ("received before ignition run") and VS_CANShadow flagged the gear (0x10).
+    b = bytearray(dec8(CAN_DATA[0x3B3]))
     b[0] = IGN[CAR['ign']] << 4 | (b[0] & 0x0f)
+    b[1] = (b[1] & ~0x08) | (0x08 if CAR['ign'] != 'off' else 0)
     b[7] = (b[7] & ~0x22) | (0x20 if CAR['door'] == 'open' else 0) | (0x02 if CAR['accy'] else 0)
-    CAN_DATA[0x3B3] = bytes(b)
+    CAN_DATA[0x3B3] = dec8(b)
+# Park aids (web Unit page, "park ..." lines in out/vmcu_set). Layouts from the public Ford DBC (commaai/opendbc,
+# ford_lincoln_base_pt.dbc; DBC IDs match the ones VS_CANShadow subscribes to): 0x3AA ParkAid_Aud_Warn_Stat (front
+# and side sensors 1-2), 0x3AB ParkAid_Aud_Warn_Stat2 (rear and side sensors 3-4), 0x3A6 / 0x3A7 Side_Detect_L/R_Stat
+# (cross traffic), 0x202 GearRvrse_D_Actl.
+# Sensor values are DBC zones: 0 off, 1..15 (1 = nearest).
+PARK = {'s': {}, 'cta_l': 0, 'cta_r': 0}
+PARK_SIG = {   # name: (CAN ID, start bit, length)
+    'fl': (0x3AA, 27, 4), 'flc': (0x3AA, 31, 4), 'frc': (0x3AA, 35, 4), 'fr': (0x3AA, 47, 4),
+    'sl1': (0x3AA, 55, 4), 'sl2': (0x3AA, 51, 4), 'sr1': (0x3AA, 63, 4), 'sr2': (0x3AA, 59, 4),
+    'rl': (0x3AB, 11, 4), 'rlc': (0x3AB, 15, 4), 'rrc': (0x3AB, 19, 4), 'rr': (0x3AB, 31, 4),
+    'sl3': (0x3AB, 37, 4), 'sl4': (0x3AB, 43, 4), 'sr3': (0x3AB, 47, 4), 'sr4': (0x3AB, 55, 4)}
+def dbc_set(b, start, n, v):
+    """Motorola (DBC @0) signal: start = its most significant bit"""
+    pos = start
+    for i in range(n - 1, -1, -1):
+        bit = v >> i & 1; b[pos // 8] = (b[pos // 8] & ~(1 << pos % 8)) | bit << pos % 8
+        pos = pos + 15 if pos % 8 == 0 else pos - 1
+def car_park():
+    rev = CAR['gear'] == 'R'
+    m = {i: bytearray(8) for i in (0x3AA, 0x3AB, 0x3A6, 0x3A7, 0x202)}
+    m[0x202][:] = dec8(CAN_DATA.get(0x202, bytes(8)))
+    for k, (cid, st, n) in PARK_SIG.items(): dbc_set(m[cid], st, n, PARK['s'].get(k, 0))   # sensors: any gear
+    front = any(PARK['s'].get(k) for k in ('fl', 'flc', 'frc', 'fr'))
+    rear = any(PARK['s'].get(k) for k in ('rl', 'rlc', 'rrc', 'rr'))
+    on = rev or front or rear
+    dbc_set(m[0x3AB], 2, 2, 1 if on else 0)                   # PrkAidFront_D_Stat
+    dbc_set(m[0x3AB], 39, 2, 1 if on else 0)                  # PrkAidRear_D_Stat
+    dbc_set(m[0x3AA], 3, 4, 2 if front else 0)                # FpaChime_D_Rq
+    dbc_set(m[0x3AA], 7, 4, 2 if rear else 0)                 # RpaChime_D_Rq
+    # PrkAidMsgTxt_D_Rq: 0 All_Park_Sensors_Off, 1 rear on, 2 front on, 5 both. The HMI hides the distance display
+    # while it is 0 (visualParkAssistStatus AllSensorsOff). Rear sensors come on in reverse, front ones when they see something.
+    dbc_set(m[0x3AA], 19, 4, 5 if (rev or rear) and front else 1 if rev or rear else 2 if front else 0)
+    for cid, k in ((0x3A6, 'cta_l'), (0x3A7, 'cta_r')):
+        a = PARK[k] if rev else 0
+        dbc_set(m[cid], 8, 1, 1 if a else 0)                  # CtaAlrtLeft/Right_D_Stat
+        dbc_set(m[cid], 30, 3, a)                             # CtaAlrt*2_D_Stat (zone 1-4)
+        dbc_set(m[cid], 18, 3, 2 if rev else 0)               # Cta*_D_Stat: on
+    dbc_set(m[0x202], 4, 3, 3 if rev else 1)                  # GearRvrse_D_Actl: active / inactive, confirmed
+    for cid, b in m.items(): CAN_DATA[cid] = dec8(b)
+def fast_ids():
+    return {0x109} | ({0x3AA, 0x3AB, 0x3A6, 0x3A7, 0x202} if CAR['gear'] == 'R' or any(PARK['s'].values()) else set())
 def car_event(what, v):
     """body-control-module behaviour: ignition off starts accessory delay; opening the driver door ends it"""
     old = dict(CAR); CAR[what] = v
@@ -131,7 +189,7 @@ def monitor(cmd):
     except OSError as e: print('[vmcu] monitor:', e, flush=True)
 def schedule(after, then): P['at'] = time.time() + after if after is not None else 0; P['then'] = then
 CAN_DATA = {
-    0x3B3: bytes.fromhex('4100 0000 4C00 E000'),   # stm32_can_sim: ignition run
+    0x3B3: bytes(reversed(bytes.fromhex('4100 0000 4C00 E000'))),   # stm32_can_sim (DBC byte order): ignition run
     0x048: bytes.fromhex('0000 0000 0700 E000'),   # stm32_can_sim: wake
 }
 PUSHED = {}                                        # id32 -> last frame pushed (+ 'rr' round-robin index)
@@ -241,16 +299,18 @@ def can_record(sid):
     if frame(sid & 0xffff) is not None: can_log('rx', sid & 0xffff, data)
     return list(struct.pack('<I', sid)) + list(data)
 def parse_send_array(msg):
-    """CCPU SEND_SIGNAL_ARRAY [02, st, tid16, nos16, (id32 0x0100xxxx, data)*]: the data length is per signal and not
-    in the frame, so an entry ends where the next id32 (xx xx 00 01) starts"""
-    nos = msg[4] | msg[5] << 8; p = 6; out = []
+    """CCPU SEND_SIGNAL_ARRAY [02, st, tid16, nos16, (id32 = class << 24 | id16, data)*] -> [(class, id16, data)]. The data
+    length is per signal and not in the frame: from the VMCU's table (vmcu_fw.json), else an entry ends where
+    the next id32 (xx xx 00 01) starts. Class 1 is the CAN the car's modules are on; 0, 2 and 3 are other buses."""
+    nos = msg[4] | msg[5] << 8; p = 6; out = []; tx = asbuilt.vmcu_fw()['tx']
     for k in range(nos):
         if p + 4 > len(msg): break
         sid = struct.unpack_from('<I', bytes(msg), p)[0]; q = p + 5
-        if k < nos - 1:
+        if (sid >> 24, sid & 0xffff) in tx: q = p + 4 + tx[(sid >> 24, sid & 0xffff)]
+        elif k < nos - 1:
             while q + 4 <= len(msg) and not (msg[q + 2] == 0 and msg[q + 3] == 1): q += 1
         else: q = len(msg)
-        out.append((sid & 0xffff, bytes(msg[p + 4:q]))); p = q
+        out.append((sid >> 24, sid & 0xffff, bytes(msg[p + 4:q]))); p = q
     return out
 def write_can_state(extra):
     st = {'rx': CANLOG['rx'], 'tx': CANLOG['tx'], 'trace': CANLOG['trace'][-150:], 'car': CAR,
@@ -296,7 +356,7 @@ class Deframer:
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--echo', action='store_true'); ap.add_argument('--pm-state', type=int, default=0); ap.add_argument('--ign', choices=IGN, default='run'); a = ap.parse_args()
-    CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); set_power('on'); pm_tid = [0x40]
+    CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); car_park(); set_power('on'); pm_tid = [0x40]
     icp_frame(); tuner_frames()                         # faceplate idle; emulated radio: on, FM 100.0 "DEMO FM"
     rtc = {'ofs': 0.0, 'next': 0}                       # VMCU RTC = host clock + ofs (web UI 'clock' sets ofs)
     last_state = 0
@@ -314,6 +374,7 @@ def main():
             except OSError: time.sleep(0.5)
     s = connect()
     asbuilt_at = [0.0]                                     # when the unit's long AsBuilt request was answered (firstboot.py)
+    oid_set = {}                                           # OID values the CCPU wrote with SET (the VMCU keeps them in RAM)
     deframer = Deframer(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
     # A restarted VMCU process (development) resumes the live link: the CCPU keeps it up and neither re-handshakes
     # nor re-subscribes, so link state, CAN subscriptions and per-port tx sequence numbers are kept in a file.
@@ -373,7 +434,8 @@ def main():
                 if len(msg) >= 6 and msg[0] == 0x05:      # (unused ids pass through to the viewer's list)
                     CANLOG['polled'].add(struct.unpack_from('<I', bytes(msg), 4)[0] & 0xffff)
             elif msg[0] == 0x02:                          # SEND_SIGNAL_ARRAY: the CCPU transmits on CAN
-                for cid, data in parse_send_array(msg): can_log('tx', cid, data); ahu_tx(cid, data)
+                for bus, cid, data in parse_send_array(msg):
+                    if bus == 1: can_log('tx', cid, data); ahu_tx(cid, data)
                 ahu_answer()
                 send_data(28, [0x82, 0x00] + tid)
             elif msg[0] == 0x06:                          # REGISTER_SIGNAL_NOTIFICATION: nos16 + (id32, 2) like 0x04;
@@ -387,7 +449,10 @@ def main():
         elif port == 38 and msg[0] == 0x02 and len(msg) >= 4: # inbound diag GET_OID_DATA_REQUEST: count16, (major16, minor16)*
             if os.path.exists(os.path.join(here, 'out', 'asbuilt_off')): return    # A/B test: behave as before AsBuilt
             n = msg[2] | msg[3] << 8; oids = [struct.unpack_from('<HH', bytes(msg), 4 + 4 * i) for i in range(n)]
-            body = []
+            body = []; fw_oid = asbuilt.vmcu_fw()['oid']
+            if fw_oid:                                    # the real VMCU checks the whole request first: length 4 + 4n, else
+                st = 11 if len(msg) != 4 + 4 * n else 10 if any(o not in fw_oid for o in oids) else 0   # 11; unknown OID: 10
+                if st: send_data(38, [0x82, msg[1], st, 0x00, 0x00, 0x00]); return                     # (no values at all)
             exp = None
             try:                                          # mapping experiment (oidmap_build.py): "k [value]"
                 ex = open(os.path.join(here, 'out', 'oid_exp')).read().split(); exp = int(ex[0])
@@ -396,22 +461,46 @@ def main():
             if n > 20:
                 with open(os.path.join(here, 'out', 'oid_req.txt'), 'w') as f: f.write(' '.join('%d:%d' % o for o in oids))
             for i, (mj, mn) in enumerate(oids):
+                if (mj, mn) in oid_set:                   # a value the CCPU stored with SET
+                    body += list(struct.pack('<HHH', mj, mn, len(oid_set[(mj, mn)]))) + list(oid_set[(mj, mn)]); continue
+                if (mj, mn) == VMCU_VERSION_OID:          # the VMCU's software version: a 64-byte string
+                    body += list(struct.pack('<HHH', mj, mn, 64)) + list(VMCU_VERSION.encode().ljust(64, b'\0')); continue
                 v = (expv if (i + 1) >> exp & 1 else 0) if exp is not None and n > 20 else oid_value(mj, mn)
                 w = 2 if len(oid_fields().get((mj, mn), ())) > 8 else 1   # 16-bit fields: 2 bytes, little-endian
-                body += list(struct.pack('<HHH', mj, mn, w)) + list(v.to_bytes(w, 'little'))
+                if (mj, mn) in fw_oid: w = fw_oid[(mj, mn)][0]           # the real length, when the tables are there
+                if mj == 0x28 and 10 <= mn <= 13: val = b'\xff' * w     # identification strings the VMCU reads from the
+                else: val = (v & ((1 << 8 * w) - 1)).to_bytes(w, 'little')  # faceplate (LIN); never filled here: 0xFF
+                body += list(struct.pack('<HHH', mj, mn, w)) + list(val)
             send_data(38, [0x82, msg[1], 0x00, 0x00, n & 0xff, n >> 8] + body)
             if n > 20: asbuilt_at[0] = time.time()
-        elif port == 38 and msg[0] == 0x03:                # SET_OID_DATA_REQUEST -> SET_OID_DATA_RESPONSE ok
-            send_data(38, [0x83, msg[1], 0x00, 0x00])
+        elif port == 38 and msg[0] == 0x03:                # SET_OID_DATA_REQUEST: count16, (major16, minor16, len16, value)*
+            fw_oid = asbuilt.vmcu_fw()['oid']; n = msg[2] | msg[3] << 8 if len(msg) >= 4 else 0; p = 4; st = 0; vals = {}
+            for i in range(n):                            # all checked first: 11 length, 10 unknown OID, 9 not writable
+                if p + 6 > len(msg): st = 11; break
+                mj, mn, ln = struct.unpack_from('<HHH', bytes(msg), p)
+                if fw_oid and (mj, mn) not in fw_oid: st = 10; break
+                if fw_oid and ln != fw_oid[(mj, mn)][0]: st = 11
+                elif fw_oid and fw_oid[(mj, mn)][1] != 2: st = 9
+                vals[(mj, mn)] = bytes(msg[p + 6:p + 6 + ln]); p += 6 + ln
+                if st: break
+            if not st and p != len(msg): st = 11
+            if not st and fw_oid: oid_set.update(vals)    # the VMCU keeps them (in RAM) and answers GETs with them
+            send_data(38, [0x83, msg[1], st, 0x00])
         elif port == 8 and msg[0] == 0x02 and len(msg) >= 4: # CCPU SET_PM_STATE (payload: 00, pm_state, ..) -> complete
-            send_data(8, [0x82, msg[1], 0x00, 0x00, 0x00, 0x00])
+            send_data(8, [0x82, msg[1], 0x00, 0x00])           # [82, tid, status, 0]: 4 bytes on the real VMCU
             print(f'[vmcu] CCPU requests pm_state {msg[3]} ({ {6: "suspend", 7: "off", 8: "reboot"}.get(msg[3], "?") })', flush=True)
             if msg[3] == PM_OFF: schedule(1.0, 'off')            # let the ack go out, then cut power
             elif msg[3] == PM_SUSPEND: schedule(1.0, 'freeze')
             elif msg[3] == PM_REBOOT: schedule(1.0, 'reboot')            # power-cycle: off, then on again
-        elif port == 8 and msg[0] < 0x80:                 # power/RTC requests: reply id|0x80 (TID, status 0, ...)
-            n = 1 if msg[0] == 0x42 else 4                # 0xC2 SetNmStatusComplete carries 1 byte; 0x83/0x85/... 4
-            send_data(8, [msg[0] | 0x80, msg[1]] + [0] * n)
+        elif port == 8 and msg[0] == 0x09 and len(msg) >= 6:   # SET_RTC: u32 little-endian Unix seconds -> the VMCU's clock
+            t = struct.unpack_from('<I', bytes(msg), 2)[0]
+            if t > 946684800:                             # (after 2000: ignore an unset clock)
+                rtc['ofs'] = t - time.time(); rtc['next'] = 0
+                print(f'[vmcu] CCPU sets the RTC to {time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t))} UTC', flush=True)
+            send_data(8, [0x89, msg[1], 0x00, 0x00])
+        elif port == 8 and msg[0] < 0x80:                 # power/RTC requests: reply id|0x80 [type, tid, status, ...]
+            n = P8_REPLY_LEN.get(msg[0], 6)               # each type's reply has its own length on the real VMCU
+            send_data(8, ([msg[0] | 0x80, msg[1]] + P8_BOOT.get(msg[0], []) + [0] * n)[:n])
     def oid_value(major, minor):
         """AsBuilt OID (major 0xA0) value from config/asbuilt.json (saved by the web UI) via vmcu_oidmap.json"""
         try:
@@ -457,10 +546,16 @@ def main():
             # One record per message (the CCPU takes each record's length from its CAN database, so a wrong length in a
             # batch shifts every later record), but at most 4 messages per cycle: the CCPU's receive window is 8 messages
             # and ~10 a cycle made it drop the link. Changed frames go first, the rest round-robin.
+            # Some receivers time a signal out when it is not repeated (VS_CANShadow drops the gear from 0x109 back to
+            # "unknown" after about a second), so the gear and, in reverse, the park aid frames go out every cycle.
             changed = [i for i in sids if PUSHED.get(i) != frame(i & 0xffff)]
-            rest = [i for i in sids if i not in changed]
+            fast = [i for i in sids if (i & 0x7ff) in fast_ids() and i not in changed]
+            gear = [i for i in fast if (i & 0x7ff) == 0x109]; park = [i for i in fast if i not in gear]
+            if park: k = PUSHED.get('fr', 0) % len(park); park = park[k:] + park[:k]; PUSHED['fr'] = k + 2
+            fast = gear + park[:2]
+            rest = [i for i in sids if i not in changed and i not in fast]
             if rest: k = PUSHED.get('rr', 0) % len(rest); rest = rest[k:] + rest[:k]; PUSHED['rr'] = k + 4
-            for i in (changed + rest)[:4]:
+            for i in (changed + fast + rest)[:4]:
                 PUSHED[i] = frame(i & 0xffff)
                 send_data(28, [0x0a, 0x00, 0, 0, 1, 0] + can_record(i), quiet=True)
         if link_up and not asleep and time.time() >= rtc['next'] and grant_at:     # VMCU RTC -> VS_Clock (port 8 0x0A)
@@ -473,7 +568,13 @@ def main():
             for line in open(setf).read().splitlines():
                 k, _, v = line.strip().partition(' ')
                 try:
-                    if k == 'gear' and v in GEAR: CAR['gear'] = v; car_109()
+                    if k == 'gear' and v in GEAR: CAR['gear'] = v; car_109(); car_park()
+                    elif k == 'park':                          # "park fl 3", "park cta_l 2", "park clear"
+                        n, _, x = v.partition(' ')
+                        if n == 'clear': PARK['s'].clear(); PARK['cta_l'] = PARK['cta_r'] = 0
+                        elif n in PARK_SIG: PARK['s'][n] = max(0, min(15, int(x)))
+                        elif n in ('cta_l', 'cta_r'): PARK[n] = max(0, min(4, int(x)))
+                        car_park()
                     elif k == 'speed': CAR['speed'] = max(0, min(250, float(v))); car_109()
                     elif k == 'clock':                         # 'host' or unix seconds
                         rtc['ofs'] = 0.0 if v == 'host' else float(v) - time.time(); rtc['next'] = 0

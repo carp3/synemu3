@@ -90,7 +90,7 @@ def usb_state():
     try: info = json.load(open(USB_INFO))
     except (OSError, ValueError): info = None
     if info and not os.path.exists(USB_IMG): info = None
-    return {'image': info, 'plugged': usb_plugged(), 'pad': pad_plugged()}
+    return {'image': info, 'plugged': usb_plugged(), 'pad': pad_plugged(), 'pad_on': PAD['want'], 'pad_ok': pad_ok()}
 
 def usb_error(e):
     if isinstance(e, (ConnectionError, FileNotFoundError, TimeoutError)): return f'The unit is not running ({e}).'
@@ -102,8 +102,8 @@ def usb_eject(pad=True):
         for _ in range(50):                       # the guest acknowledges the removal; the drive goes with it
             if not usb_plugged() and 'usbstick' not in '\n'.join(hmp_all('info block')): break
             time.sleep(0.1)
-    if pad:
-        try: pad_plug()                           # the port is free again
+    if pad and PAD['want']:
+        try: pad_plug()                           # the port is free again, and the keyboard drives the pad
         except OSError: pass
 
 def usb_insert():
@@ -118,8 +118,12 @@ def usb_insert():
     if out: hmp('drive_del usbstick'); raise OSError(out)
 
 # ---- Gamepad: a USB pad (synemu-pad in the QEMU patch, a "Logitech Dual Action") whose state the Unit page sets
-# from the keyboard. The board has one USB port: the pad is in it whenever the stick is not (run.py plugs it at start).
-PAD = {'sock': None, 'lock': threading.Lock()}
+# from the keyboard. It is plugged only while the page's "Keyboard -> gamepad" is on (SYNC itself shows "This USB device
+# is not supported" for it), and the board has one USB port: never while the stick is in.
+PAD = {'sock': None, 'lock': threading.Lock(), 'want': False}
+def pad_ok():
+    try: return open(os.path.join(OUT, 'pad_ok')).read().strip() == '1'
+    except OSError: return None                   # written by run.py at start
 def pad_plugged():
     try: return 'ID: pad' in '\n'.join(hmp_all('info usb'))
     except OSError: return None
@@ -834,6 +838,11 @@ class H(BaseHTTPRequestHandler):
         except ValueError: return self.send(400, b'{}')
         if u.path == '/api/pad':                          # gamepad state from the Unit page's keyboard mapping
             if not isinstance(req, dict): return self.send(400, b'{}')
+            if isinstance(req.get('plug'), bool):         # {"plug": true|false}: keyboard control on or off
+                PAD['want'] = req['plug']
+                try: pad_plug() if PAD['want'] else pad_unplug()
+                except OSError as e: return self.send(503, json.dumps({'error': f'The unit is not running ({e}).'}).encode())
+                return self.send(200, json.dumps(usb_state()).encode())
             try: pad_send(req)
             except (OSError, ValueError, TypeError) as e: return self.send(503, json.dumps({'error': f'No gamepad ({e}).'}).encode())
             return self.send(200, b'{}')
@@ -895,6 +904,8 @@ class H(BaseHTTPRequestHandler):
             lines = []
             if req.get('gear') in ('P', 'R', 'N', 'D'): lines.append('gear ' + req['gear'])
             if 'speed' in req: lines.append('speed %g' % float(req['speed']))
+            if isinstance(req.get('park'), str) and re.fullmatch(r'(clear|[a-z_0-9]{2,6} -?[0-9.]{1,6})', req['park']):
+                lines.append('park ' + req['park'])
             if 'clock' in req: lines.append('clock ' + ('host' if req['clock'] == 'host' else '%d' % int(req['clock'])))
             if 'can' in req:
                 cid = int(str(req['can'].get('id', '')), 16) & 0x7ff; hx = str(req['can'].get('data') or '-')

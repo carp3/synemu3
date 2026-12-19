@@ -110,3 +110,26 @@ def to_ab(cfg):
         rows.append(f'<DATA LABEL="{a}">{codes}</DATA>')
     return ('<AS_BUILT_DATA><VEHICLE><VIN>%s</VIN><BCE_MODULE>%s</BCE_MODULE></VEHICLE></AS_BUILT_DATA>\n'
             % (VIN_PLACEHOLDER, ''.join(rows)))
+
+# VMCU tables, vmcu_fw.json: each OID's value length and access, the length of each signal the CCPU sends on CAN, and
+# the AsBuilt OID map, as decoded from VMCU firmware 1U5T-14G374-DA. Without the file the VMCU stand-in works from
+# vmcu_oidmap.json alone (as up to v0.5).
+FW_PATH = os.path.join(ROOT, 'vmcu_fw.json')
+# AsBuilt OIDs always answered 0, whatever the AsBuilt says, because the emulated car can't do what they describe. Up
+# to v0.5 both were 0 anyway (not in vmcu_oidmap.json).
+# - 202 (DE07 byte 1 bit 2), with 205 (park assist type): Active Park Assist. With no APA module on CAN, SYNC sends "APA
+#   force camera off" and the reverse camera never shows.
+# - 127 (DE05 byte 0 bit 4): where VS_CANShadow takes reverse from (VS_CAL_SVC_IF_REVERSE_GEAR). 0 is Legacy, 0x109,
+#   which vmcu.py sends; with 1 no gear signal tried (0x202, 0x20A, 0x213, 0x38A, 0x3B2) reached SS_RVC.
+NO_MODULE = {(0xA0, 202), (0xA0, 127)}
+_FW = {}
+def vmcu_fw():
+    """{'oid': {(major, minor): (length, access)}, 'tx': {(class, id16): length}, 'asbuilt': {(major, minor): bits}}"""
+    if not _FW:
+        try: f = json.load(open(FW_PATH))
+        except (OSError, ValueError): f = {}
+        _FW.update(oid={(a, b): (n, acc) for a, b, n, acc in f.get('oids', [])},
+                   tx={(c, i): n for c, i, n in f.get('tx', [])},
+                   asbuilt={(x['major'], x['minor']): [tuple(b) for b in x['bits']] for x in f.get('asbuilt', [])})
+        _FW['asbuilt'].update({o: [] for o in NO_MODULE})
+    return _FW

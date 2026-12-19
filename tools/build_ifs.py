@@ -59,7 +59,7 @@ ENV=/dev/shmem/ser4.rc on -t /dev/ser4 /bin/ksh -l &
 [ -x /proc/boot/synemu-files ] && on -p 15 /proc/boot/synemu-files &
 
 #### synemu3: fake display detection (I2C display probing is not emulated).
-#### 9 = SDM10_JDI (10" landscape) -> what disp_rsrmgr reports to clients;
+#### 8 = SDM8_SHARP (8" 800x480) -> what disp_rsrmgr reports to clients;
 #### graphics.conf symlink + DM_detection_ntfy -> what screen and the boot script wait for.
 ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap5430ES2_0/graphics.conf
 (
@@ -150,7 +150,8 @@ done
 out = ifs_patch.patch(buf, {'etc/configure_console.sh': cc, 'root/.profile': profile,
                             'etc/mount_all_images.sh': mai}, adds)
 # disp_rsrmgr probes the display over I2C (slaves 0x14/0x15, CPLD 0x18), which is not emulated, and
-# then loops in DISPLAY_DISCONNECTED forever. Make the probe call (bl detect) report 9 = SDM10_JDI so it
+# then loops in DISPLAY_DISCONNECTED forever. Make the probe call (bl detect) report 8 = SDM8_SHARP (the 8" 800x480
+# panel of the supported units; index in disp_rsrmgr's type-name table) so it
 # goes straight to DISPLAY_CONNECTED. main() state machine; the call sits at 0x107ed8 in NU5T-14G381-AD and
 # 0x108088 in -AE, so it is found by the instructions around it (branch targets left out).
 def find_call(code, ctx):
@@ -163,7 +164,9 @@ DETECT = bytes.fromhex('0010a0e3081022e5f0308de20c1023e510009de5301094e5'   # ..
                        'b6faffeb'                                         # bl detect  <- patched
                        '0050a0e119efffeb00508de504008de50900a0e3')
 at = find_call(ifs_patch.read_file(out, 'proc/boot/disp_rsrmgr'), DETECT) + 24
-out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', at, bytes.fromhex('0900a0e3'),   # mov r0, #9
+# 9 (SDM10_JDI, 10" 1280x800) was used up to v0.5: SS_RVC then laid out the camera picture for that panel (1040x605
+# at 120,97), off-centre and cut on the 800x480 screen.
+out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', at, bytes.fromhex('0800a0e3'),   # mov r0, #8
                      expect=bytes.fromhex('b6faffeb'))
 # RAM size: startup-pasa-ford-sync3 init_raminfo() registers 0x80000000 + 1008 MB (or + 2032 MB when a bootloader tag
 # says 2 GB). The emulated stack (GL/video HLE copies, Nav) does not fit in 1 GB: fordhmi ran out of memory
