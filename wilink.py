@@ -144,6 +144,7 @@ class Chip:
         self.rx_descriptors = [0] * RX_SLOTS
         self.rx_fifo = bytearray()
         self.tx_fifo = bytearray()
+        self.tx_offset = 0                   # bytes of the current group of packets already taken (transmit)
         self.tx_index = 0
         self.tx_results = bytearray(TX_RESULT_SLOTS)
         self.released_blocks = 0
@@ -392,16 +393,23 @@ class Chip:
         while len(self.tx_fifo) >= TX_DESCRIPTOR.size:
             length, blocks, control, _, _, _, packet_id, tid, link_id, _ = TX_DESCRIPTOR.unpack_from(self.tx_fifo)
             if not TX_DESCRIPTOR.size + HEADER.size <= length <= 4096:
-                if self.trace:
-                    log(f'invalid TX descriptor length {length}, transfer {len(self.tx_fifo)}')
-                self.tx_fifo.clear()
+                log(f'invalid TX descriptor length {length}, transfer {len(self.tx_fifo)}')
+                self.tx_fifo.clear(); self.tx_offset = 0
                 return
-            alignment = 4 if control & TX_UNPADDED else RX_BLOCK_SIZE
-            end = length + (-length % alignment)
+            # The driver sends packets in groups (one SDIO transfer): all but the last are marked unpadded and aligned to
+            # 4 bytes, and the last is followed by padding that brings the whole group to a block boundary (as Linux's
+            # wl18xx_pre_pkt_send). Up to v0.6 the padding was taken from the last packet alone: after a group the model
+            # read packet data as a descriptor and reported packet IDs that did not exist as sent, and io-pkt crashed
+            # on a null pointer in the driver's TX-complete handler (issue #5, found by ADFifteen).
+            if control & TX_UNPADDED:
+                end = length + (-length % 4)
+            else:
+                end = length + (-(self.tx_offset + length) % RX_BLOCK_SIZE)
             if len(self.tx_fifo) < end:
                 return
             frame = bytes(self.tx_fifo[TX_DESCRIPTOR.size:length])
             del self.tx_fifo[:end]
+            self.tx_offset = self.tx_offset + end if control & TX_UNPADDED else 0
             success = self.transmit_frame(frame, link_id)
             self.tx_results[self.tx_index] = (packet_id & 0x7f) | (0 if success else 0x80)
             self.tx_index = (self.tx_index + 1) % TX_RESULT_SLOTS

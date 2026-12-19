@@ -160,6 +160,17 @@ Pick the lowest layer that is still simple, in this order:
   firmware event at run time. In the guest, `wlan_cu_ti18xx -itiw_sta0` has debug menus (`r`, `l 2` for INFO
   logging to slog; `e`, `p 2001` to trigger a driver recovery).
 - Logs: `out/qemu.out` and `out/logs/wilink.log`.
+- The driver sends packets in groups (one SDIO transfer): all but the last are marked unpadded and 4-byte aligned, the
+  last is padded so the whole group ends on a 256-byte block (`Chip.transmit` keeps `tx_offset`). Up to v0.6 the model
+  padded the last packet alone, lost its place and reported packet IDs that did not exist: io-pkt crashed (issue #5).
+- Known issue, not fixed: killing a program in the middle of a fast upload sometimes leaves Wi-Fi dead until a
+  restart. The driver handles its last interrupt and never unmasks it (`pidin -p io-pkt-v6-hc irqs`: mask count 1 on
+  vector 0x3f7; GPIO1 IRQENABLE bit 15 clear while the line is asserted); it then sends nothing, not even its periodic
+  ACX 0x3f. Not the QEMU changes of PR #4 (reverted: still stalls). Rarer with fewer interrupts: holding DATA
+  interrupts about 20 ms gave no stall in 40 kills but 0.9 MB/s instead of 17 MB/s; a 5 ms gap still stalled. A
+  driver race that the model's instant TX completions make likely; finding it means reading the driver. To reproduce:
+  open network, a guest program that writes to a TCP socket on 10.0.2.2 as fast as it can, `slay` it after 0.5-1.5 s,
+  then ping; stalls within a few tries.
 
 ### USB (DWC3 / xHCI)
 
