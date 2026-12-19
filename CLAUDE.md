@@ -387,7 +387,7 @@ Pick the lowest layer that is still simple, in this order:
   SYNC turns the camera off) and 127 (reverse gear source: only Legacy, 0x109, is emulated).
 - CTA on screen is not done: the web page has no CTA buttons (`park cta_l` / `cta_r` lines still work).
 - Sensor zones: zone 1 is the closest. SYNC turns zones into bars per sensor (hmirvc `ParkDistanceControl.qml`, CGEA
-  1.3): centre and corner sensors red 1, yellow 2-3, green 4+ (rear centre: more green bars up to 12); side sensors
+  1.3): centre and corner sensors red 1, yellow 2-3, green 4+ (rear centre: more green bars up to 11; 12 draws no bar); side sensors
   red 1-4, yellow 5-8, green 9-13. The web card sends per-sensor values (`ZONE` in `web/index.html`).
 - Guide lines and zoom come from the camera module on these cars (SYNC passes a steering angle only to a digital
   camera; it decodes the camera's zoom and line state from 0x303: byte 5 bits 0-2 zoom, 3-4 path lines, byte 4 bits 2-3

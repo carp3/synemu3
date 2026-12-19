@@ -75,6 +75,7 @@ Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
 Change sound, Wi-Fi and performance mode on the Features page. Restart to apply.
 Navigation: download the map packages, stop the unit, double-click sync3-setup-navigation.bat.
+Your own radio songs (.mp3, .wav...) and reverse camera video (reverse-camera.mp4, needs ffmpeg in PATH): put them in app\media.
 
 app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's
 saved state: never share it. Delete data\state.qcow2 for a factory reset.

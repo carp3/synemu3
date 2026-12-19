@@ -2,13 +2,13 @@
 
 synemu3 runs the original software of a Ford SYNC 3 head unit on your computer, on macOS, Linux and Windows. It
 emulates the unit's board (TI OMAP5432) in QEMU, draws its screen with your GPU, and stands in for the car around
-it: ignition, doors, gear and speed, faceplate buttons, GPS and the unit's configuration (AsBuilt). You use it from
-your browser.
+it: ignition, doors, gear and speed, parking sensors and the reverse camera, faceplate buttons, GPS and the unit's
+configuration (AsBuilt). You use it from your browser.
 
 synemu3 contains no Ford software. You supply the official SYNC 3 update package; the installer builds the unit's
 disk and boot images from it on your computer and never changes the package itself.
 
-![The synemu3 web interface: the SYNC 3 home screen with the demo FM station in the unit's bezel, the console below, and cards for power, car, location, USB stick and radio on the right](docs/screenshots/home.png)
+![The synemu3 web interface: the SYNC 3 home screen with the demo FM station in the unit's bezel, the console below, and cards for power, car, location, USB stick, gamepad and park aids on the right](docs/screenshots/home.png)
 
 > synemu3 is an independent hobby and research project. It is not affiliated with or endorsed by Ford Motor
 > Company. Ford and SYNC are trademarks of Ford Motor Company.
@@ -86,13 +86,20 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 ## The web interface
 
 - **Unit:** click and drag on the screen to touch it; the faceplate buttons and knobs work. The cards on the right
-  set power, ignition and the driver's door, the GPS position, the USB stick and the radio. Hover over **i** for
-  details.
+  set power, ignition and the driver's door, the gear and parking sensors, the GPS position, the USB stick and the
+  radio. Hover over **i** for details.
+- **Park aids:** on the Unit page, put the car in reverse and SYNC shows its camera screen. Choose the sensor layout
+  (rear, front and rear, 360) and click a sensor to step it through off, far, mid and near; SYNC draws the bars as in
+  the car. The camera shows `media/reverse-camera.*` (any video, `.mp4`, `.mov`...; converted with ffmpeg if it is
+  installed; on Windows `app\media`), or a moving test picture.
+
+  ![The unit in reverse: SYNC's camera screen showing the video, with the rear parking sensors (one yellow, one red) next to the car icon; the Park aids card on the right with Reverse and the sensor buttons](docs/screenshots/camera.png)
+
 - **USB stick:** choose a `.zip`; its files become a FAT32 flash drive in the unit's USB port (music, software
   updates, mods). Your zip is never changed.
 - **Radio:** the car's radio is a separate module, so its "broadcast" plays in your browser while SYNC has a demo
-  station on. Put your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/` (a name containing `fm` or `dab` is
-  used for that station).
+  station on. Put your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/` (on Windows `app\media`; a name
+  containing `fm` or `dab` is used for that station).
 - **Features:** change sound, Wi-Fi and, on Windows and Linux, performance mode at the next restart. Under *Room for apps and mods*,
   make `/fs/images` of the unit larger (4, 8 or 16 GB; the unit restarts twice and keeps its files), or choose what
   a new unit gets.
@@ -139,13 +146,13 @@ installs the licence and switches navigation on. Then set a position under Locat
 | FMods | ✅ | Installer written straight to the unit; mods from the virtual USB stick; the unit's own reboot request restarts it |
 | Root shell | ✅ | Terminal page of the web interface (xterm.js), or `sh.py` |
 | Gamepad | ✅ | A USB HID pad in the board model (it presents itself as a Logitech Dual Action); the Unit page maps keys to it |
-| Park aids, reverse camera | ✅ | Unit page card: reverse / neutral / park and parking sensors (rear, front and rear, 360) as CAN signals from `vmcu.py`. SYNC's own camera screen shows `media/reverse-camera.*` (any video, converted with ffmpeg) through a camera input in the board model (`tools/camera.py`) |
+| Park aids, reverse camera | ✅ | Gear and parking sensors as the car's CAN signals from `vmcu.py`; SYNC's own camera driver and screen, fed by a camera input in the board model (`tools/camera.py`) |
 | File access | ✅ | Files page of the web interface, or `tools/qfiles.py`: a shared-memory device in the board model and a helper in the boot image (tens of MB/s) |
 | Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU |
 | Start-up animation (H.264) | ✅ | Decoded on the host (VideoToolbox, Media Foundation or libavcodec) |
 | Power, ignition, doors, CAN signals, clock | ✅ | `vmcu.py` plays the car's vehicle micro with the unit's own protocol |
 | Faceplate buttons and knobs | ✅ | Sent as the faceplate's button frames |
-| AsBuilt configuration | ✅ | Answered from `config/asbuilt.json` |
+| AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: all 280 values SYNC asks for, with the tables of a real VMCU firmware (`vmcu_fw.json`) |
 | GPS, gyro, accelerometer | ✅ | Position from the web interface; sensors report the car at rest |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
@@ -153,9 +160,10 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Wi-Fi | ⚠️ open networks | A model of the WiLink 8 chip, bridged to your computer's network |
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio |
 | Instrument cluster | ⚠️ partly | What the unit sends to it is shown on the web pages |
-| Bluetooth, phone, CarPlay, Android Auto, camera | ❌ | |
+| Bluetooth, phone, CarPlay, Android Auto | ❌ | |
 
-Also missing: the steering wheel's voice button, so voice commands can't be started. The emulated unit starts more
+Also missing: the steering wheel's voice button, so voice commands can't be started; on the camera screen,
+cross-traffic alert, guide lines and zoom (they come from modules that aren't emulated). The emulated unit starts more
 slowly than a real one.
 
 ## Troubleshooting
