@@ -432,8 +432,54 @@ def _texts(b):
             cur = ''
         if ok(cur.strip()) and cur.strip() not in out: out.append(cur.strip())
     return out
+def _cstr(b, utf16=False):
+    """a zero-terminated string: Latin-9 (close enough to Latin-1 for street names) or UTF-16LE"""
+    if utf16:
+        n = next((i for i in range(0, len(b) - 1, 2) if b[i] == b[i + 1] == 0), len(b) & ~1)
+        return b[:n].decode('utf-16-le', 'replace')
+    return b.split(b'\0', 1)[0].decode('latin-1')
+
+# Message layouts found by capturing a route and USB playback (2026-12-20); data = [msg id, group, ...]:
+#   22 U 00 D B 01 A M   guidance, ~1/s. U: 03 tenths of a mile, 02 hundredths of a mile, 06 steps of 5 yards, 01
+#                        tenths of a kilometre, 04 steps of 5 metres (SYNC set to km), 07 at
+#                        the turn. B: 0xff -> 0 as the turn comes closer. A: direction of the turn, 0..255 = a full
+#                        circle, counter-clockwise from straight on (0x40 left and 0xc0 right, checked against the
+#                        unit's screen; other values not checked). M: 03 turn, 04 follow the road; 0x10 no turn to show (route set, car not on it
+#                        yet or recalculating); 0x23 / 0x25 no route.
+#   ad 22 01 E 01 v txt  current road (78 22: the same, cut to about 19 characters). E: 1 Latin-9, 0 UTF-16.
+#   ac 00 01 txt         road after the turn (20 00: the same, cut to about 20 characters).
+#   b3 17 01 01 S 02 01  media: artist, title, source (79 17 the same); sent when the track changes, not on pause.
+#   4f xx / b2 50 ...    phone call state / caller (layout of the caller record not checked yet).
+# 06: 26 = 130 yd, 4 = 20 yd and 04: 16 = 80 m on the unit's screen; 01 (sent with no route in km, as 03 is in miles)
+# taken to be tenths of a kilometre by that likeness
+NAV_UNITS = {0x03: (0.1, 'mi'), 0x02: (0.01, 'mi'), 0x06: (5, 'yd'), 0x01: (0.1, 'km'), 0x04: (5, 'm')}
+def cluster_decode(code, data, st):
+    m = data[0]
+    if code in (0xC0, 0x41):
+        n = st.setdefault('nav', {})
+        if m == 0x22 and len(data) >= 8:
+            u, d, bar, a, kind = data[1], data[3], data[4], data[6], data[7]
+            n['active'] = kind < 0x10; n['route'] = kind not in (0x23, 0x25)
+            if not n['route']: n.update(road='', next='')
+            scale = NAV_UNITS.get(u)
+            n['dist'] = ('Now' if u == 0x07 else ('%g %s' % (round(d * scale[0], 2), scale[1]) if scale
+                         else '%d (unit %02X)' % (d, u)))
+            n.update(now=u == 0x07, bar=bar / 255, dir=a, kind=kind)
+        elif m in (0xAD, 0x78) and len(data) >= 6:
+            if m == 0xAD or not n.get('road'): n['road'] = _cstr(data[6:], data[3] == 0)
+        elif m in (0xAC, 0x20) and len(data) >= 3:
+            if m == 0xAC or not n.get('next'): n['next'] = _cstr(data[3:])
+    elif code in (0xB7, 0x56, 0x42) and m in (0xB3, 0x79) and data[1:2] == b'\x17' and len(data) >= 7:
+        parts = [p.decode('latin-1') for p in data[7:].split(b'\0')]
+        parts = (parts + ['', '', ''])[:3] if len(parts) >= 3 else ['', parts[0], ''] if parts else ['', '', '']
+        st['media'] = {'artist': parts[0], 'title': parts[1], 'source': parts[2]}
+    elif code in (0xB6, 0x43):
+        p = st.setdefault('phone', {})
+        if m == 0x4F and len(data) >= 2: p['state'] = data[1]
+        elif m == 0xB2: p['caller'] = ' '.join(_texts(data[1:]))
+
 CL_LOCK = threading.Lock()
-CL = {'off': 0, 'ino': None, 'latest': {}, 'recent': [], 'open': False}
+CL = {'off': 0, 'ino': None, 'latest': {}, 'recent': [], 'open': False, 'state': {}}
 def _locked(lk, fn):
     with lk: return fn()
 
@@ -462,7 +508,7 @@ def cluster_state():
     try: st = os.stat(path)
     except OSError: st = None
     if st is None or st.st_ino != CL['ino'] or st.st_size < CL['off']:     # new boot: vmcu.py recreated it
-        CL.update(off=0, ino=st and st.st_ino, latest={}, recent=[], open=False)
+        CL.update(off=0, ino=st and st.st_ino, latest={}, recent=[], open=False, state={})
     if st is not None and st.st_size > CL['off']:
         with open(path, 'rb') as f:
             f.seek(CL['off']); chunk = f.read(st.st_size - CL['off'])
@@ -478,9 +524,11 @@ def cluster_state():
             e = {'t': r['t'], 'code': '%02X' % code, 'sub': '%02X' % data[0],
                  'label': CLUSTER_CODES.get(code, 'LBP %02X' % code), 'hex': data.hex(' '), 'text': _texts(data)}
             CL['latest'][(code, data[0])] = e; CL['recent'].append(e)
+            try: cluster_decode(code, data, CL['state'])
+            except (IndexError, ValueError): pass
         del CL['recent'][:-15]
     return {'open': CL['open'] or bool(CL['latest']), 'latest': sorted(CL['latest'].values(), key=lambda e: -e['t']),
-            'recent': CL['recent'][::-1]}
+            'recent': CL['recent'][::-1], **CL['state']}
 
 def gps_get():
     try:
@@ -904,6 +952,7 @@ class H(BaseHTTPRequestHandler):
             lines = []
             if req.get('gear') in ('P', 'R', 'N', 'D'): lines.append('gear ' + req['gear'])
             if 'speed' in req: lines.append('speed %g' % float(req['speed']))
+            if 'oat' in req: lines.append('oat %g' % max(-40.0, min(86.5, float(req['oat']))))   # outside temperature, deg C
             if isinstance(req.get('park'), str) and re.fullmatch(r'(clear|[a-z_0-9]{2,6} -?[0-9.]{1,6})', req['park']):
                 lines.append('park ' + req['park'])
             if 'clock' in req: lines.append('clock ' + ('host' if req['clock'] == 'host' else '%d' % int(req['clock'])))

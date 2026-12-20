@@ -39,6 +39,7 @@
 #define CLOSESOCK close
 #endif
 #include <fcntl.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -704,27 +705,54 @@ static double json_number(const char *json, const char *key, int *found)
     if (end != p + 1) (*found)++;
     return v;
 }
-/* position from <ctl>/gps.json {"lat": .., "lon": ..} (web UI): valid, lat*1e7, lon*1e7, UTC s, ms */
+static u32 float_bits(float v) { u32 b; memcpy(&b, &v, 4); return b; }
+
+/* position from <ctl>/gps.json {"lat": .., "lon": .., "speed": m/s, "course": degrees} (web UI): valid, lat*1e7,
+ * lon*1e7, UTC s, ms, speed (IEEE float m/s), course (IEEE float degrees from true north), speed in knots*10,
+ * course*10. The guest has no float helpers (see aeabi.c), so the floats are made here. Without "speed" and
+ * "course" both come from how the position moved since the last change; a step faster than 100 m/s is a jump
+ * (a new position from the web page), not travel, and a position that stays put for 3 s means standing still. */
 static void gps(void)
 {
-    u32 r[5] = {0};
+    static double last_lat, last_lon, last_t, course;
+    static double speed;
+    static int have_last;
+    u32 r[9] = {0};
     char buf[512];
     struct timespec ts;
+    double now;
     FILE *f = fopen(ctl("gps.json"), "rb");
+    timespec_get(&ts, TIME_UTC);
+    now = ts.tv_sec + ts.tv_nsec / 1e9;
     if (f) {
         size_t n = fread(buf, 1, sizeof buf - 1, f);
-        int found = 0;
-        double lat, lon;
+        int found = 0, fs = 0, fc = 0;
+        double lat, lon, s, c;
         fclose(f);
         buf[n] = 0;
         lat = json_number(buf, "\"lat\"", &found);
         lon = json_number(buf, "\"lon\"", &found);
+        s = json_number(buf, "\"speed\"", &fs);
+        c = json_number(buf, "\"course\"", &fc);
         if (found == 2 && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
             r[0] = 1; r[1] = (u32)(int32_t)(lat * 1e7); r[2] = (u32)(int32_t)(lon * 1e7);
+            if (!have_last || lat != last_lat || lon != last_lon) {
+                if (have_last && now > last_t) {
+                    double dn = (lat - last_lat) * 111320.0;                     /* metres north, east */
+                    double de = (lon - last_lon) * 111320.0 * cos(lat * M_PI / 180);
+                    double v = sqrt(dn * dn + de * de) / (now - last_t);
+                    speed = v <= 100 ? v : 0;
+                    if (speed > 0.5) course = fmod(atan2(de, dn) * 180 / M_PI + 360, 360);
+                }
+                last_lat = lat; last_lon = lon; last_t = now; have_last = 1;
+            } else if (now - last_t > 3) speed = 0;
+            if (fs && s >= 0) speed = s;
+            if (fc && c >= 0 && c < 360) course = c;
         }
     }
-    timespec_get(&ts, TIME_UTC);
     r[3] = (u32)ts.tv_sec; r[4] = (u32)(ts.tv_nsec / 1000000);
+    r[5] = float_bits((float)speed); r[6] = float_bits((float)course);
+    r[7] = (u32)lround(speed * 3600 / 1852 * 10); r[8] = (u32)lround(course * 10);
     reply_data(r, sizeof r);
 }
 

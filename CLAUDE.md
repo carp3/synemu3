@@ -406,6 +406,31 @@ Pick the lowest layer that is still simple, in this order:
   camera; it decodes the camera's zoom and line state from 0x303: byte 5 bits 0-2 zoom, 3-4 path lines, byte 4 bits 2-3
   fixed lines, bytes as sent). Not emulated.
 
+### Instrument cluster view (Unit page)
+
+- SYNC's cluster messages arrive on VMCU port 33 (`vmcu.py` `cluster_tp()` logs them to `out/cluster.jsonl`).
+  `web/server.py` `cluster_decode()` turns them into `nav`, `media` and `phone` state for `/api/cluster`; the message
+  layouts are in its comment. They were learned by capturing a route and USB playback on a unit with maps. The turn
+  direction byte (0..255, counter-clockwise from straight on: 0x40 left, 0xc0 right) and the distance (unit 06 = 5 yd
+  steps, 04 = 5 m steps) were checked against the unit's own screen; 01 (tenths of a km) and other values are not. Phone layouts are not checked (no phone).
+- `web/index.html` `ipcDraw()` draws a 480x272 SVG in the Fiesta cluster's grid (header, 416x178 main area, bottom
+  bar): monochrome, own arrow and icons. The chime is synthesised (Web Audio). Don't use images, fonts or sounds from
+  a cluster's firmware, not even at run time: this view must stay our own work.
+- The compass frame APIMGPS_Data_Nav_2 (CAN 0x463) is never sent, even with speed and heading working (0x464 carries
+  them). What makes VS_CANShadow send it is not known.
+- GPS speed and heading: glhost derives them from position changes (a step faster than 100 m/s is a jump, 3 s
+  without a change is standing still) and sends them as floats; `agnss.c` writes TI's velocity block (DWARF of the
+  original library) and the NMEA RMC fields.
+- Testing guidance needs a unit with real maps, then a destination in the HMI and positions written along the route.
+- Units and outside temperature (`vmcu.py` `SETTINGS`, saved in `out/car_settings.json`): SYNC does not own distance
+  and temperature units. Its General Settings sends a request (CAN-IL signals 0x07A, 0x07B, value 3 for either choice;
+  tapping the option already selected sends nothing) and shows what the cluster reports in 0x2FD and 0x430; `vmcu.py`
+  flips the unit on each request. Time format and language in 0x2FD stay 0 (invalid): SYNC keeps its own. Outside
+  temperature: 0x3B3 byte 4 (x 0.5 - 40 deg C) with the valid bit, byte 6 bit 0 (SYNC's BodyInformation_3 decoder,
+  0x14ba28); the opendbc DBC has it in 0x41A, which this SYNC doesn't read.
+- Known issue: twice in some ten boots (v0.6.1 code too) SYNC resent one port 34 open four times, 0.12 s apart, although
+  `vmcu.py` acknowledged each like any other, then tore the link down (reason 2) for good. Logs and analysis not done.
+
 ### FMods (`tools/fmods.py`, Mods page)
 
 - No FMods file is in the repository: the user picks the zips from syncdb.fmods.net. The FMods Installer zip must have

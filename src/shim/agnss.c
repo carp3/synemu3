@@ -34,7 +34,8 @@ enum { POS_SIZE = 1544, P_CONTENTS = 0x000, P_TID = 0x564, P_REF_SECS = 0x568, P
        P_UTC_MSEC = 0x574, P_FIX_TYPE = 0x578, P_POS_BITS = 0x57c, P_UTC_OFF = 0x581, P_WEEK = 0x582, P_SHAPE = 0x598, P_LAT_SIGN = 0x59c,
        P_LAT_N = 0x5a0, P_LON_N = 0x5a4, P_LAT_DEG = 0x5a8, P_LON_DEG = 0x5ac, P_ALT_DIR = 0x5b0, P_ALT_N = 0x5b4,
        P_UNC_MAJ = 0x5b6, P_UNC_MIN = 0x5b7, P_UNC_ALT = 0x5b9, P_ALT_MSL = 0x5c0, P_EAST_UNC = 0x5c8,
-       P_NORTH_UNC = 0x5cc, P_VERT_UNC = 0x5d0, P_CONF = 0x5d4, P_VEL_TYPE = 0x5d8, P_DOP = 0x5f8,
+       P_NORTH_UNC = 0x5cc, P_VERT_UNC = 0x5d0, P_CONF = 0x5d4, P_VEL_TYPE = 0x5d8, P_VEL_BEARING = 0x5dc,
+       P_VEL_HSPEED = 0x5e0, P_VEL_HUNC = 0x5ec, P_DOP = 0x5f8,
        P_TIME_SEC = 0x5fc, P_TIME_USEC = 0x600 };
 enum { FIX_3D = 4, SHAPE_ELL_ALT_UNC = 9, NMEA_GGA = 0, NMEA_RMC = 4 };
 #define MAGIC 0x53334750u   /* "PG3S" */
@@ -139,7 +140,13 @@ static void sky_fill(u32 tow, u32 ms) {
 #define W8(o, v)  (pos[o] = (u8)(v))
 #define WF(o, v)  (*(float*)(pos + (o)) = (v))
 
-static void report(int lat_e7, int lon_e7, u32 utc, u32 ms) {
+/* Velocity from glhost (vel_gnss_info: type h_vel, bearing in degrees from true north, h_speed in m/s): IEEE float
+   bits made on the host, since the firmware's libc lacks the AEABI float helpers; plus knots*10 and degrees*10 for
+   NMEA. Without it SYNC's navigation saw a car standing still: no heading, GPS speed 0, and VS_CANShadow never sent
+   APIMGPS_Data_Nav_2 (CAN 0x463), where the instrument cluster takes its compass from. */
+struct vel { u32 speed_f, course_f, knots10, course10; };
+
+static void report(int lat_e7, int lon_e7, u32 utc, u32 ms, const struct vel *v) {
   struct timeval tv; gettimeofday(&tv, NULL);
   u32 gps = utc - 315964800u + 18u, week = gps / 604800u, tow = gps % 604800u;   /* GPS time, 18 leap seconds */
   memset(pos, 0, sizeof pos);
@@ -154,7 +161,8 @@ static void report(int lat_e7, int lon_e7, u32 utc, u32 ms) {
   W32(P_ALT_DIR, 0); W16(P_ALT_N, 50); *(double*)(pos + P_ALT_MSL) = 50.0;
   W8(P_UNC_MAJ, 5); W8(P_UNC_MIN, 5); W8(P_UNC_ALT, 10);                       /* 10*(1.1^5-1) = 6 m */
   WF(P_EAST_UNC, 5.0f); WF(P_NORTH_UNC, 5.0f); WF(P_VERT_UNC, 8.0f); W8(P_CONF, 68);
-  W32(P_VEL_TYPE, 0);                                                          /* horizontal velocity: 0 m/s */
+  W32(P_VEL_TYPE, 0); W32(P_VEL_BEARING, v->course_f); W32(P_VEL_HSPEED, v->speed_f);   /* h_vel */
+  W8(P_VEL_HUNC, 1);
   W8(P_DOP, 10); W8(P_DOP + 1, 10); W8(P_DOP + 2, 10); W8(P_DOP + 3, 10);
   W32(P_TIME_SEC, tv.tv_sec); W32(P_TIME_USEC, tv.tv_usec);
   W32(P_POS_BITS, sky_mask());                                                 /* satellites used in the fix */
@@ -172,15 +180,19 @@ static void report(int lat_e7, int lon_e7, u32 utc, u32 ms) {
   p = put(b, "$GPRMC,"); p = num(p, sod / 3600, 2); p = num(p, sod / 60 % 60, 2); p = num(p, sod % 60, 2);
   *p++ = '.'; p = num(p, ms / 10, 2); p = put(p, ",A,");
   p = nmea_coord(p, lat_e7, 2, 'N', 'S'); *p++ = ','; p = nmea_coord(p, lon_e7, 3, 'E', 'W');
-  p = put(p, ",0.0,0.0,"); p = num(p, d, 2); p = num(p, mo, 2); p = num(p, y % 100, 2); p = put(p, ",,,A"); p = finish(b, p);
+  *p++ = ','; p = num(p, v->knots10 / 10, 1); *p++ = '.'; p = num(p, v->knots10 % 10, 1);   /* speed, knots */
+  *p++ = ','; p = num(p, v->course10 / 10, 1); *p++ = '.'; p = num(p, v->course10 % 10, 1);  /* course, degrees */
+  *p++ = ','; p = num(p, d, 2); p = num(p, mo, 2); p = num(p, y % 100, 2); p = put(p, ",,,A"); p = finish(b, p);
   fake.cb.nmea_report(fake.cb.hnd, NMEA_RMC, b, (int)(p - b));
 }
 
 int ti_agnss_lcs_work(void *h) {
   if (h != &fake) { int (*r)(void*) = real("ti_agnss_lcs_work"); return r ? r(h) : -1; }
   usleep(1000000);
-  const u32 *rep; u32 g[5] = {0};
-  gb_lock(); gb_put(GB_GPS, 0); u32 n = gb_call(&rep); if (n >= sizeof g) memcpy(g, rep, sizeof g); gb_unlock();
-  if (g[0]) report((int)g[1], (int)g[2], g[3], g[4]);
+  const u32 *rep; u32 g[9] = {0};      /* glhost up to v0.6.1 sends 5 words (no velocity: standing still) */
+  gb_lock(); gb_put(GB_GPS, 0); u32 n = gb_call(&rep);
+  if (n >= 5 * 4) memcpy(g, rep, n < sizeof g ? n : sizeof g); gb_unlock();
+  struct vel v = { g[5], g[6], g[7], g[8] };
+  if (g[0]) report((int)g[1], (int)g[2], g[3], g[4], &v);
   return 0;
 }

@@ -86,14 +86,23 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 ## The web interface
 
 - **Unit:** click and drag on the screen to touch it; the faceplate buttons and knobs work. The cards on the right
-  set power, ignition and the driver's door, the gear and parking sensors, the GPS position, the USB stick and the
-  radio. Hover over **i** for details.
+  set power, ignition, the driver's door and the outside temperature, the gear and parking sensors, the GPS position,
+  the USB stick and the radio. Hover over **i** for details.
+- **Units:** the emulated car starts metric (km, °C). Change them in SYNC (Settings › General); as in a real car the
+  cluster keeps the choice, here in `out/car_settings.json`, so it stays after a restart.
 - **Park aids:** on the Unit page, put the car in reverse and SYNC shows its camera screen. Choose the sensor layout
   (rear, front and rear, 360) and click a sensor to step it through off, far, mid and near; SYNC draws the bars as in
   the car. The camera shows `media/reverse-camera.*` (any video, `.mp4`, `.mov`...; converted with ffmpeg if it is
   installed; on Windows `app\media`), or a moving test picture.
 
   ![The unit in reverse: SYNC's camera screen showing the video, with the rear parking sensors (one yellow, one red) next to the car icon; the Park aids card on the right with Reverse and the sensor buttons](docs/screenshots/camera.png)
+
+- **Instrument cluster:** the car's cluster isn't emulated, so the Unit page draws its centre display from what SYNC
+  sends to it: the next turn with its distance and the road names during route guidance, the track playing, an
+  incoming call. Turn on the radio card's speaker to hear a chime at each turn. The drawing is synemu3's own, in the
+  size and layout of a Fiesta cluster's screen.
+
+  ![Route guidance in Paris: SYNC's map shows a left turn onto Pont de l'Alma in 250 m; the Instrument cluster card on the right draws the same turn, distance and road, and the Car card has the outside temperature slider at 12.5 °C, which SYNC shows beside the clock](docs/screenshots/navigation.png)
 
 - **USB stick:** choose a `.zip`; its files become a FAT32 flash drive in the unit's USB port (music, software
   updates, mods). Your zip is never changed.
@@ -151,15 +160,16 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU |
 | Start-up animation (H.264) | ✅ | Decoded on the host (VideoToolbox, Media Foundation or libavcodec) |
 | Power, ignition, doors, CAN signals, clock | ✅ | `vmcu.py` plays the car's vehicle micro with the unit's own protocol |
+| Outside temperature, distance and temperature units | ✅ | Sent as the car's CAN signals; the units answer SYNC's settings like the cluster does |
 | Faceplate buttons and knobs | ✅ | Sent as the faceplate's button frames |
 | AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: all 280 values SYNC asks for, with the tables of a real VMCU firmware (`vmcu_fw.json`) |
-| GPS, gyro, accelerometer | ✅ | Position from the web interface; sensors report the car at rest |
+| GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
-| Navigation | ⚠️ with maps | The original app, once maps are added; route guidance not tested |
+| Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |
 | Wi-Fi | ⚠️ open networks | A model of the WiLink 8 chip, bridged to your computer's network |
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio |
-| Instrument cluster | ⚠️ partly | What the unit sends to it is shown on the web pages |
+| Instrument cluster | ⚠️ centre display | Turn, distance, roads, track and caller from SYNC drawn on the Unit page; no dials, warning lights or compass |
 | Bluetooth, phone, CarPlay, Android Auto | ❌ | |
 
 Also missing: the steering wheel's voice button, so voice commands can't be started; on the camera screen,

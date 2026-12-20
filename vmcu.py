@@ -74,6 +74,40 @@ def car_109():
     rpm = 0 if CAR['ign'] in ('off', 'acc') else int(800 + 30 * CAR['speed']) & 0xffff
     v = int(CAR['speed'] * 100) & 0xffff
     CAN_DATA[0x109] = bytes([rpm >> 8 & 0xff, rpm & 0xfc | GEAR[CAR['gear']], 1, v >> 8 & 0xff, v & 0xff, 0, 0, IGN_109[CAR['ign']]])
+# Car settings kept across restarts (out/car_settings.json): outside temperature, and the units the instrument cluster
+# keeps. On these cars SYNC does not own distance and temperature units: General Settings sends a request (CAN-IL
+# signal 0x07A distance, 0x07B temperature, value 3 for either choice, twice within some 30 ms) and shows what the
+# cluster then reports in 0x2FD Mc_Send_Signals_2 (public DBC BO_ 765: Mc_VehUntTrpCoUsrSel_St 23, 0 metric / 1
+# imperial; Mc_VehUnitTempUsrSel_St 22, 0 deg C / 1 deg F; time format 1|2 and language 7|6 left 0 = invalid, so SYNC
+# keeps its own clock format and language) and 0x430 MetricActv_B_Actl (bit 6). Without these frames SYNC showed miles
+# and deg F on a European unit and a choice in its settings never stuck. Metric is the default.
+# Outside temperature: 0x3B3 byte 4 (value * 0.5 - 40 deg C) with Outside_Air_Temp_Stat_UB, byte 6 bit 0, set
+# (VS_CANShadow BodyInformation_3 decoder, 0x14ba28); SYNC shows it beside the clock.
+SETTINGS = {'metric': True, 'celsius': True, 'oat': 20.0}
+SETTINGS_FILE = os.path.join(here, 'out', 'car_settings.json')
+def settings_load():
+    try:
+        with open(SETTINGS_FILE) as f: d = json.load(f)
+        if isinstance(d, dict):
+            for k in ('metric', 'celsius'):
+                if isinstance(d.get(k), bool): SETTINGS[k] = d[k]
+            if isinstance(d.get('oat'), (int, float)): SETTINGS['oat'] = max(-40.0, min(86.5, float(d['oat'])))
+    except (OSError, ValueError): pass
+def settings_save():
+    try:
+        tmp = SETTINGS_FILE + '.tmp'
+        with open(tmp, 'w') as f: json.dump({k: v for k, v in SETTINGS.items() if not k.startswith('_')}, f)
+        os.replace(tmp, SETTINGS_FILE)
+    except OSError as e: print('[vmcu] settings:', e, flush=True)
+def car_units():
+    CAN_DATA[0x2FD] = dec8([0, 0, (0 if SETTINGS['metric'] else 0x80) | (0 if SETTINGS['celsius'] else 0x40), 0, 0, 0, 0, 0])
+    CAN_DATA[0x430] = dec8([0x40 if SETTINGS['metric'] else 0, 0, 0, 0, 0, 0, 0, 0])
+UNIT_RQ = {0x7A: 'metric', 0x7B: 'celsius'}
+def units_tx(cid):
+    k = UNIT_RQ.get(cid)
+    if not k or time.time() - SETTINGS.get('_rq_' + k, 0) < 0.5: return      # one request is sent twice
+    SETTINGS['_rq_' + k] = time.time(); SETTINGS[k] = not SETTINGS[k]
+    car_units(); settings_save(); print(f'[vmcu] cluster: {k} -> {SETTINGS[k]}', flush=True)
 def car_3b3():
     # BodyInfo_3 in DBC byte order (opendbc ford_lincoln_base_pt.dbc BO_ 947): Ignition_Status 7|4, Key_In_Ignition_Stat
     # 11, DrStatDrv_B_Actl 61, Delay_Accy 57. Sent byte-reversed like every record (dec8). Up to synemu3 v0.5 this frame
@@ -83,6 +117,7 @@ def car_3b3():
     b[0] = IGN[CAR['ign']] << 4 | (b[0] & 0x0f)
     b[1] = (b[1] & ~0x08) | (0x08 if CAR['ign'] != 'off' else 0)
     b[7] = (b[7] & ~0x22) | (0x20 if CAR['door'] == 'open' else 0) | (0x02 if CAR['accy'] else 0)
+    b[4] = max(0, min(253, round((SETTINGS['oat'] + 40) * 2))); b[6] |= 0x01      # outside temperature, valid
     CAN_DATA[0x3B3] = dec8(b)
 # Park aids (web Unit page, "park ..." lines in out/vmcu_set). Layouts from the public Ford DBC (commaai/opendbc,
 # ford_lincoln_base_pt.dbc; DBC IDs match the ones VS_CANShadow subscribes to): 0x3AA ParkAid_Aud_Warn_Stat (front
@@ -223,6 +258,7 @@ def car_clock(t):
 AHU = {'req': {}, 'clear_at': 0.0}
 def dec8(b): return bytes(reversed(b))              # decoded byte order -> record byte order
 def ahu_tx(cid, data):
+    if cid in UNIT_RQ: units_tx(cid)
     if 0xC0 <= cid <= 0xC3 and data: AHU['req'][cid] = data[0]
     if cid in (0xFA, 0xFB, 0xFC, 0xFE) and data: AHU.setdefault('tu', {})[cid] = data[0]
     if cid == 0x120 and data and data[0] == 1: tuner_cmd(AHU.get('tu', {}))
@@ -314,6 +350,7 @@ def parse_send_array(msg):
     return out
 def write_can_state(extra):
     st = {'rx': CANLOG['rx'], 'tx': CANLOG['tx'], 'trace': CANLOG['trace'][-150:], 'car': CAR,
+          'settings': {k: v for k, v in SETTINGS.items() if not k.startswith('_')},
           'ovr': {'%03X' % k: v.hex().upper() for k, v in OVR.items()}, **extra}
     tmp = os.path.join(here, 'out', 'can_state.json.tmp')
     with open(tmp, 'w') as f: json.dump(st, f)
@@ -381,6 +418,7 @@ def take(name):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--echo', action='store_true'); ap.add_argument('--pm-state', type=int, default=0); ap.add_argument('--ign', choices=IGN, default='run'); a = ap.parse_args()
+    settings_load(); car_units()
     CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); car_park(); set_power('on'); pm_tid = [0x40]
     icp_frame(); tuner_frames()                         # faceplate idle; emulated radio: on, FM 100.0 "DEMO FM"
     rtc = {'ofs': 0.0, 'next': 0}                       # VMCU RTC = host clock + ofs (web UI 'clock' sets ofs)
@@ -601,6 +639,8 @@ def main():
                         elif n in ('cta_l', 'cta_r'): PARK[n] = max(0, min(4, int(x)))
                         car_park()
                     elif k == 'speed': CAR['speed'] = max(0, min(250, float(v))); car_109()
+                    elif k == 'oat':                           # outside temperature, deg C
+                        SETTINGS['oat'] = max(-40.0, min(86.5, round(float(v) * 2) / 2)); car_3b3(); settings_save()
                     elif k == 'clock':                         # 'host' or unix seconds
                         rtc['ofs'] = 0.0 if v == 'host' else float(v) - time.time(); rtc['next'] = 0
                     elif k in ('icp', 'knob'): icp_cmd(k, v)
