@@ -63,31 +63,122 @@ PATCHES = [
 # concentrator is left with a request that never completes: wpa_supplicant stays in SCANNING and the HMI's
 # network list stays empty until the next boot. The changed byte (imm4 of the movw) is a literal in the
 # NRV2B stream, so it is patched in place; the image's 32-bit word checksum (its last word) is changed to keep the
-# sum at zero. wifi_timeout() finds both in the decoded stream, so any firmware with the same driver code works
+# sum at zero. wifi_driver() finds both in the decoded stream, so any firmware with the same driver code works
 # (NU5T-14G381-AD and -AE place them differently). Both bytes must be literals in the stream (they are in both).
-def wifi_timeout(vol, m):
-    import struct, ucl
+#
+# Two more changes from issue #6 (found by A22-Alex), as the issue's fix has them; AD and AE carry the same driver:
+# - Worker priority: the driver's worker thread runs at the priority of whatever pulse woke it (mvn r2,#0, -1 =
+#   inherit, stored as the pulse priority). While the unit boots it got no CPU for 15 s and more, and the driver
+#   reset the chip ("firmware started" twice in wilink.log), often leaving the scan stuck as above. Fixed at 21,
+#   like its interrupt and timer pulses: mov r2,#21.
+# - With that, the worker could free a packet that io-pkt was still about to pass to bpf, and io-pkt crashed in
+#   bpf_filter. The tap of an already queued packet is skipped (beq -> b): packet captures don't see it there.
+# - Wait with a time limit: after starting a DMA read the worker waits for its 'transfer finished' pulse with no time
+#   limit (wait_pulse, MsgReceivev). Under load that pulse now and then never came although the sDMA channel had
+#   finished: the handler let the end pass (snapshots: channel done, its interrupt enabled, the worker waiting, the
+#   chip's GPIO interrupt masked until the worker unmasks it). Wi-Fi then stayed silent until a restart; flood pings
+#   did it within half a minute. wait_pulse jumps to a new routine over simulate_prob (548 bytes, no callers): it waits
+#   100 ms at a time; on a timeout, if a DMA read is waiting (g_drv+0x40 == 1) and its channel is no longer enabled, it
+#   counts that at g_drv+0x20 and finishes the transfer as the handler would have (sdiodrv_sdma_stop). Pulse code 1
+#   still runs the controller interrupt and unmasks it, as before. Addresses are fixed: only the driver image both
+#   supported firmwares carry (WIFI_IMG) gets it. Making the emulated sDMA report the end later did not help (tried).
+# These bytes are not literals in the stream, so the NRV2B blocks holding them are re-packed to exactly their old
+# length (tools/nrv2b_pack.py), and the result must decode to exactly the intended image.
+WIFI_IMG = '822dbcbeeff06c96b92d0b0c19ec3cfe2dda3416bd152cd1697a9afbaa0ff003'   # decoded second-ifs, AD and AE
+WIFI_D = 0x5efc                                             # image offset - driver file offset
+# driver file offsets: simulate_prob, wait_pulse, sdiodrv_sdio_irq, sdiodrv_sdma_stop, InterruptUnmask PLT, GOT
+CAVE, WAIT, IRQ, STOP, UNMASK, GOT = 0x988b4, 0x96d98, 0x965d8, 0x965a8, 0x14474, 0xc2fb4
+
+def wifi_wait_routine():
+    """ARM code of the new wait_pulse (from issue #6); g_drv is at GOT + 0x2ac."""
+    import struct
+    code = []; lab = {}; fix = []
+    def w(x): code.append(x)
+    def br(cond, t): fix.append((len(code), t)); code.append(cond << 28 | 0x0a000000)
+    def bl(t): code.append(0xeb000000 | ((t - (CAVE + 4 * len(code)) - 8) >> 2 & 0xffffff))
+    def L(n): lab[n] = len(code)
+    w(0xe92d4070); w(0xe24dd018)                                  # push {r4-r6,lr}; sub sp,#24
+    fix.append((len(code), 'lit1')); w(0xe59f5000)                # ldr r5,=GOT-(add+8)
+    add = len(code); w(0xe08f5005)                                # add r5,pc,r5
+    fix.append((len(code), 'lit2')); w(0xe59f3000); w(0xe7955003) # ldr r3,=0x2ac; ldr r5,[r5,r3]  (g_drv)
+    L('loop')
+    w(0xe3a03406); w(0xe58d3010); w(0xe3a03000); w(0xe58d3014)    # u64 [sp,#16] = 0x6000000 ns (100 ms)
+    w(0xe3a00002); w(0xe3a01020); w(0xe3a02000); w(0xe28d3010)    # CLOCK_MONOTONIC, 1 << STATE_RECEIVE, no event, &time
+    w(0xe3a04000); w(0xe3a0c04b); w(0xef000000); w(0xe1a00000)    # TimerTimeout (an error return skips the nop)
+    w(0xe595009c); w(0xe1a0100d); w(0xe3e0200f); w(0xe3a03000)    # chid, sp, -16, no info
+    w(0xe3a0c018); w(0xef000000); br(0xe, 'got')                  # MsgReceivePulse: success -> got, error -> next
+    w(0xe3500f41); br(1, 'fail')                                  # cmp r0,#260 (ETIMEDOUT); bne fail
+    w(0xe5953040); w(0xe3530001); br(1, 'loop')                   # a DMA read whose handler has not run?
+    w(0xe5953030); w(0xe5933080); w(0xe3130080); br(1, 'loop')    # channel still enabled: keep waiting
+    w(0xe5953020); w(0xe2833001); w(0xe5853020)                   # count it
+    w(0xe1a00005); bl(STOP); br(0xe, 'ok')                        # do what the handler would have done
+    L('got')
+    w(0xe1dd30d4); w(0xe3530001); br(1, 'ok')                     # pulse code 1 = controller interrupt
+    w(0xe1a00005); bl(IRQ); w(0xe5950054); w(0xe5951050); bl(UNMASK)
+    L('ok'); w(0xe3a00000)
+    L('ret'); w(0xe28dd018); w(0xe8bd8070)
+    L('fail'); w(0xe3e00000); br(0xe, 'ret')
+    L('lit1'); w(GOT - (CAVE + 4 * add + 8)); L('lit2'); w(0x2ac)
+    for i, t in fix:
+        if t.startswith('lit'): code[i] |= (lab[t] - i - 2) * 4
+        else: code[i] |= (lab[t] - i - 2) & 0xffffff
+    r = struct.pack('<%dI' % len(code), *code); assert len(r) <= 548
+    return r
+WIFI_SITES = [   # (what, code before, old instruction, code after, new instruction)
+    ('worker priority 21', 'ac0092e5bc0082e5000093e5', '0020e0e3', 'b62cc0e1', '1520a0e3'),
+    ('no bpf tap on a queued packet', '283094e5000053e3', '0500000a', '00005ae3', '050000ea'),
+]
+
+def wifi_driver(vol, m):
+    import struct, ucl, nrv2b_pack
     d = vol.read(vol.lookup('ifs/second-ifs'))
     at = m.find(d)
     if at < 0 or m.find(d, at + 1) >= 0:
         sys.exit('wifi driver: /fs/mp/ifs/second-ifs not found exactly once (fragmented?)')
     lit = {}; img = ucl.ifs_decompress(d, lit)
+    want = bytearray(img)
     movw = bytes.fromhex('983a03e3')                        # movw r3, #0x3a98 (15000 ms)
     hits = [i for i in range(0, len(img) - 3, 4) if img[i:i + 4] == movw]
     if len(hits) != 1:
         sys.exit(f'wifi driver: timeout instruction found {len(hits)} times (unsupported firmware?)')
     t = hits[0] + 2                                         # byte holding imm4: 0x03 -> 0x0f = 0xfa98 (64152 ms)
+    want[t] = 0x0f
+    for what, before, old, after, new in WIFI_SITES:
+        pat = bytes.fromhex(before + old + after)
+        i = img.find(pat)
+        if i < 0 or img.find(pat, i + 1) >= 0:
+            sys.exit(f'wifi driver ({what}): code not found exactly once (unsupported firmware?)')
+        i += len(before) // 2
+        want[i:i + 4] = bytes.fromhex(new)
+    import hashlib
+    if hashlib.sha256(img).hexdigest() != WIFI_IMG:
+        sys.exit('wifi driver: not the driver image of NU5T-14G381-AD/-AE (unsupported firmware?)')
+    r = wifi_wait_routine()
+    want[CAVE + WIFI_D:CAVE + WIFI_D + len(r)] = r                    # the new routine over simulate_prob
+    struct.pack_into('<I', want, WAIT + WIFI_D, 0xea000000 | ((CAVE - WAIT - 8) >> 2 & 0xffffff))   # wait_pulse: b
     total = struct.unpack_from('<I', img, 8)[0]             # imagefs size; its last word makes the word sum zero
+    words = lambda x: sum(struct.unpack_from('<%dI' % (total // 4), x, 0)) & 0xffffffff
     old = struct.unpack_from('<I', img, total - 4)[0]
-    new = struct.pack('<I', (old - ((0x0f - 0x03) << 8 * (t % 4))) & 0xffffffff)
-    edits = [('wifi driver: firmware command timeout 15 s -> 64 s', t, bytes([0x0f]))]
-    edits += [('wifi driver: keep second-ifs checksum (for the timeout change)', total - 4 + k, new[k:k + 1])
-              for k in range(4) if new[k] != img[total - 4 + k]]
-    out = []
-    for desc, o, b in edits:
-        if o not in lit: sys.exit(f'{desc}: byte is not a literal in the compressed stream (unsupported firmware?)')
-        out.append((desc, at + lit[o], b))
-    return out
+    struct.pack_into('<I', want, total - 4, (old - words(want)) & 0xffffffff)
+    # literal bytes (the timeout, the checksum) in place, then re-pack the blocks with the rest
+    d2 = bytearray(d); img2 = bytearray(img)
+    for k in [t, *range(total - 4, total)]:
+        if want[k] != img[k]:
+            if k not in lit: sys.exit('wifi driver: timeout or checksum byte is not a literal in the stream (unsupported firmware?)')
+            d2[lit[k]] = want[k]; img2[k] = want[k]
+    try:
+        c = nrv2b_pack.repack(bytes(d2), img2, want)
+    except ValueError as e:
+        sys.exit(f'wifi driver: {e}')
+    if ucl.ifs_decompress(bytes(c)) != bytes(want):
+        sys.exit('wifi driver: the patched second-ifs does not decode to the intended image')
+    runs = []
+    for k in range(len(c)):
+        if c[k] != d[k]:
+            if runs and k - runs[-1][1] < 64: runs[-1][1] = k
+            else: runs.append([k, k])
+    return [('wifi driver: command timeout 64 s, worker priority, no bpf tap on queued packets, wait limit, checksum',
+             at + a, bytes(c[a:b + 1])) for a, b in runs]
 
 # APP_SUM's write patrol: to keep old flash cells readable, the unit rewrites its whole apps partition and every map
 # image in place (64 KiB read + write, 50 ms pause, sync) when the last round is 6 months old, or when it finds no
@@ -148,7 +239,7 @@ def main():
         if i < 0 or m.find(ctx + old, i + 1) >= 0:
             sys.exit(f'{desc}: pattern not found exactly once')
         edits.append((desc, i + len(ctx), new))
-    edits += wifi_timeout(vol, m)
+    edits += wifi_driver(vol, m)
     patrol_check(m[PATROL_AT:PATROL_AT + 0x1000], os.path.basename(raw))
     edits.append(patrol_done())
     times = None
@@ -192,7 +283,7 @@ def read(img, off, n):
 
 def patch_id():
     """Identifies this patch list; run.py compares it with STAMP."""
-    return hashlib.sha256(repr((PATCHES, FILE_PATCHES, 'wifi_timeout v1', patrol_done())).encode()).hexdigest()
+    return hashlib.sha256(repr((PATCHES, FILE_PATCHES, 'wifi_driver v3', patrol_done())).encode()).hexdigest()
 
 if __name__ == '__main__':
     main()

@@ -25,15 +25,6 @@ for f in bin/*.exe; do ldd "$f"; done | awk '/\/ucrt64\//{print $3}' | sort -u |
 cp src/shim/out/*.so* src/shim/out/synemu-files "$A/src/shim/prebuilt/"
 rm -f "$A/src/shim/prebuilt/libagnsT.so.1"     # never built without firmware; extracted by prepare.py
 curl -fsSL -o dist/py.zip "https://www.python.org/ftp/python/$PYVER/python-$PYVER-embed-amd64.zip"
-# UsbDk (Red Hat / Daynix, Apache-2.0): a USB filter driver through which libusb, and so QEMU's usb-host, can open any
-# device. sync3-install-usbdk.bat installs it once; then a phone can be passed to the unit for Android Auto. The MSI
-# must carry a valid code signature from Red Hat (no checksum is published for it).
-USBDK_TAG=v1.00-22 USBDK_MSI=UsbDk_1.0.22_x64.msi
-mkdir -p "$A/drivers"
-curl -fsSL -o "$A/drivers/$USBDK_MSI" "https://github.com/daynix/UsbDk/releases/download/$USBDK_TAG/$USBDK_MSI"
-curl -fsSL -o "$A/drivers/UsbDk-LICENSE.txt" "https://raw.githubusercontent.com/daynix/UsbDk/$USBDK_TAG/LICENSE"
-powershell -NoProfile -Command "\$s = Get-AuthenticodeSignature '$(cygpath -w "$A/drivers/$USBDK_MSI")';
-  if (\$s.Status -ne 'Valid' -or \$s.SignerCertificate.Subject -notmatch 'Red Hat') { Write-Error \$s.StatusMessage; exit 1 }"
 unzip -q dist/py.zip -d "$A/python"
 rm -f "$A"/python/python*._pth                 # normal sys.path (script folder first), like a regular install
 cat > "$P/sync3-start.bat" <<'BAT'
@@ -69,26 +60,8 @@ cd /d "%~dp0"
 app\python\python.exe app\setup_navigation.py %*
 pause
 BAT
-cat > "$P/sync3-install-usbdk.bat" <<BAT
-@echo off
-rem SPDX-License-Identifier: GPL-2.0-or-later
-rem Installs UsbDk (Red Hat, Apache-2.0, app\\drivers\\UsbDk-LICENSE.txt), a USB filter driver. With it the unit can use
-rem a phone plugged into this PC (Android Auto: Unit page, Phone). Once per PC; Windows asks for administrator rights.
-rem Remove it under Settings, Apps ("UsbDk Runtime Libraries").
-cd /d "%~dp0"
-echo Installing UsbDk, the USB driver synemu3 needs to pass a phone to the unit (Android Auto).
-msiexec /i "%~dp0app\\drivers\\$USBDK_MSI" /passive
-rem 3010: installed, Windows wants a restart
-if errorlevel 3010 if not errorlevel 3011 goto restart
-if errorlevel 1 (echo UsbDk was not installed.) else echo UsbDk is installed.
-pause
-exit /b
-:restart
-echo UsbDk is installed. Restart the PC before connecting a phone.
-pause
-BAT
 cat > "$P/README.txt" <<'TXT'
-synemu3 for Windows (64-bit). Nothing to install (UsbDk only for Android Auto, see below).
+synemu3 for Windows (64-bit). Nothing to install.
 
 Supported firmware packages (APIM software part number, SYNC version), Europe with navigation:
   NU5T-14G381-AE  SYNC 3.4.26057  https://cyanlabs.net/fhub/sync3/sw-db/?ivsu=NU5T-14G381-AE
@@ -102,8 +75,6 @@ Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
 Change sound, Wi-Fi and performance mode on the Features page. Restart to apply.
 Navigation: download the map packages, stop the unit, double-click sync3-setup-navigation.bat.
-Android Auto: double-click sync3-install-usbdk.bat once (installs the UsbDk USB driver, asks for administrator
-rights). Then plug in the phone and pick it under Phone on the Unit page.
 Your own radio songs (.mp3, .wav...) and reverse camera video (reverse-camera.mp4, needs ffmpeg in PATH): put them in app\media.
 
 app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's

@@ -185,16 +185,29 @@ def phone_where():
 def phone_plugged():
     w = phone_where()
     return None if w is None else bool(w)
-def phone_state():
+def phone_state(devices=False):
+    # devices: the host's USB devices (info usbhost). Only on request: libusb enumerates them, and on Windows that
+    # disturbed a phone in use (it chimed as if plugged in again) when the page asked every few seconds.
     w = phone_where()
-    st = {'plugged': None if w is None else bool(w), 'at': w or None, 'usbhost': PHONE_OK()}
-    try: st['devices'] = phone_list() if st['usbhost'] else []
-    except OSError: st['devices'] = []
+    st = {'plugged': None if w is None else bool(w), 'at': w or None, 'usbhost': PHONE_OK(), 'windows': os.name == 'nt'}
+    # QEMU keeps a usb-host device that it cannot open (a phone in use elsewhere, the moment the
+    # phone re-enumerates) and attaches it once it can; only then does 'info usb' list it
+    if w:
+        # an unopened one is listed too, as 'Product USB Host Device' at 1.5 Mb/s
+        try: st['attached'] = any('ID: phone' in l and 'Product USB Host Device' not in l for l in hmp_all('info usb'))
+        except OSError: st['attached'] = None
+    if devices:
+        try: st['devices'] = phone_list() if st['usbhost'] else []
+        except OSError: st['devices'] = []
     return st
 def PHONE_OK():
+    # Windows: with WinUSB, SYNC never switched the phone to Android Auto; UsbDk 1.0.22 refused to take a phone over
+    # ("Redirector startup failed", Windows 11 26H2) while it took a webcam. Off there until that is solved.
+    if os.name == 'nt': return False
     try: return open(os.path.join(OUT, 'usbhost_ok')).read().strip() == '1'
     except OSError: return None                   # written by run.py at start
 def phone_connect(bus, port):
+    if not PHONE_OK(): raise OSError('not available here' + (' (Windows)' if os.name == 'nt' else ''))
     phone_disconnect(); usb_eject(pad=False); pad_unplug()
     out = hmp(f'device_add usb-host,hostbus={int(bus)},hostport={port},id=phone,port=1')
     # On macOS libusb has no kernel-driver query: QEMU prints "libusb_kernel_driver_active: -5" and goes on.
@@ -878,8 +891,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(asbuilt_state()).encode())
         if u.path == '/api/usb':
             return self.send(200, json.dumps(usb_state()).encode())
-        if u.path == '/api/phone':
-            return self.send(200, json.dumps(phone_state()).encode())
+        if u.path == '/api/phone':                        # ?devices=1 also lists the host's USB devices
+            return self.send(200, json.dumps(phone_state('devices=1' in (u.query or ''))).encode())
         if u.path == '/api/asbuilt/export':
             cfg = asbuilt.load(); name = 'synemu3_APIM.ab'
             return self.send(200, asbuilt.to_ab(cfg).encode(), 'application/xml',

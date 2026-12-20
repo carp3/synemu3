@@ -149,6 +149,20 @@ Pick the lowest layer that is still simple, in this order:
   `/fs/mp/ifs/second-ifs`; the changed byte happens to be a literal in the NRV2B stream, and a second byte keeps
   the image checksum. `emmc_patch.py --update` applies new patches to an existing `emmc.qcow2` (run.py does this
   when the patch list changes) without discarding `state.qcow2`.
+- Issue #6 (A22-Alex) added three more driver changes, made by the same patch (`emmc_patch.py` `wifi_driver()`,
+  comments there): the worker thread at a fixed priority 21 (it took the priority of whatever woke it and could wait
+  15 s at boot: "firmware started" twice in `wilink.log`, often no network; on the Mac 2 of 3 boots before, 5 of 5 good
+  after), no bpf tap on an already queued packet (needed with the first), and `wait_pulse` with a 100 ms limit that
+  finishes a DMA read whose end the handler let pass (Wi-Fi silent until a restart; flood pings triggered it on
+  Windows). Their bytes are not literals in the NRV2B stream: `tools/nrv2b_pack.py` re-packs the two blocks to their old
+  length and the result must decode to exactly the intended image. The output equals the issue's own builder byte for
+  byte; the wait routine needs the exact driver image (same in AD and AE, `WIFI_IMG`).
+- Tried and dropped: reporting the sDMA end of an MMC3 transfer later in `omap5-wlan.c`. The driver switches a send's
+  channel off right after starting it, so a late end landed on the next receive; and with that handled, the handler
+  still let ends pass under load.
+- Known issue: on the Mac, flood pings (`ping -f` from the unit) hang the whole unit within two minutes, with or without
+  the driver changes: both CPUs spin with interrupts masked, the VMCU link drops ("Failed to send watch dog message").
+  Not investigated. Test Wi-Fi under load with TCP instead.
 - Connecting from the HMI: Settings › Wi-Fi › View available networks asks the supplicant to scan and lists the
   results; tapping an open network connects and runs DHCP. The network is saved and reconnects at the next boot.
   The unit then asks whether to send usage data to Ford; answer No when testing.
@@ -163,8 +177,8 @@ Pick the lowest layer that is still simple, in this order:
 - The driver sends packets in groups (one SDIO transfer): all but the last are marked unpadded and 4-byte aligned, the
   last is padded so the whole group ends on a 256-byte block (`Chip.transmit` keeps `tx_offset`). Up to v0.6 the model
   padded the last packet alone, lost its place and reported packet IDs that did not exist: io-pkt crashed (issue #5).
-- Known issue, not fixed: killing a program in the middle of a fast upload sometimes leaves Wi-Fi dead until a
-  restart. The driver handles its last interrupt and never unmasks it (`pidin -p io-pkt-v6-hc irqs`: mask count 1 on
+- Known issue (before v0.8; probably what the `wait_pulse` limit above now recovers, not re-tested): killing a program
+  in the middle of a fast upload sometimes left Wi-Fi dead until a restart. The driver handles its last interrupt and never unmasks it (`pidin -p io-pkt-v6-hc irqs`: mask count 1 on
   vector 0x3f7; GPIO1 IRQENABLE bit 15 clear while the line is asserted); it then sends nothing, not even its periodic
   ACX 0x3f. Not the QEMU changes of PR #4 (reverted: still stalls). Rarer with fewer interrupts: holding DATA
   interrupts about 20 ms gave no stall in 40 kills but 0.9 MB/s instead of 17 MB/s; a 5 ms gap still stalled. A
@@ -437,11 +451,13 @@ Pick the lowest layer that is still simple, in this order:
   lists host devices from the monitor's `info usbhost` (phones: known vendor IDs; Apple left out) and plugs one with
   `device_add usb-host,hostbus=B,hostport=P,id=phone,port=1`: by port, not ID, because the phone comes back with other IDs.
   On macOS QEMU prints `libusb_kernel_driver_active: -5` and carries on; check `info qtree` instead.
-- Windows: libusb's default backend opens only devices that have the WinUSB driver, which a phone doesn't (and it gets
-  new IDs after the switch). UsbDk (Red Hat, Apache-2.0), a filter driver, lets libusb open any device. The QEMU patch
-  asks libusb for it (`LIBUSB_OPTION_USE_USBDK` in `hw/usb/host-libusb.c`). `package_windows.sh` puts Red Hat's signed
-  MSI (pinned release, signature checked in CI) in `app\drivers` and writes `sync3-install-usbdk.bat`; the docs name no
-  other route. The CI installs MSYS2's libusb; its DLL is copied with the others. Not tested on Windows yet.
+- Not on Windows (`PHONE_OK()` is false there). With libusb's WinUSB backend QEMU opened the phone (a Pixel 6 Pro,
+  MTP), but SYNC never switched it to Android Auto (not investigated). With UsbDk 1.0.22 (2020) installed, libusb used
+  it, and UsbDk took a webcam and a card reader over but refused the phone at once ("Redirector startup failed", also
+  from `UsbDkController -r` elevated, on two ports, with "No data transfer" and with the MTP driver disabled; Windows 11
+  26H2). The QEMU patch still asks libusb for UsbDk (`LIBUSB_OPTION_USE_USBDK` in `hw/usb/host-libusb.c`). With UsbDk,
+  QEMU's `info usbhost` opens each device to read its name, which takes it from Windows for a moment (Windows chimes):
+  the Phone card lists devices only on its refresh button.
 - SYNC's `usblauncher_otg` sends every USB device that is not on its `AOA` blacklist (`rules_otg.lua`: Apple, SanDisk,
   Kingston, hubs) the Android accessory request. The phone drops off, comes back as 18d1:2d00..2d05 on the same port,
   and `MM_GalService` runs Android Auto (video through `mm-renderer`, our H.264 decoder). The Android Auto tile in Settings

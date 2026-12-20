@@ -107,9 +107,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Phone (Android Auto):** plug an Android phone into your computer, pick it under Phone and press Connect. SYNC
   switches it to Android Auto by itself (the phone asks for permission the first time). The phone takes the unit's
   only USB port: the stick and the gamepad are unplugged meanwhile. macOS: close apps that use the phone (Android File
-  Transfer). Linux: your user needs access to the device (a udev rule). Windows: double-click
-  `sync3-install-usbdk.bat` once. It installs UsbDk, an open-source USB filter driver by Red Hat that comes with the
-  package; Windows asks for administrator rights.
+  Transfer). Linux: your user needs access to the device (a udev rule). Not on Windows yet: the
+  emulator cannot open the phone there.
 
   ![Android Auto on the emulated unit: Google Maps at the Eiffel Tower next to the phone's media card playing Beethoven's Moonlight Sonata; the Phone card on the right shows the Pixel connected](docs/screenshots/android-auto.png)
 
@@ -179,7 +178,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Wi-Fi | ⚠️ open networks | A model of the WiLink 8 chip, bridged to your computer's network |
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio |
 | Instrument cluster | ⚠️ centre display | Turn, distance, roads, track and caller from SYNC drawn on the Unit page; no dials, warning lights or compass |
-| Android Auto | ⚠️ wired | A phone on your computer's USB is passed to the unit (QEMU `usb-host`, needs libusb); SYNC's own Android Auto runs with it |
+| Android Auto | ⚠️ wired, macOS and Linux | A phone on your computer's USB is passed to the unit (QEMU `usb-host`, needs libusb); SYNC's own Android Auto runs with it |
 | Bluetooth, phone calls, CarPlay | ❌ | |
 
 Also missing: the steering wheel's voice button, so voice commands can't be started; on the camera screen,
