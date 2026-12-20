@@ -431,6 +431,29 @@ Pick the lowest layer that is still simple, in this order:
 - Known issue: twice in some ten boots (v0.6.1 code too) SYNC resent one port 34 open four times, 0.12 s apart, although
   `vmcu.py` acknowledged each like any other, then tore the link down (reason 2) for good. Logs and analysis not done.
 
+### Android Auto (Unit page Phone card)
+
+- `qemu/build.sh` builds QEMU with libusb when `pkg-config` finds it; `run.py` writes `out/usbhost_ok`. `web/server.py`
+  lists host devices from the monitor's `info usbhost` (phones: known vendor IDs; Apple left out) and plugs one with
+  `device_add usb-host,hostbus=B,hostport=P,id=phone,port=1`: by port, not ID, because the phone comes back with other IDs.
+  On macOS QEMU prints `libusb_kernel_driver_active: -5` and carries on; check `info qtree` instead.
+- Windows: libusb's default backend opens only devices that have the WinUSB driver, which a phone doesn't (and it gets
+  new IDs after the switch). UsbDk (Red Hat, Apache-2.0), a filter driver, lets libusb open any device. The QEMU patch
+  asks libusb for it (`LIBUSB_OPTION_USE_USBDK` in `hw/usb/host-libusb.c`). `package_windows.sh` puts Red Hat's signed
+  MSI (pinned release, signature checked in CI) in `app\drivers` and writes `sync3-install-usbdk.bat`; the docs name no
+  other route. The CI installs MSYS2's libusb; its DLL is copied with the others. Not tested on Windows yet.
+- SYNC's `usblauncher_otg` sends every USB device that is not on its `AOA` blacklist (`rules_otg.lua`: Apple, SanDisk,
+  Kingston, hubs) the Android accessory request. The phone drops off, comes back as 18d1:2d00..2d05 on the same port,
+  and `MM_GalService` runs Android Auto (video through `mm-renderer`, our H.264 decoder). The Android Auto tile in Settings
+  appears once a phone has connected; no AsBuilt change was needed.
+- Touch: on the car the touch chip's driver (`devi-synaptics-controller` for SDM8_SHARP, started by `disp_rsrmgr`;
+  `devi-atmel-mxt`, `devi-cypress-s3` for other panels) sends every touch to the POSIX queue `/HMI_SERVICE` (40 bytes,
+  layout in `screen.c` `touch_to_hmi`). HMI_AL reads it, drives the HMI with it and passes it to the projection
+  (`ProjectionTouchReq` -> `MM_ProjectionService` -> `MM_GalService`, which reads no Screen events). So the shim sends a
+  stroke that starts on the HMI's window (`HMI_*`) only to that queue, and Screen events only to other windows (FMods
+  games). Sent both ways, buttons were pressed twice and stayed pressed.
+- Sound from the phone and its microphone were not checked.
+
 ### FMods (`tools/fmods.py`, Mods page)
 
 - No FMods file is in the repository: the user picks the zips from syncdb.fmods.net. The FMods Installer zip must have

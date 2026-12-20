@@ -108,6 +108,7 @@ def usb_eject(pad=True):
 
 def usb_insert():
     usb_eject(pad=False)
+    phone_disconnect()
     pad_unplug()                                  # one USB port: the gamepad steps aside
     # QEMU option syntax: a comma in a value is doubled. Monitor syntax: an argument with spaces (the folder may have
     # some) must be a quoted string, with backslashes and quotes escaped.
@@ -128,7 +129,7 @@ def pad_plugged():
     try: return 'ID: pad' in '\n'.join(hmp_all('info usb'))
     except OSError: return None
 def pad_plug():
-    if pad_plugged() is False and usb_plugged() is False:
+    if pad_plugged() is False and usb_plugged() is False and not phone_plugged():
         hmp('device_add synemu-pad,chardev=pad,id=pad,port=1')
 def pad_unplug():
     if pad_plugged():
@@ -151,6 +152,59 @@ def pad_send(st):
                 except OSError: pass
                 PAD['sock'] = None
                 if attempt: raise
+
+# ---- Phone on the host's USB (Android Auto): QEMU's usb-host (libusb, qemu/build.sh) passes the device at one physical
+# port of the host to the unit's USB port. Matched by bus and port, not by ID: SYNC's usblauncher sends every device
+# the Android accessory request (AOA table in rules_otg.lua), the phone drops off and comes back as 18d1:2d00..2d05 on
+# the same port, and MM_GalService takes it from there. Shares the one port with the stick and the gamepad.
+PHONE_VID = {0x18d1: 'Google', 0x04e8: 'Samsung', 0x22b8: 'Motorola', 0x2717: 'Xiaomi', 0x12d1: 'Huawei',
+             0x2a70: 'OnePlus', 0x0fce: 'Sony', 0x1004: 'LG', 0x0bb4: 'HTC', 0x05c6: 'Qualcomm', 0x2a45: 'Meizu',
+             0x22d9: 'Oppo', 0x2d95: 'Vivo', 0x1ebf: 'Fairphone', 0x0e8d: 'MediaTek', 0x19d2: 'ZTE', 0x17ef: 'Lenovo',
+             0x2ae5: 'Fairphone', 0x1bbb: 'Alcatel', 0x0489: 'Foxconn', 0x29a9: 'Nothing'}
+def phone_list():
+    """host USB devices from QEMU's 'info usbhost': [{bus, port, vid, pid, name, speed, android}]"""
+    devs, cur = [], None
+    for l in hmp_all('info usbhost'):
+        m = re.match(r'Bus (\d+), Addr (\d+), Port ([\d.]+), Speed ([\d.]+)', l)
+        if m: cur = {'bus': int(m[1]), 'port': m[3], 'speed': m[4]}; devs.append(cur); continue
+        m = re.match(r'Class ([0-9a-f]+): USB device ([0-9a-f]{4}):([0-9a-f]{4}),?\s*(.*)', l)
+        if m and cur is not None:
+            vid, pid = int(m[2], 16), int(m[3], 16)
+            cur.update(vid='%04x' % vid, pid='%04x' % pid, name=m[4].strip() or PHONE_VID.get(vid, 'USB device'),
+                       android=vid in PHONE_VID and m[1] in ('00', 'ef', 'ff') or vid == 0x18d1 and 0x2d00 <= pid <= 0x2d05)
+    return [d for d in devs if 'vid' in d and d['vid'] != '05ac']     # Apple: SYNC never asks it for Android Auto
+def phone_where():
+    """'bus-port' of the passed-through phone, '' if none, None if the unit is not running"""
+    try: lines = hmp_all('info qtree')
+    except OSError: return None
+    for i, l in enumerate(lines):
+        if 'id "phone"' in l:
+            kv = dict(re.findall(r'(hostbus|hostport) = "?([\w.]+)', '\n'.join(lines[i + 1:i + 4])))
+            return f"{kv.get('hostbus', '?')}-{kv.get('hostport', '?')}"
+    return ''
+def phone_plugged():
+    w = phone_where()
+    return None if w is None else bool(w)
+def phone_state():
+    w = phone_where()
+    st = {'plugged': None if w is None else bool(w), 'at': w or None, 'usbhost': PHONE_OK()}
+    try: st['devices'] = phone_list() if st['usbhost'] else []
+    except OSError: st['devices'] = []
+    return st
+def PHONE_OK():
+    try: return open(os.path.join(OUT, 'usbhost_ok')).read().strip() == '1'
+    except OSError: return None                   # written by run.py at start
+def phone_connect(bus, port):
+    phone_disconnect(); usb_eject(pad=False); pad_unplug()
+    out = hmp(f'device_add usb-host,hostbus={int(bus)},hostport={port},id=phone,port=1')
+    # On macOS libusb has no kernel-driver query: QEMU prints "libusb_kernel_driver_active: -5" and goes on.
+    if not phone_plugged(): raise OSError(out or 'device_add failed')
+def phone_disconnect():
+    if phone_plugged():
+        hmp('device_del phone')
+        for _ in range(50):
+            if not phone_plugged(): break
+            time.sleep(0.1)
 
 def usb_upload(handler, name):
     """Store the uploaded zip, build the image and plug it in."""
@@ -824,6 +878,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(asbuilt_state()).encode())
         if u.path == '/api/usb':
             return self.send(200, json.dumps(usb_state()).encode())
+        if u.path == '/api/phone':
+            return self.send(200, json.dumps(phone_state()).encode())
         if u.path == '/api/asbuilt/export':
             cfg = asbuilt.load(); name = 'synemu3_APIM.ab'
             return self.send(200, asbuilt.to_ab(cfg).encode(), 'application/xml',
@@ -983,6 +1039,19 @@ class H(BaseHTTPRequestHandler):
                     else: return self.send(400, b'{"error":"Upload a zip file first."}')
             except OSError as e: return self.send(503, json.dumps({'error': usb_error(e)}).encode())
             return self.send(200, json.dumps(usb_state()).encode())
+        if u.path == '/api/phone':                        # {"connect": {"bus": 1, "port": "1.2"}} | {"disconnect": true}
+            try:
+                with USB_LOCK:
+                    c = req.get('connect')
+                    if isinstance(c, dict) and re.fullmatch(r'\d+(\.\d+){0,6}', str(c.get('port', ''))):
+                        phone_connect(int(c.get('bus', 0)), str(c['port']))
+                    elif req.get('disconnect'):
+                        phone_disconnect()
+                        if PAD['want']: pad_plug()
+                    else: return self.send(400, b'{}')
+            except (OSError, ValueError) as e:
+                return self.send(503, json.dumps({'error': f'The phone could not be connected: {e}'}).encode())
+            return self.send(200, json.dumps(phone_state()).encode())
         if u.path == '/api/mods/install':
             try: mods_install()
             except ValueError as e: return self.send(409, json.dumps({'error': str(e)}).encode())

@@ -3169,3 +3169,20 @@
  }
  
  /* Access to user mode registers from privileged modes.  */
+--- a/hw/usb/host-libusb.c
++++ b/hw/usb/host-libusb.c
+@@ -293,6 +293,14 @@
+     if (rc != 0) {
+         return -1;
+     }
++#if defined(CONFIG_WIN32) && LIBUSB_API_VERSION >= 0x01000106
++    /*
++     * synemu3: with Red Hat's UsbDk driver installed, libusb can open any device (the phone for Android Auto, also
++     * after it re-enumerates in accessory mode) without replacing its Windows driver by WinUSB. Without UsbDk this
++     * fails and libusb keeps its WinUSB backend.
++     */
++    libusb_set_option(ctx, LIBUSB_OPTION_USE_USBDK);
++#endif
+ #if LIBUSB_API_VERSION >= 0x01000106
+     libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, loglevel);
+ #else

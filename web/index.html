@@ -93,6 +93,7 @@
   #con .pw { color: #7fd1ff; } #con .car { color: #ffd479; } #con .err { color: #ff8a80; }
   #log { margin-top: 8px; font: 12px ui-monospace, Menlo, monospace; color: var(--dim); height: 72px; overflow: hidden; white-space: pre; }
   #oat { width: 100%; accent-color: var(--acc); margin: 2px 0 0; } .lbl b { color: var(--fg); font-weight: 500; float: right; }
+  #ph-dev { width: 100%; margin: 2px 0 6px; } .ph-all { display: block; font-size: 12px; opacity: .75; margin-bottom: 6px; }
   .ipc .ipcv svg { display: block; border-radius: 10px; } .ipc summary { color: var(--dim); font-size: 11px; cursor: pointer; margin-top: 6px; }
   .ipc .hx { color: var(--dim); font: 10px ui-monospace, monospace; word-break: break-all; padding: 2px 0; }
 </style>
@@ -167,6 +168,14 @@
       <div class="seg"><button id="u-pick">Choose zip…</button><button id="u-ins" disabled>Insert</button><button id="u-ej" disabled>Eject</button></div>
       <input type="file" id="u-file" accept=".zip,application/zip" hidden>
       <div class="note" id="u-note"></div>
+    </section>
+    <section>
+      <h2>Phone <span class="i" tabindex="0" data-tip="Android Auto with a real phone: plug it into this computer's USB and connect it here. The unit gets the whole device and switches it to Android Auto itself (the phone asks for permission the first time). It takes the unit's one USB port: the stick and the gamepad are unplugged meanwhile. macOS: close apps that use the phone (Android File Transfer). Linux: your user needs access to the device (udev rule). Windows: run sync3-install-usbdk.bat once (installs the UsbDk USB driver that comes with the package).">i</span>
+        <b class="val" id="ph-st">–</b></h2>
+      <select id="ph-dev" aria-label="Phone"></select>
+      <label class="ph-all"><input type="checkbox" id="ph-all"> Show all USB devices</label>
+      <div class="seg"><button id="ph-con" disabled>Connect</button><button id="ph-dis" disabled>Disconnect</button></div>
+      <div class="note" id="ph-note"></div>
     </section>
     <section>
       <h2>Gamepad <span class="i" tabindex="0" data-tip="A USB gamepad (it looks like a Logitech Dual Action, which games know), plugged into the unit only while it is on (SYNC itself shows &quot;This USB device is not supported&quot; for it). Then your keyboard drives it from this page: games that read gamepads, such as FMods' Need for Speed, can be played. It shares the USB port with the stick: while a stick is in, the gamepad is unplugged.">i</span>
@@ -381,6 +390,29 @@ $('#u-file').onchange = () => { const f = $('#u-file').files[0]; if (!f) return;
 $('#u-ins').onclick = () => uCall(post('/api/usb', { action: 'insert' }), 'Inserting…');
 $('#u-ej').onclick = () => uCall(post('/api/usb', { action: 'eject' }), 'Ejecting…');
 uLoad(); setInterval(uLoad, 5000);
+// Phone: a device on the host's USB passed to the unit (QEMU usb-host, by bus and port) for Android Auto
+let phSt = null;
+function phShow(st) {
+  phSt = st; const sel = $('#ph-dev'), keep = sel.value, all = $('#ph-all').checked;
+  const list = (st.devices || []).filter(d => all || d.android);
+  sel.innerHTML = list.length ? list.map(d => `<option value="${d.bus}-${d.port}">${(d.name || 'USB device').replace(/[<&]/g, '')} (${d.vid}:${d.pid}, port ${d.bus}-${d.port})</option>`).join('')
+    : `<option value="">${st.usbhost === false ? 'Not available (run install.sh again)' : st.usbhost == null ? 'The unit is not running' : all ? 'No USB devices found' : 'No Android phone found'}</option>`;
+  if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  if (st.at && [...sel.options].some(o => o.value === st.at)) sel.value = st.at;
+  $('#ph-st').textContent = st.plugged ? 'connected' + (st.at ? ' (port ' + st.at + ')' : '') : st.plugged === false ? 'not connected' : '–';
+  $('#ph-con').disabled = !sel.value || !!st.plugged; $('#ph-dis').disabled = !st.plugged;
+}
+async function phLoad() { try { phShow(await (await fetch('/api/phone')).json()); } catch (e) {} }
+async function phCall(body, busy) {
+  $('#ph-note').textContent = busy; $('#ph-con').disabled = $('#ph-dis').disabled = true;
+  try { const r = await post('/api/phone', body); const st = await r.json(); if (!r.ok) throw new Error(st.error || r.statusText);
+        phShow(st); $('#ph-note').textContent = st.plugged ? 'Connected. Unlock the phone and allow Android Auto; SYNC starts it in a few seconds.' : 'Disconnected.'; uLoad(); }
+  catch (e) { $('#ph-note').textContent = e.message; phLoad(); }
+}
+$('#ph-con').onclick = () => { const [bus, ...p] = $('#ph-dev').value.split('-'); phCall({ connect: { bus: +bus, port: p.join('-') } }, 'Connecting…'); };
+$('#ph-dis').onclick = () => phCall({ disconnect: true }, 'Disconnecting…');
+$('#ph-all').onchange = () => phSt && phShow(phSt);
+phLoad(); setInterval(phLoad, 5000);
 // Gamepad: keys (KeyboardEvent.code, so any keyboard layout) -> the state of the unit's USB pad (/api/pad). Button
 // numbers are the Logitech Dual Action's, as SDL maps them: 1 X, 2 A, 3 B, 4 Y, 5 LB, 6 RB, 7 LT, 8 RT, 9 Back,
 // 10 Start, 11 L3, 12 R3.

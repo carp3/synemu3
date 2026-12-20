@@ -332,6 +332,23 @@ static int topmost_at(wtab_t *t, s32 x, s32 y) {
     }
     return best;
 }
+/* The touch controller's driver (devi-synaptics-controller and the other devi-* in /sbin, started by disp_rsrmgr)
+ * also sends every touch to HMI_AL through the POSIX queue /HMI_SERVICE: 40 bytes, priority 16 (decoded from the
+ * driver): u32 0, s16 x, s16 y, u32 0, u32 state (4 down, 8 move, 2 up), 16 zero bytes, u32 finger, u16 raw x, u16 raw y.
+ * HMI_AL drives the HMI with these (fordhmi took Screen touches as well, so both at once pressed buttons twice) and
+ * hands them to the phone projection (Android Auto: MM_ProjectionService -> MM_GalService), which reads no Screen
+ * events: with Screen touches only, Android Auto ignored every tap. */
+extern int mq_open(const char *, int, ...); extern int mq_send(int, const char *, u32, u32);
+static void touch_to_hmi(s32 ty, s32 x, s32 y) {
+    static int q = -1; u8 m[40];
+    if (q < 0 && ty == 200) q = mq_open("/HMI_SERVICE", 0x81 /* O_WRONLY | O_NONBLOCK */);   /* HMI_AL creates it */
+    if (q < 0) return;
+    memset(m, 0, sizeof(m));
+    m[4] = x; m[5] = x >> 8; m[6] = y; m[7] = y >> 8;
+    m[12] = ty == 200 ? 4 : ty == 201 ? 8 : 2;
+    m[36] = x; m[37] = x >> 8; m[38] = y; m[39] = y >> 8;
+    mq_send(q, (const char *)m, sizeof(m), 16);
+}
 static void touch_poll(void) {
     wtab_t *t = wt(); const u32 *rep; u32 len, i, ev[64 * 4], n;
     if (!t || (t_polled++ & 1)) return;
@@ -343,7 +360,13 @@ static void touch_poll(void) {
         if (ty < 200 || ty > 202) continue;
         if (ty == 200 || t->cap_slot <= 0) t->cap_slot = topmost_at(t, x, y) + 1;
         slot = t->cap_slot - 1;
-        if (slot < 0) continue;
+        /* The SYNC HMI's window (and Android Auto under it) gets the stroke like on the car: only through the touch
+         * driver's queue. Sent both ways, HMI_AL and Screen each pressed the button and some stayed pressed. */
+        if (slot < 0 || (t->w[slot].id[0] == 'H' && t->w[slot].id[1] == 'M' && t->w[slot].id[2] == 'I' && t->w[slot].id[3] == '_')) {
+            touch_to_hmi(ty, x, y);
+            if (ty == 202) t->cap_slot = 0;
+            continue;
+        }
         q = &t->tev[t->tseq % NTEV];
         q->seq = ++t->tseq; q->pid = t->w[slot].pid; q->handle = t->w[slot].handle;
         q->type = 100 + (ty - 200);                    /* SCREEN_EVENT_MTOUCH_TOUCH / MOVE / RELEASE */

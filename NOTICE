@@ -14,6 +14,8 @@ Third-party parts
   library is not part of this repository.
 * web/vendor/xterm/ is xterm.js 6.0.0 with its fit add-on 0.11.0 (https://github.com/xtermjs/xterm.js, MIT
   license, see web/vendor/xterm/LICENSE), used by the Terminal page.
+* The Windows package includes the UsbDk installer (https://github.com/daynix/UsbDk, Red Hat, Apache-2.0 license,
+  app/drivers/UsbDk-LICENSE.txt), unchanged, for passing a phone to the unit. It is not part of this repository.
 * The optional AsBuilt field descriptions (config/apim_db.json) are not included; see README.md.
 
 Not included, not affiliated

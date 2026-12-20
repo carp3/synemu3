@@ -59,17 +59,21 @@ esac
 # clang's LTO tears apart the __try1 block that closes sockets (util/oslib-win32.c), so QEMU crashes when a connection
 # ends. Not tried on macOS.
 OPT=(); [[ $(uname -s) == Linux ]] && OPT=(-Doptimization=3 --enable-lto --disable-qom-cast-debug)
+# A phone on the host's USB (Android Auto) is passed to the unit with QEMU's usb-host, which needs libusb. Optional:
+# without it everything else works.
+USB=disabled; pkg-config --exists libusb-1.0 2>/dev/null && USB=enabled
 B=$WORK/build-$VER
 mkdir -p "$B"
 if [[ ! -f $B/build.ninja ]]; then
   (cd "$B" && "$SRC/configure" --target-list=arm-softmmu --without-default-features --enable-tcg --enable-fdt --enable-slirp \
      --enable-$AUDIO --audio-drv-list=$AUDIO \
-     --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
+     -Dlibusb=$USB --enable-tools ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} ${EXTRA_LDFLAGS[@]+"${EXTRA_LDFLAGS[@]}"} --disable-docs --disable-werror \
      --disable-guest-agent --disable-rust ${OPT[@]+"${OPT[@]}"})
 else
   # meson writes '#define X' (no value); with the Windows Python of MSYS2 its lines end in CRLF
   conf() { tr -d '\r' < "$B/config-host.h" | grep -iE "^#define $1( 1)?\$" >/dev/null; }
   conf CONFIG_SLIRP || "$B/pyvenv/bin/meson" configure "$B" -Dslirp=enabled
+  [[ $USB == disabled ]] || conf CONFIG_USB_LIBUSB || "$B/pyvenv/bin/meson" configure "$B" -Dlibusb=enabled
   conf "CONFIG_AUDIO_$AUDIO" || "$B/pyvenv/bin/meson" configure "$B" -D$AUDIO=enabled -Daudio_drv_list=$AUDIO
 fi
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)

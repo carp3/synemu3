@@ -153,8 +153,10 @@ if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice comm
 # Keep virtual timer delivery regular on Windows hosts where the IPC worker falls behind.
 # The gamepad needs a QEMU built from this checkout's patch (install.sh). It is not plugged at start: SYNC shows
 # "This USB device is not supported" for it. web/server.py plugs it while the Unit page drives it from the keyboard.
-pad_ok = b'synemu-pad' in subprocess.run([a.qemu, '-device', 'help'], capture_output=True).stdout
+dev_help = subprocess.run([a.qemu, '-device', 'help'], capture_output=True).stdout
+pad_ok = b'synemu-pad' in dev_help
 (out / 'pad_ok').write_text('1' if pad_ok else '0')
+(out / 'usbhost_ok').write_text('1' if b'"usb-host"' in dev_help else '0')   # phone passthrough (libusb build)
 accel = ['-accel', 'tcg,thread=multi']
 if features.paced(FEAT):
     # Lite gives the guest twice as many instructions per tick as the legacy Windows override.
