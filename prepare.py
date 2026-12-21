@@ -142,7 +142,7 @@ def build_raw(fw, pkg, force):
         f.write(struct.pack('<I', 0xdeadbeaf) + bytes(508))
         for kind, lba, n in parts[1:]:
             qnx6.make(f, lba * 512, n * 512)
-    tmp.rename(raw)
+    tmp.replace(raw)   # rename() fails on Windows when an earlier, failed prepare left raw
     return raw
 
 

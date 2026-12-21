@@ -156,7 +156,8 @@ Pick the lowest layer that is still simple, in this order:
   finishes a DMA read whose end the handler let pass (Wi-Fi silent until a restart; flood pings triggered it on
   Windows). Their bytes are not literals in the NRV2B stream: `tools/nrv2b_pack.py` re-packs the two blocks to their old
   length and the result must decode to exactly the intended image. The output equals the issue's own builder byte for
-  byte; the wait routine needs the exact driver image (same in AD and AE, `WIFI_IMG`).
+  byte; the wait routine needs the exact driver file (`WIFI_DRV`, the same in AD and AE). Check the file, not the whole
+  decoded second-ifs: that differs between AD and AE, and v0.8-rc2 refused AE for it.
 - Tried and dropped: reporting the sDMA end of an MMC3 transfer later in `omap5-wlan.c`. The driver switches a send's
   channel off right after starting it, so a late end landed on the next receive; and with that handled, the handler
   still let ends pass under load.

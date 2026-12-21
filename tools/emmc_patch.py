@@ -80,12 +80,12 @@ PATCHES = [
 #   did it within half a minute. wait_pulse jumps to a new routine over simulate_prob (548 bytes, no callers): it waits
 #   100 ms at a time; on a timeout, if a DMA read is waiting (g_drv+0x40 == 1) and its channel is no longer enabled, it
 #   counts that at g_drv+0x20 and finishes the transfer as the handler would have (sdiodrv_sdma_stop). Pulse code 1
-#   still runs the controller interrupt and unmasks it, as before. Addresses are fixed: only the driver image both
-#   supported firmwares carry (WIFI_IMG) gets it. Making the emulated sDMA report the end later did not help (tried).
+#   still runs the controller interrupt and unmasks it, as before. Addresses are fixed: only the driver file both
+#   supported firmwares carry (WIFI_DRV; the second-ifs images around it differ) gets it. Making the emulated sDMA report the end later did not help (tried).
 # These bytes are not literals in the stream, so the NRV2B blocks holding them are re-packed to exactly their old
 # length (tools/nrv2b_pack.py), and the result must decode to exactly the intended image.
-WIFI_IMG = '822dbcbeeff06c96b92d0b0c19ec3cfe2dda3416bd152cd1697a9afbaa0ff003'   # decoded second-ifs, AD and AE
-WIFI_D = 0x5efc                                             # image offset - driver file offset
+WIFI_D, WIFI_LEN = 0x5efc, 0xc4124                          # devnp-ti18xx_omap5.so in the decoded second-ifs
+WIFI_DRV = '15ff67402cafd36b8f8d8647eb095e56971a134e361ba17424ba5ea53a007986'   # its SHA-256, AD and AE
 # driver file offsets: simulate_prob, wait_pulse, sdiodrv_sdio_irq, sdiodrv_sdma_stop, InterruptUnmask PLT, GOT
 CAVE, WAIT, IRQ, STOP, UNMASK, GOT = 0x988b4, 0x96d98, 0x965d8, 0x965a8, 0x14474, 0xc2fb4
 
@@ -151,8 +151,8 @@ def wifi_driver(vol, m):
         i += len(before) // 2
         want[i:i + 4] = bytes.fromhex(new)
     import hashlib
-    if hashlib.sha256(img).hexdigest() != WIFI_IMG:
-        sys.exit('wifi driver: not the driver image of NU5T-14G381-AD/-AE (unsupported firmware?)')
+    if not hashlib.sha256(img[WIFI_D:WIFI_D + WIFI_LEN]).hexdigest() == WIFI_DRV:
+        sys.exit('wifi driver: not the driver of NU5T-14G381-AD/-AE (unsupported firmware?)')
     r = wifi_wait_routine()
     want[CAVE + WIFI_D:CAVE + WIFI_D + len(r)] = r                    # the new routine over simulate_prob
     struct.pack_into('<I', want, WAIT + WIFI_D, 0xea000000 | ((CAVE - WAIT - 8) >> 2 & 0xffffff))   # wait_pulse: b
