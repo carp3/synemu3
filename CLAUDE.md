@@ -260,6 +260,14 @@ Pick the lowest layer that is still simple, in this order:
 - System calls, aborts and exception returns don't take QEMU's global lock (`arm_cpu_do_interrupt_nobql()` in
   `target/arm/helper.c`); this holds only while the PMU has no per-EL filters, which is checked each time. Changing
   the interrupt masks (`cpsid`, `cpsie`) does not recompute the CPU's translation flags.
+- QNX changes address space about 10,000 times a second, with two CONTEXTIDR writes and a TLBIASID each time. QEMU
+  has no ASIDs in its TLB and emptied it on every one. `tlb_ctx_switch()` (`accel/tcg/cputlb.c`) keeps one TLB and
+  one jump cache per ASID instead; flushes that arrive meanwhile are applied when it comes back.
+  `arm_tlb_asid_contexts()` limits this to a CPU like ours (ARMv7, no EL2/EL3, short descriptors). TLBIMVAIS (2,000
+  to 3,000 a second) no longer stops both CPUs: `tlbi_wait_others()` waits for what the exclusive section guaranteed. It
+  relies on `exit_request` being cleared only in `qemu_process_cpu_events()`: check that again when updating QEMU.
+  Together a fifth less time to the HMI, and a quarter less CPU time while the screens are used. How long a screen
+  takes to settle after a tap (about 1 s) did not change; what limits that is not known.
 - To compare builds, start the same copy of `out/state.qcow2` several times, in turns, on an otherwise idle PC, and
   take the time to `eglSwapBuffers 3` in `glhost.log`. Single starts differ by 10%.
 
@@ -318,9 +326,11 @@ Pick the lowest layer that is still simple, in this order:
   the PC that needs more than the 2 emulated CPUs can get, so the guest never goes idle: priority-10 programs starve
   (`RCN_DiagnosticsAgent`), `NAV_LocationService` piles up hundreds of threads waiting for it (clears by itself), and
   everything looks 25-35x slower in `pidin times`. The PC's hard disk is not the cause (about 1 % busy). Halving that
-  fixed load would be the lever; not investigated further. Profiles show the same hot functions on both hosts (BQL
+  fixed load would be the lever. Profiles show the same hot functions on both hosts (BQL
   waits about 15 %). Each QNX context switch writes CONTEXTIDR twice and does a TLBIASID: in QEMU three full TLB
   flushes plus a jump-cache wipe, about 24,000 flushes a second, roughly 30 % of vCPU time.
+  Since then the TLB is kept per ASID ("Speed (TCG)" above): the two CPUs of an idle unit went from 148 % to 118 % of a
+  host CPU on an Ubuntu PC. Not measured on this Windows PC.
 - QEMU must end by its own `quit` (or SIGTERM on macOS): killed, it loses qcow2 metadata it holds in memory, and the unit
   finds "Corrupted file system" at the next start. The monitor serves one client at a time, so a tool that keeps it open
   blocks the power-off. `synemu.py` `quit_qemu()` tries for 20 s before it kills.

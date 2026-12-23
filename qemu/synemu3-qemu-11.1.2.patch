@@ -2724,7 +2724,21 @@
 +}
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
-@@ -1373,6 +1373,57 @@
+@@ -399,7 +399,12 @@
+          * format) this register includes the ASID, so do a TLB flush.
+          * For PMSA it is purely a process ID and no action is needed.
+          */
+-        tlb_flush(CPU(cpu));
++        if (arm_tlb_asid_contexts(env)) {
++            tlb_ctx_switch(CPU(cpu), ARM_TLB_ASID_IDXMAP,
++                           raw_read(env, ri) & 0xff, value & 0xff);
++        } else {
++            tlb_flush(CPU(cpu));
++        }
+     }
+     raw_write(env, ri, value);
+ }
+@@ -1373,6 +1378,57 @@
      gicv5_update_ppi_state(env, timeridx_to_ppi[timeridx], level);
  }
  
@@ -2782,7 +2796,7 @@
  static void gt_update_irq(ARMCPU *cpu, int timeridx)
  {
      CPUARMState *env = &cpu->env;
-@@ -1391,6 +1442,10 @@
+@@ -1391,6 +1447,10 @@
          irqstate = 0;
      }
  
@@ -2793,7 +2807,7 @@
      /*
       * We update both the GICv5 PPI and the external-GIC irq line
       * (whichever of the two mechanisms is unused will do nothing)
-@@ -1545,7 +1600,9 @@
+@@ -1545,7 +1605,9 @@
           * set the timer for as far in the future as possible. When the
           * timer expires we will reset the timer for any remaining period.
           */
@@ -2804,7 +2818,7 @@
              timer_mod_ns(cpu->gt_timer[timeridx], INT64_MAX);
          } else {
              timer_mod(cpu->gt_timer[timeridx], nexttick);
-@@ -1586,6 +1643,7 @@
+@@ -1586,6 +1648,7 @@
  {
      trace_arm_gt_cval_write(timeridx, value);
      env->cp15.c14_timer[timeridx].cval = value;
@@ -2812,7 +2826,7 @@
      gt_recalc_timer(env_archcpu(env), timeridx);
  }
  
-@@ -9609,6 +9667,80 @@
+@@ -9609,6 +9672,80 @@
  #endif
  
  /*
@@ -3211,17 +3225,51 @@
      .adjust_watchpoint_address = arm_adjust_watchpoint_address,
 --- a/target/arm/internals.h
 +++ b/target/arm/internals.h
-@@ -1065,6 +1065,10 @@
+@@ -1064,6 +1064,35 @@
+                                    MemTxResult response, uintptr_t retaddr);
  #endif
  
- /* Call any registered EL change hooks */
++/*
++ * synemu3: MMU indexes whose entries belong to the address space named by the
++ * ASID. The four physical ones (S, NS, Root, Realm: used by page table walks)
++ * do not.
++ */
++#define ARM_TLB_ASID_IDXMAP \
++    (~((MMUIdxMap)0xf << arm_to_core_mmu_idx(ARMMMUIdx_Phys_S)))
++
++/*
++ * synemu3: true if CONTEXTIDR.ASID alone names the address space: an AArch32
++ * CPU without EL2 and EL3 that uses short descriptors. Then the softmmu TLB
++ * is kept per ASID (tlb_ctx_switch) instead of being flushed when the ASID
++ * changes. TTBCR, SCTLR and DACR writes flush everything, as before, and
++ * a TTBR0 write flushes nothing, as before.
++ */
++static inline bool arm_tlb_asid_contexts(CPUARMState *env)
++{
++    return arm_feature(env, ARM_FEATURE_V7) &&
++           !arm_feature(env, ARM_FEATURE_AARCH64) &&
++           !arm_feature(env, ARM_FEATURE_EL2) &&
++           !arm_feature(env, ARM_FEATURE_EL3) &&
++           !arm_feature(env, ARM_FEATURE_PMSA) &&
++           !extended_addresses_enabled(env);
++}
++
 +/* synemu3: true if the EL change hooks have nothing to do (helper.c) */
 +bool arm_el_change_hooks_idle(CPUARMState *env);
 +bool arm_cpu_do_interrupt_nobql(CPUState *cs);
 +
+ /* Call any registered EL change hooks */
  static inline void arm_call_pre_el_change_hook(ARMCPU *cpu)
  {
-     ARMELChangeHook *hook, *next;
+@@ -1516,6 +1545,8 @@
+ typedef struct GetPhysAddrResult {
+     CPUTLBEntryFull f;
+     ARMCacheAttrs cacheattrs;
++    /* synemu3: the mapping is global (nG clear), set for short descriptors */
++    bool global;
+     /*
+      * For ARMMMUIdx_Stage2*, the protection installed into f.prot
+      * is the result for AccessType_TTW, i.e. the page table walk itself.
 --- a/target/arm/tcg/op_helper.c
 +++ b/target/arm/tcg/op_helper.c
 @@ -787,18 +787,26 @@
@@ -3592,3 +3640,671 @@
      atexit(os_undo_timer_resolution);
  }
  
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -43,6 +43,8 @@
+ #include "qemu/atomic.h"
+ #include "qemu/atomic128.h"
+ #include "tb-internal.h"
++#include "tb-context.h"
++#include "tb-jmp-cache.h"
+ #include "trace.h"
+ #include "tb-hash.h"
+ #include "tlb-bounds.h"
+@@ -162,6 +164,74 @@
+     }
+ }
+ 
++/*
++ * synemu3: address space contexts.
++ *
++ * A guest that tags its TLB with an ASID changes address space thousands of
++ * times a second. Flushing on each change makes every process fill its TLB
++ * and its jump cache again. tlb_ctx_switch() parks both under the number of
++ * the address space that is left and brings back those of the one entered.
++ *
++ * What happens to this CPU's TLB while a context is parked is only counted,
++ * and applied when the context comes back:
++ *  - a flush of whole MMU indexes or of a range drops every parked context;
++ *  - flushed pages go to a short log and are flushed again from the context;
++ *    a context that missed more pages than the log holds is dropped;
++ *  - after tlb_reset_dirty() its writable entries are made TLB_NOTDIRTY;
++ *  - after tb_flush() its jump cache is cleared. Invalidated TBs need
++ *    nothing: tb_lookup() never returns one, and they stay allocated until
++ *    tb_flush().
++ * All of it is touched by the owning vCPU thread only, except dirty_*,
++ * which tlb_c.lock protects.
++ */
++#define TLB_CTX_MAX     256
++#define TLB_CTX_PAGES   32
++#define TLB_CTX_PEND    8
++
++typedef struct CPUTLBCtx {
++    CPUTLBDesc d[NB_MMU_MODES];
++    CPUTLBDescFast f[NB_MMU_MODES];
++    MMUIdxMap alloc;            /* d[] and f[] own tables */
++    MMUIdxMap dirty;            /* ... which hold entries */
++    CPUJumpCache *jc;
++    /* Pages flushed from this context alone while it was parked */
++    vaddr pend[TLB_CTX_PEND];
++    unsigned npend;
++    /* Values of the counters below when the context was parked */
++    uint64_t gen;
++    uint64_t page_seq;
++    uint64_t dirty_seq;
++    unsigned tb_flush_count;
++} CPUTLBCtx;
++
++typedef struct CPUTLBCtxs {
++    CPUTLBCtx *ctx[TLB_CTX_MAX];
++    uint64_t gen;               /* never 0: a context with gen 0 is dropped */
++    uint64_t page_seq;
++    uint64_t dirty_seq;
++    uintptr_t dirty_start;      /* the last tlb_reset_dirty() */
++    uintptr_t dirty_length;
++    vaddr pages[TLB_CTX_PAGES]; /* flushed from all contexts */
++} CPUTLBCtxs;
++
++static inline void tlb_ctx_drop_all(CPUState *cpu)
++{
++    CPUTLBCtxs *s = cpu->neg.tlb.c.ctxs;
++
++    if (s) {
++        s->gen++;
++    }
++}
++
++static inline void tlb_ctx_log_page(CPUState *cpu, vaddr addr)
++{
++    CPUTLBCtxs *s = cpu->neg.tlb.c.ctxs;
++
++    if (s) {
++        s->pages[s->page_seq++ % TLB_CTX_PAGES] = addr;
++    }
++}
++
+ /**
+  * tlb_mmu_resize_locked() - perform TLB resize bookkeeping; resize if necessary
+  * @desc: The CPUTLBDesc portion of the TLB
+@@ -336,6 +406,7 @@
+ 
+ void tlb_destroy(CPUState *cpu)
+ {
++    CPUTLBCtxs *s = cpu->neg.tlb.c.ctxs;
+     int i;
+ 
+     qemu_spin_destroy(&cpu->neg.tlb.c.lock);
+@@ -346,6 +417,19 @@
+         g_free(fast->table);
+         g_free(desc->fulltlb);
+     }
++    for (i = 0; s && i < TLB_CTX_MAX; i++) {
++        CPUTLBCtx *x = s->ctx[i];
++
++        for (MMUIdxMap work = x ? x->alloc : 0; work; work &= work - 1) {
++            g_free(x->f[ctz32(work)].table);
++            g_free(x->d[ctz32(work)].fulltlb);
++        }
++        if (x) {
++            g_free(x->jc);
++            g_free(x);
++        }
++    }
++    g_free(s);
+ }
+ 
+ /* flush_all_helper: run fn across all cpus
+@@ -367,14 +451,12 @@
+     }
+ }
+ 
+-static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
++/* Flush the TLB in use; parked address space contexts keep their entries. */
++static void tlb_flush_live_by_mmuidx(CPUState *cpu, MMUIdxMap asked)
+ {
+-    MMUIdxMap asked = data.host_int;
+     MMUIdxMap all_dirty, work, to_clean;
+     int64_t now = get_clock_realtime();
+ 
+-    assert_cpu_is_self(cpu);
+-
+     tlb_debug("mmu_idx:0x%04" PRIx16 "\n", asked);
+ 
+     qemu_spin_lock(&cpu->neg.tlb.c.lock);
+@@ -407,6 +489,13 @@
+     }
+ }
+ 
++static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
++{
++    assert_cpu_is_self(cpu);
++    tlb_ctx_drop_all(cpu);
++    tlb_flush_live_by_mmuidx(cpu, data.host_int);
++}
++
+ void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
+ {
+     tlb_debug("mmu_idx: 0x%" PRIx16 "\n", idxmap);
+@@ -528,9 +617,8 @@
+  * Helper for tlb_flush_page_by_mmuidx and friends, flush one page
+  * at @addr from the tlbs indicated by @idxmap from @cpu.
+  */
+-static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
+-                                             vaddr addr,
+-                                             MMUIdxMap idxmap)
++static void tlb_flush_live_page_by_mmuidx(CPUState *cpu, vaddr addr,
++                                          MMUIdxMap idxmap)
+ {
+     int mmu_idx;
+ 
+@@ -554,6 +642,14 @@
+     tb_jmp_cache_clear_page(cpu, addr);
+ }
+ 
++static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
++                                             vaddr addr,
++                                             MMUIdxMap idxmap)
++{
++    tlb_flush_live_page_by_mmuidx(cpu, addr, idxmap);
++    tlb_ctx_log_page(cpu, addr);
++}
++
+ /**
+  * tlb_flush_page_by_mmuidx_async_1:
+  * @cpu: cpu on which to flush
+@@ -735,6 +831,7 @@
+         }
+     }
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++    tlb_ctx_drop_all(cpu);
+ 
+     /*
+      * If the length is larger than the jump cache size, then it will take
+@@ -916,12 +1013,15 @@
+  * We must take tlb_c.lock to avoid racing with another vCPU update. The only
+  * thing actually updated is the target TLB entry ->addr_write flags.
+  */
+-void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
++static void tlb_reset_dirty_locked(CPUState *cpu, MMUIdxMap idxmap,
++                                   uintptr_t start, uintptr_t length)
+ {
+     int mmu_idx;
+ 
+-    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
++        if (!((idxmap >> mmu_idx) & 1)) {
++            continue;
++        }
+         CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+         CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+         unsigned int n = tlb_n_entries(fast);
+@@ -937,9 +1037,194 @@
+                                          start, length);
+         }
+     }
++}
++
++void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
++{
++    CPUTLBCtxs *s;
++
++    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    tlb_reset_dirty_locked(cpu, ALL_MMUIDX_BITS, start, length);
++    s = cpu->neg.tlb.c.ctxs;
++    if (s) {
++        s->dirty_seq++;
++        s->dirty_start = start;
++        s->dirty_length = length;
++    }
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+ }
+ 
++/* Flush the parked tables of @x. Called with tlb_c.lock held. */
++static void tlb_ctx_empty_locked(CPUTLBCtx *x, int64_t now)
++{
++    for (MMUIdxMap work = x->dirty; work; work &= work - 1) {
++        int i = ctz32(work);
++
++        tlb_mmu_resize_locked(&x->d[i], &x->f[i], now);
++        tlb_mmu_flush_locked(&x->d[i], &x->f[i]);
++    }
++    x->dirty = 0;
++}
++
++/* Exchange the tables of one MMU index. Called with tlb_c.lock held. */
++static void tlb_ctx_swap_locked(CPUState *cpu, CPUTLBCtx *x, int mmu_idx)
++{
++    CPUTLBDesc *d = &cpu->neg.tlb.d[mmu_idx], td = *d;
++    CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx), tf = *f;
++
++    *d = x->d[mmu_idx];
++    *f = x->f[mmu_idx];
++    x->d[mmu_idx] = td;
++    x->f[mmu_idx] = tf;
++}
++
++void tlb_ctx_switch(CPUState *cpu, MMUIdxMap idxmap, unsigned old,
++                    unsigned new)
++{
++    CPUTLBCommon *c = &cpu->neg.tlb.c;
++    CPUTLBCtxs *s = c->ctxs;
++    unsigned tb_flush_count = qatomic_read(&tb_ctx.tb_flush_count);
++    int64_t now = get_clock_realtime();
++    CPUTLBCtx *o, *n;
++    CPUJumpCache *jc;
++    MMUIdxMap work, live;
++    vaddr pages[TLB_CTX_PAGES + TLB_CTX_PEND];
++    unsigned npages = 0;
++    bool valid;
++
++    assert_cpu_is_self(cpu);
++    old %= TLB_CTX_MAX;
++    new %= TLB_CTX_MAX;
++    if (old == new) {
++        return;
++    }
++    if (!s) {
++        s = g_new0(CPUTLBCtxs, 1);
++        s->gen = 1;
++    }
++    if (!s->ctx[old]) {
++        s->ctx[old] = g_new0(CPUTLBCtx, 1);
++    }
++    if (!s->ctx[new]) {
++        s->ctx[new] = g_new0(CPUTLBCtx, 1);
++    }
++    o = s->ctx[old];
++    n = s->ctx[new];
++
++    qemu_spin_lock(&c->lock);
++    c->ctxs = s;
++    valid = n->gen == s->gen && s->page_seq - n->page_seq <= TLB_CTX_PAGES;
++    if (!valid) {
++        tlb_ctx_empty_locked(n, now);
++    }
++    /*
++     * @old has parked entries only if the guest's register changed without
++     * a call (reset, loadvm, both of which flush): the live ones replace them.
++     */
++    tlb_ctx_empty_locked(o, now);
++
++    /* The live tables go to @old, its empty ones come here ... */
++    live = c->dirty & idxmap;
++    for (work = live; work; work &= work - 1) {
++        int i = ctz32(work);
++
++        if (!((o->alloc >> i) & 1)) {
++            tlb_mmu_init(&o->d[i], &o->f[i], now);
++            o->alloc |= 1u << i;
++        }
++        tlb_ctx_swap_locked(cpu, o, i);
++    }
++    o->dirty = live;
++    o->npend = 0;
++    o->gen = s->gen;
++    o->page_seq = s->page_seq;
++    o->dirty_seq = s->dirty_seq;
++    o->tb_flush_count = tb_flush_count;
++
++    /* ... and make room for the tables of @new. */
++    live = n->dirty;
++    for (work = live; work; work &= work - 1) {
++        tlb_ctx_swap_locked(cpu, n, ctz32(work));
++    }
++    n->dirty = 0;
++    c->dirty = (c->dirty & ~idxmap) | live;
++
++    if (valid) {
++        /* The pages flushed while it was parked */
++        for (uint64_t k = n->page_seq; k != s->page_seq; k++) {
++            pages[npages++] = s->pages[k % TLB_CTX_PAGES];
++        }
++        memcpy(pages + npages, n->pend, n->npend * sizeof(vaddr));
++        npages += n->npend;
++        for (unsigned k = 0; k < npages; k++) {
++            for (work = live; work; work &= work - 1) {
++                tlb_flush_page_locked(cpu, ctz32(work), pages[k]);
++            }
++        }
++        if (n->dirty_seq != s->dirty_seq) {
++            /* One range is applied as it is, more make all pages not dirty */
++            bool one = n->dirty_seq + 1 == s->dirty_seq;
++
++            tlb_reset_dirty_locked(cpu, live, one ? s->dirty_start : 0,
++                                   one ? s->dirty_length : UINTPTR_MAX);
++        }
++    }
++    qemu_spin_unlock(&c->lock);
++
++    jc = n->jc;
++    n->jc = NULL;
++    if (!jc) {
++        jc = g_new0(CPUJumpCache, 1);
++    } else if (!valid || n->tb_flush_count != tb_flush_count) {
++        memset(jc->array, 0, sizeof(jc->array));
++    }
++    if (o->jc) {
++        /* Left over like the tables above; another thread may be clearing it */
++        g_free_rcu(o->jc, rcu);
++    }
++    o->jc = cpu->tb_jmp_cache;
++    qatomic_set(&cpu->tb_jmp_cache, jc);
++    for (unsigned k = 0; k < npages; k++) {
++        tb_jmp_cache_clear_page(cpu, pages[k] - TARGET_PAGE_SIZE);
++        tb_jmp_cache_clear_page(cpu, pages[k]);
++    }
++}
++
++void tlb_ctx_flush(CPUState *cpu, MMUIdxMap idxmap, unsigned ctx, bool live)
++{
++    CPUTLBCtxs *s = cpu->neg.tlb.c.ctxs;
++
++    assert_cpu_is_self(cpu);
++    ctx %= TLB_CTX_MAX;
++    if (s && s->ctx[ctx]) {
++        s->ctx[ctx]->gen = 0;
++    }
++    if (live) {
++        tlb_flush_live_by_mmuidx(cpu, idxmap);
++    }
++}
++
++void tlb_ctx_flush_page(CPUState *cpu, MMUIdxMap idxmap, vaddr addr,
++                        unsigned ctx, bool live)
++{
++    CPUTLBCtxs *s = cpu->neg.tlb.c.ctxs;
++    CPUTLBCtx *x;
++
++    assert_cpu_is_self(cpu);
++    ctx %= TLB_CTX_MAX;
++    x = s ? s->ctx[ctx] : NULL;
++    if (x && x->gen == s->gen) {
++        if (x->npend < TLB_CTX_PEND) {
++            x->pend[x->npend++] = addr;
++        } else {
++            x->gen = 0;
++        }
++    }
++    if (live) {
++        tlb_flush_live_page_by_mmuidx(cpu, addr, idxmap);
++    }
++}
++
+ /* Called with tlb_c.lock held */
+ static inline void tlb_set_dirty1_locked(CPUTLBEntry *tlb_entry,
+                                          vaddr addr)
+--- a/include/exec/cputlb.h
++++ b/include/exec/cputlb.h
+@@ -165,6 +165,45 @@
+                                               MMUIdxMap idxmap);
+ 
+ /**
++ * tlb_ctx_switch:
++ * @cpu: CPU that changes its address space (the calling CPU)
++ * @idxmap: bitmap of MMU indexes whose entries belong to an address space;
++ *          must be the same in every call
++ * @old: number of the address space it leaves
++ * @new: number of the address space it enters
++ *
++ * synemu3: instead of flushing, keep the TLB entries of @idxmap and the jump
++ * cache for the next time @old is entered, and bring back those of @new.
++ * Every flush of @cpu still reaches the kept entries.
++ */
++void tlb_ctx_switch(CPUState *cpu, MMUIdxMap idxmap, unsigned old,
++                    unsigned new);
++
++/**
++ * tlb_ctx_flush:
++ * @cpu: CPU whose TLB should be flushed (the calling CPU)
++ * @idxmap: as for tlb_ctx_switch
++ * @ctx: number of the address space
++ * @live: true if @cpu is in @ctx now
++ *
++ * Flush the entries of one address space only.
++ */
++void tlb_ctx_flush(CPUState *cpu, MMUIdxMap idxmap, unsigned ctx, bool live);
++
++/**
++ * tlb_ctx_flush_page:
++ * @cpu: CPU whose TLB should be flushed (the calling CPU)
++ * @idxmap: as for tlb_ctx_switch
++ * @addr: virtual address of page to be flushed
++ * @ctx: number of the address space
++ * @live: true if @cpu is in @ctx now
++ *
++ * Flush one page from the entries of one address space only.
++ */
++void tlb_ctx_flush_page(CPUState *cpu, MMUIdxMap idxmap, vaddr addr,
++                        unsigned ctx, bool live);
++
++/**
+  * tlb_flush_by_mmuidx:
+  * @cpu: CPU whose TLB should be flushed
+  * @wait: If true ensure synchronisation by exiting the cpu_loop
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -316,6 +316,8 @@
+     size_t full_flush_count;
+     size_t part_flush_count;
+     size_t elide_flush_count;
++    /* synemu3: parked address space contexts (cputlb.c), NULL if not used */
++    struct CPUTLBCtxs *ctxs;
+ } CPUTLBCommon;
+ 
+ /*
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -764,6 +764,17 @@
+     ARMHaltReason halt_reason;
+ 
+     /*
++     * synemu3: ASIDs under which this CPU's TLB may have got non-global
++     * entries since the last TLBIASID for them (see arm_tlb_asid_contexts)
++     */
++    uint32_t tlb_asid_ng[8];
++    /*
++     * synemu3: this CPU's TLB got global entries only for the topmost
++     * tlb_global_top bytes of the 32-bit address space since the last TLBIALL
++     */
++    uint64_t tlb_global_top;
++
++    /*
+      * The event register is shared by all ARM profiles (A/R/M),
+      * so it is stored in the top-level CPU state.
+      */
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -1330,6 +1330,7 @@
+         xn = desc & (1 << 4);
+         pxn = desc & 1;
+         ns = extract32(desc, 19, 1);
++        result->global = !extract32(desc, 17, 1);
+     } else {
+         if (cpu_isar_feature(aa32_pxn, cpu)) {
+             pxn = (desc >> 2) & 1;
+@@ -1345,6 +1346,7 @@
+             goto do_fault;
+         }
+         ap = ((desc >> 4) & 3) | ((desc >> 7) & 4);
++        result->global = !extract32(desc, 11, 1);
+         switch (desc & 3) {
+         case 0: /* Page translation fault.  */
+             fi->type = ARMFault_Translation;
+--- a/target/arm/tcg/tlb_helper.c
++++ b/target/arm/tcg/tlb_helper.c
+@@ -10,6 +10,7 @@
+ #include "helper.h"
+ #include "accel/tcg/cpu-loop.h"
+ #include "internals.h"
++#include "exec/target_page.h"
+ #include "cpu-features.h"
+ #include "hw/intc/armv7m_nvic.h"
+ 
+@@ -392,6 +393,22 @@
+         res.f.extra.arm.pte_attrs = res.cacheattrs.attrs;
+         res.f.extra.arm.shareability = res.cacheattrs.shareability;
+         *out = res.f;
++        /* synemu3: what TLBIASID and TLBIMVA have to look for */
++        if (arm_tlb_asid_contexts(&cpu->env) &&
++            ((ARM_TLB_ASID_IDXMAP >> mmu_idx) & 1)) {
++            if (res.global) {
++                /* From the start of a large page: TLBIMVA may name any part */
++                int bits = MAX(res.f.lg_page_size, TARGET_PAGE_BITS);
++                uint64_t top = (1ull << 32) -
++                               ((uint32_t)address & -(1u << MIN(bits, 31)));
++
++                cpu->env.tlb_global_top = MAX(cpu->env.tlb_global_top, top);
++            } else {
++                unsigned asid = cpu->env.cp15.contextidr_el[1] & 0xff;
++
++                cpu->env.tlb_asid_ng[asid / 32] |= 1u << (asid % 32);
++            }
++        }
+         return true;
+     }
+     if (probe) {
+--- a/target/arm/tcg/tlb-insns.c
++++ b/target/arm/tcg/tlb-insns.c
+@@ -7,6 +7,7 @@
+  */
+ #include "qemu/osdep.h"
+ #include "qemu/log.h"
++#include "qemu/processor.h"
+ #include "exec/cputlb.h"
+ #include "exec/target_page.h"
+ #include "cpu.h"
+@@ -46,6 +47,70 @@
+     return CP_ACCESS_OK;
+ }
+ 
++/*
++ * synemu3: TLBIMVA on one CPU: the page of the ASID in @value, and global
++ * entries for it. Only if this CPU can have a global entry there, the
++ * contexts of the other ASIDs lose the page too.
++ */
++static void tlbimva_asid(CPUState *cs, uint32_t value)
++{
++    CPUARMState *env = cpu_env(cs);
++    uint32_t page = value & TARGET_PAGE_MASK;
++    unsigned asid = value & 0xff;
++
++    if (arm_tlb_asid_contexts(env) &&
++        (uint64_t)page + env->tlb_global_top < (1ull << 32)) {
++        tlb_ctx_flush_page(cs, ARM_TLB_ASID_IDXMAP, page, asid,
++                           asid == (env->cp15.contextidr_el[1] & 0xff));
++    } else {
++        tlb_flush_page(cs, page);
++    }
++}
++
++static void tlbimva_asid_work(CPUState *cs, run_on_cpu_data data)
++{
++    tlbimva_asid(cs, data.host_int);
++}
++
++static void tlbi_nop_work(CPUState *cs, run_on_cpu_data data)
++{
++}
++
++/*
++ * synemu3: the calling CPU has queued a flush on the other CPUs, which
++ * kicked them, and has done its own. The *_all_cpus_synced() functions now
++ * run "safe work" on the calling CPU: an exclusive section, which starts
++ * when every other CPU has been outside its execution loop; from there a
++ * CPU runs its queued flush before the next TB. QNX sends 2000 page flushes
++ * a second this way, and each one stopped both CPUs.
++ * Wait for the same event without the section: the other CPU is not running,
++ * or it has cleared the exit request of the kick, which is done only outside
++ * the loop, just before the queued work is run. If that takes long (its
++ * thread is not scheduled, or waits for a lock) or this CPU is asked to
++ * leave its loop too (the other one may be waiting here for it), fall back
++ * to the exclusive section.
++ */
++static void tlbi_wait_others(CPUState *cs)
++{
++    CPUState *other;
++    int spins = 0;
++
++    smp_mb();
++    CPU_FOREACH(other) {
++        if (other == cs) {
++            continue;
++        }
++        while (qatomic_read(&other->running) &&
++               qatomic_load_acquire(&other->exit_request)) {
++            if (qatomic_read(&cs->exit_request) || ++spins > 1000) {
++                async_safe_run_on_cpu(cs, tlbi_nop_work, RUN_ON_CPU_NULL);
++                return;
++            }
++            cpu_relax();
++        }
++    }
++}
++
+ /* IS variants of TLB operations must affect all cores */
+ static void tlbiall_is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                              uint64_t value)
+@@ -68,6 +133,19 @@
+ {
+     CPUState *cs = env_cpu(env);
+ 
++    if (arm_tlb_asid_contexts(env)) {
++        CPUState *other;
++
++        CPU_FOREACH(other) {
++            if (other != cs) {
++                async_run_on_cpu(other, tlbimva_asid_work,
++                                 RUN_ON_CPU_HOST_INT(value));
++            }
++        }
++        tlbimva_asid(cs, value);
++        tlbi_wait_others(cs);
++        return;
++    }
+     tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
+ }
+ 
+@@ -99,6 +177,8 @@
+         tlb_flush_all_cpus_synced(cs);
+     } else {
+         tlb_flush(cs);
++        /* synemu3: no context of this CPU has an entry now */
++        env->tlb_global_top = 0;
+     }
+ }
+ 
+@@ -108,11 +188,10 @@
+     /* Invalidate single TLB entry by MVA and ASID (TLBIMVA) */
+     CPUState *cs = env_cpu(env);
+ 
+-    value &= TARGET_PAGE_MASK;
+     if (tlb_force_broadcast(env)) {
+-        tlb_flush_page_all_cpus_synced(cs, value);
++        tlb_flush_page_all_cpus_synced(cs, value & TARGET_PAGE_MASK);
+     } else {
+-        tlb_flush_page(cs, value);
++        tlbimva_asid(cs, value);
+     }
+ }
+ 
+@@ -124,6 +203,20 @@
+ 
+     if (tlb_force_broadcast(env)) {
+         tlb_flush_all_cpus_synced(cs);
++    } else if (arm_tlb_asid_contexts(env)) {
++        /*
++         * synemu3: only that ASID's context, and only if it can hold
++         * entries this must remove: global ones may stay. QNX runs its
++         * address space switch under ASID 0, where it touches kernel
++         * mappings only, and ends it with TLBIASID 0.
++         */
++        unsigned asid = value & 0xff;
++
++        if (env->tlb_asid_ng[asid / 32] & (1u << (asid % 32))) {
++            env->tlb_asid_ng[asid / 32] &= ~(1u << (asid % 32));
++            tlb_ctx_flush(cs, ARM_TLB_ASID_IDXMAP, asid,
++                          asid == (env->cp15.contextidr_el[1] & 0xff));
++        }
+     } else {
+         tlb_flush(cs);
+     }
