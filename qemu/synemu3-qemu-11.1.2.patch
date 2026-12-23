@@ -1338,7 +1338,7 @@
 +type_init(omap5_uevm_register)
 --- a/hw/arm/omap5-wlan.c
 +++ b/hw/arm/omap5-wlan.c
-@@ -0,0 +1,674 @@
+@@ -0,0 +1,682 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1866,6 +1866,7 @@
 +
 +bool omap5_audio_dma_ccr(int c, bool enable);
 +void omap5_audio_dma_ack(int c);
++bool omap5_audio_dma_pending(int c);
 +uint32_t *omap5_sdma_channel(int c);
 +void omap5_sdma_raise(int c, uint32_t csr);
 +
@@ -1980,6 +1981,13 @@
 +    switch (off) {
 +    case 0x08: case 0x0c: case 0x10: case 0x14:
 +        s->irqstatus[(off - 0x08) / 4] &= ~v;
++        /* The driver clears CSR first, this bit after it. A fragment of sound that ended in between has set both again;
++         * without its bit the driver never sees it, never acknowledges it, and the stream stands still for good. */
++        for (int c = 0; c < SDMA_NCH; c++) {
++            if ((v & (1u << c)) && (s->ch[c][CSR] & s->ch[c][CICR]) && omap5_audio_dma_pending(c)) {
++                s->irqstatus[(off - 0x08) / 4] |= 1u << c;
++            }
++        }
 +        break;
 +    case 0x18: case 0x1c: case 0x20: case 0x24:
 +        s->irqenable[(off - 0x18) / 4] = v;
@@ -2293,7 +2301,7 @@
  };
 --- a/hw/arm/omap5-audio.c
 +++ b/hw/arm/omap5-audio.c
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,417 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -2340,6 +2348,7 @@
 +uint32_t omap5_regs_peek(hwaddr addr);
 +bool omap5_audio_dma_ccr(int c, bool enable);
 +void omap5_audio_dma_ack(int c);
++bool omap5_audio_dma_pending(int c);
 +void omap5_audio_init(void);
 +
 +typedef struct McbspStream {
@@ -2358,7 +2367,7 @@
 +    uint32_t frame_bytes, nframes;
 +    uint32_t frame, offset;         /* fragment in progress, bytes of it done */
 +    bool wait_ack;                  /* a fragment ended; the driver has not acknowledged its interrupt yet */
-+    uint64_t bytes;
++    uint64_t bytes, kept;           /* kept: interrupts that would have been lost (omap5_audio_dma_pending) */
 +} McbspStream;
 +
 +static McbspStream streams[MCBSP_NPORT][2];
@@ -2472,7 +2481,7 @@
 +            qemu_log(", %" PRIu64 " fragments with silence, %" PRIu64 " bytes of input lost, %" PRIu64
 +                     " interrupts repeated", s->silent, s->lost, s->again);
 +        }
-+        qemu_log("\n");
++        qemu_log(", %" PRIu64 " interrupts kept\n", s->kept);
 +    }
 +    s->ch = -1;
 +    if (s->timer) {
@@ -2651,6 +2660,21 @@
 +        stream_start(s, c);
 +    }
 +    return true;
++}
++
++/* Has a fragment of this channel ended whose interrupt the driver has not acknowledged? Asked when the driver clears the
++ * channel's IRQSTATUS bit. */
++bool omap5_audio_dma_pending(int c)
++{
++    for (int i = 0; i < MCBSP_NPORT; i++) {
++        for (int d = 0; d < 2; d++) {
++            if (streams[i][d].ch == c && streams[i][d].wait_ack) {
++                streams[i][d].kept++;
++                return true;
++            }
++        }
++    }
++    return false;
 +}
 +
 +/* The driver wrote CSR (acknowledging the channel's interrupt). */
