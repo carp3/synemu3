@@ -5,6 +5,8 @@
 cd "$(dirname "$0")"; mkdir -p out/logs out/glctl
 rm -f out/glbridge.sock
 ENVS=(GLHOST_SOCK=$PWD/out/glbridge.sock GLHOST_FRAME=$PWD/out/glctl/frame.bin GLHOST_CTL=$PWD/out/glctl GLHOST_W=800 GLHOST_H=480)
+# WSL: Mesa draws on the CPU there unless told to use Windows' graphics card. GALLIUM_DRIVER=llvmpipe: the CPU again.
+if [[ -e /dev/dxg && -e /usr/lib/wsl/lib/libd3d12.so ]]; then export GALLIUM_DRIVER=${GALLIUM_DRIVER:-d3d12}; fi
 # Linux without a display (a server, SSH): render into a virtual X server; the web UI shows the screen. This script
 # starts Xvfb itself and stays as the parent, so the server goes away with glhost even when stop.sh kills glhost
 # (xvfb-run would be killed along with it, by its command line, and leave its server behind).

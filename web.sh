@@ -11,6 +11,8 @@ URL="http://127.0.0.1:$PORT/"
 # quietly, since browsers started from a terminal print their warnings there
 browse() {
   if [[ $(uname -s) == Darwin ]]; then open "$URL"
+  elif [[ $(uname -r) == *[Mm]icrosoft* ]] && command -v explorer.exe >/dev/null; then
+    explorer.exe "$URL" >/dev/null 2>&1 || true   # WSL: the browser of Windows (it returns 1 also when it worked)
   elif [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v xdg-open >/dev/null; then
     setsid -f xdg-open "$URL" >/dev/null 2>&1   # own session: Ctrl+C here leaves the browser open
   else echo "open $URL in a browser"; fi
