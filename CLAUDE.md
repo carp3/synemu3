@@ -312,6 +312,9 @@ Pick the lowest layer that is still simple, in this order:
   `python3 mon.py "gdbserver tcp::1234"`.
 - Screen: `touch out/glctl/glshot.req` makes glhost write `out/glctl/glshot.ppm` (800×480 RGB). Touch: send
   `"110 X Y"` (down), `"111 X Y"` (move) and `"112 X Y"` (up) as datagrams to `out/glctl/input.sock`. GPS: `out/glctl/gps.json`.
+- A finger on the PC's touch screen (Linux): under Xwayland (GNOME 50) the window gets neither clicks nor touch events for
+  it, only raw XInput2 events reach the root window. `poll_touch()` in `glhost.c` turns those into touches when its
+  window is on top there. A real X server makes clicks of touches; nothing is done there.
 - Logs: `out/logs/console.log` (unit console), `glhost.log`, `vmcu.log`, `uart1.log` (raw VMCU bytes).
 - Process-matching commands (`pkill -f`) must not contain the literal script names of the emulator in their
   own command line, or they match the shell running them. Use the patterns in `stop.sh`.

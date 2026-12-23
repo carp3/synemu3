@@ -34,6 +34,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <GL/glx.h>                              /* Linux: freeglut on X11, GLX contexts */
+#include <X11/extensions/XInput2.h>
 #endif
 #ifndef CLOSESOCK
 #define CLOSESOCK close
@@ -681,10 +682,92 @@ static int window_to_display(int x, int y, u32 *dx, u32 *dy)
     *dy = (u32)(y * disp_h / shown_h);
     return 1;
 }
+#ifdef __linux__
+/* A finger on a touch screen. Under Xwayland (seen with GNOME 50) the window gets neither a click nor a touch event for
+   it, only the raw events on the root window arrive, with positions from 0 to 65535 across the screen. */
+static Display *touch_dpy;
+static int touch_op, touch_id = -1, touch_x, touch_y;
+static double touch_time = -1;
+static int touch_x_error(Display *d, XErrorEvent *e) { (void)d; (void)e; return 0; }
+static void touch_init(void)
+{
+    int ev, err, major = 2, minor = 2;
+    unsigned char bits[4] = {0};
+    XIEventMask mask = {XIAllMasterDevices, sizeof bits, bits};
+    Display *d = window_visible ? XOpenDisplay(NULL) : NULL;
+    if (!d) return;
+    if (!XQueryExtension(d, "XWAYLAND", &touch_op, &ev, &err) ||           /* a real X server makes clicks of touches */
+        !XQueryExtension(d, "XInputExtension", &touch_op, &ev, &err) ||
+        XIQueryVersion(d, &major, &minor) != Success || major * 10 + minor < 22) {
+        XCloseDisplay(d);
+        return;
+    }
+    XISetMask(bits, XI_RawTouchBegin); XISetMask(bits, XI_RawTouchUpdate); XISetMask(bits, XI_RawTouchEnd);
+    XISelectEvents(d, DefaultRootWindow(d), &mask, 1);
+    XFlush(d);
+    touch_dpy = d;
+    fprintf(stderr, "[glhost] touch screen: raw events from Xwayland\n");
+}
+/* screen position to window position; 0 if another window lies on top there */
+static int touch_in_window(double sx, double sy, int *x, int *y)
+{
+    Window root = DefaultRootWindow(touch_dpy), top = main_draw, parent = main_draw, r, hit = 0, c, *list;
+    unsigned n;
+    int (*old)(Display *, XErrorEvent *) = XSetErrorHandler(touch_x_error);      /* a window can vanish meanwhile */
+    int rx = (int)sx, ry = (int)sy, ok = 1;
+    while (ok && parent && parent != root) {
+        top = parent;
+        list = NULL;
+        ok = XQueryTree(touch_dpy, top, &r, &parent, &list, &n);
+        if (list) XFree(list);
+    }
+    ok = ok && XTranslateCoordinates(touch_dpy, root, root, rx, ry, &rx, &ry, &hit) && hit == top &&
+         XTranslateCoordinates(touch_dpy, root, main_draw, rx, ry, x, y, &c);
+    XSetErrorHandler(old);
+    return ok;
+}
+static void poll_touch(void)
+{
+    static double sx, sy;
+    while (touch_dpy && XPending(touch_dpy)) {
+        XEvent e;
+        XNextEvent(touch_dpy, &e);
+        if (e.type != GenericEvent || e.xcookie.extension != touch_op || !XGetEventData(touch_dpy, &e.xcookie)) continue;
+        XIRawEvent *t = e.xcookie.data;
+        int type = e.xcookie.evtype, x, y;
+        u32 dx, dy;
+        if (type == XI_RawTouchBegin ? touch_id < 0 : t->detail == touch_id) {          /* one finger at a time */
+            double *v = t->valuators.values;
+            int has_x = t->valuators.mask_len > 0 && XIMaskIsSet(t->valuators.mask, 0);
+            int has_y = t->valuators.mask_len > 0 && XIMaskIsSet(t->valuators.mask, 1);
+            if (has_x) sx = *v++ * DisplayWidth(touch_dpy, DefaultScreen(touch_dpy)) / 65535;
+            if (has_y) sy = *v * DisplayHeight(touch_dpy, DefaultScreen(touch_dpy)) / 65535;
+            int in = touch_in_window(sx, sy, &x, &y) && window_to_display(x, y, &dx, &dy);
+            if (in) { touch_x = (int)dx; touch_y = (int)dy; }
+            if (type == XI_RawTouchBegin && in) {
+                touch_id = t->detail;
+                push_event(GB_EV_TOUCH_DOWN, dx, dy, 0);
+            } else if (type == XI_RawTouchUpdate && in) push_event(GB_EV_TOUCH_MOVE, dx, dy, 0);
+            else if (type == XI_RawTouchEnd) {           /* always let go, also outside the window */
+                touch_id = -1;
+                push_event(GB_EV_TOUCH_UP, (u32)touch_x, (u32)touch_y, 0);
+            }
+            if (in || type == XI_RawTouchEnd) touch_time = now();
+        }
+        XFreeEventData(touch_dpy, &e.xcookie);
+    }
+}
+/* where the window does get clicks made from touches, they must not count twice */
+static int touch_active(void) { poll_touch(); return touch_id >= 0 || (touch_time >= 0 && now() - touch_time < 0.3); }
+#else
+static void poll_touch(void) {}
+static int touch_active(void) { return 0; }
+#endif
 static int mouse_down;
 static void on_mouse(int button, int state, int x, int y)
 {
     u32 dx, dy;
+    if (!mouse_down && touch_active()) return;
     if (button != GLUT_LEFT_BUTTON || !window_to_display(x, y, &dx, &dy)) return;
     mouse_down = state == GLUT_DOWN;
     push_event(mouse_down ? GB_EV_TOUCH_DOWN : GB_EV_TOUCH_UP, dx, dy, 0);
@@ -1164,6 +1247,7 @@ static void idle(void)
     if (start - last_poll > 0.008) {
         last_poll = start;
         poll_input();
+        poll_touch();
         screenshot();
         if (frame_pending) export_frame();
     }
@@ -1265,6 +1349,7 @@ int main(int argc, char **argv)
     main_ctx = active_ctx = glXGetCurrentContext();
     main_dpy = glXGetCurrentDisplay();
     main_draw = glXGetCurrentDrawable();
+    touch_init();
 #endif
     clients[0].used = 1; clients[0].visible = 1; clients[0].alpha = 255;
     surface_size(&clients[0], disp_w, disp_h);

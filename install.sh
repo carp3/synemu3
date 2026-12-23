@@ -63,7 +63,7 @@ else
   TOOLS=(curl:curl patch:patch sha256sum:coreutils cc:gcc clang:clang ld.lld:lld ninja:ninja-build pkg-config:pkg-config
          Xvfb:xvfb)
   MODS=(glib-2.0:libglib2.0-dev pixman-1:libpixman-1-dev slirp:libslirp-dev libpulse:libpulse-dev
-        gl:libgl-dev x11:libx11-dev)
+        gl:libgl-dev x11:libx11-dev xi:libxi-dev)
   need_apt=()
   python3 -c 'import venv, ensurepip' 2>/dev/null && ok "python3 venv" || { bad "python3 venv"; need_apt+=(python3-venv); }
   for tp in "${TOOLS[@]}"; do

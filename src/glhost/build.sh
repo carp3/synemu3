@@ -12,7 +12,7 @@ case "$(uname -s)" in
       -framework GLUT -framework OpenGL -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
       -framework CoreFoundation -o ../../bin/glhost ;;
   Linux)
-    "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_ffmpeg.c -lglut -lGL -lX11 -ldl -lm \
+    "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_ffmpeg.c -lglut -lGL -lX11 -lXi -ldl -lm \
       -o ../../bin/glhost ;;
   MINGW*|MSYS*)   # MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-{gcc,freeglut,glew}
     "$CC" -std=gnu11 -O2 -Wall -Wno-deprecated-declarations glhost.c vdec.c vdec_mf.c -lfreeglut -lglew32 -lopengl32 \
