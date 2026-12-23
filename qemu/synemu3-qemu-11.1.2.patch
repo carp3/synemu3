@@ -3485,3 +3485,83 @@
                      continue;
                  }
                  if (usb_host_open(s, devs[i], 0) < 0) {
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -321,6 +321,43 @@
+ }
+ 
+ 
++#ifdef _WIN32
++/*
++ * synemu3: g_poll() waits whole milliseconds and wakes up on a tick of the
++ * system timer, which is 15.6 ms when Windows ignores timeBeginPeriod(). The
++ * guest has a 1 ms tick. A high resolution timer (Windows 10 1803) as one
++ * more object to wait for ends the wait on time.
++ */
++static int poll_hires(GPollFD *fds, guint nfds, int64_t timeout)
++{
++    static __thread HANDLE timer;
++    static __thread bool tried;
++    g_autofree GPollFD *more = NULL;
++    LARGE_INTEGER due;
++    int ret;
++
++    if (!tried) {
++        tried = true;
++        timer = CreateWaitableTimerExW(NULL, NULL,
++                                       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                       TIMER_ALL_ACCESS);
++    }
++    due.QuadPart = -(int64_t)DIV_ROUND_UP(timeout, 100);
++    if (!timer || nfds >= MAXIMUM_WAIT_OBJECTS - 1 ||
++        !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
++        return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
++    }
++    more = g_new(GPollFD, nfds + 1);
++    memcpy(more, fds, nfds * sizeof(*fds));
++    more[nfds].fd = (gintptr)timer;
++    more[nfds].events = G_IO_IN;
++    more[nfds].revents = 0;
++    ret = g_poll(more, nfds + 1, qemu_timeout_ns_to_ms(timeout));
++    memcpy(fds, more, nfds * sizeof(*fds));
++    return ret > 0 && more[nfds].revents ? ret - 1 : ret;
++}
++#endif
++
+ /* qemu implementation of g_poll which uses a nanosecond timeout but is
+  * otherwise identical to g_poll
+  */
+@@ -343,6 +380,11 @@
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef _WIN32
++    if (timeout > 0) {
++        return poll_hires(fds, nfds, timeout);
++    }
++#endif
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
+ }
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -52,6 +52,19 @@
+     SetConsoleCtrlHandler(qemu_ctrl_handler, TRUE);
+     timeGetDevCaps(&mm_tc, sizeof(mm_tc));
+     timeBeginPeriod(mm_tc.wPeriodMin);
++    /*
++     * synemu3: Windows 11 may ignore that, and slow the process down, when it
++     * thinks nobody sees or hears the process. Ask it not to.
++     */
++    {
++        PROCESS_POWER_THROTTLING_STATE st = {
++            .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
++            .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
++                           PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
++        };
++        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
++                              &st, sizeof(st));
++    }
+     atexit(os_undo_timer_resolution);
+ }
+ 
