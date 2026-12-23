@@ -207,7 +207,8 @@ Pick the lowest layer that is still simple, in this order:
 ### Sound (McBSP + sDMA, `omap5-audio.c`)
 
 - The boot script starts three `io-audio` instances with `deva-ctrl-mcbsp-omap4.so`: card 0 = McBSP1 (16 kHz,
-  playback and capture), card 1 = McBSP3 (48 kHz, playback only; media plays here), card 2 = McBSP2 (48 kHz,
+  playback and capture), card 1 = McBSP3 (48 kHz, playback and capture; media plays here, and `io-acoustic` takes the
+  microphone for the assistant and calls from it), card 2 = McBSP2 (48 kHz,
   playback and capture, clock slave). The driver uses the L3 addresses 0x49022000/24000/26000.
 - Each stream is a ring of fragments moved by an sDMA channel: packet sync, CEN elements per fragment, CFN
   fragments, linked to itself (`CLNK_CTRL = ch | 0x8000`), a frame interrupt per fragment. The interrupt handler
@@ -216,7 +217,13 @@ Pick the lowest layer that is still simple, in this order:
 - The sDMA sets a channel's IRQSTATUS bit whether or not IRQENABLE has it: QNX masks the channel there while its
   handler runs, and an interrupt raised in that window would otherwise be lost (io-audio then waits forever, the
   media player gives up on the track).
-- Playback is paced by the host audio callback, capture by a timer (host input, padded with silence).
+- Playback is paced by the host audio callback, capture too: the callback takes all host input into a queue at once, and
+  a fragment is filled when the queue holds enough. The driver's fragments are 32 KiB (170 ms at 48 kHz), QEMU's own
+  buffer holds 46 ms: read once per fragment (up to v0.8), three quarters of every recording were silence. Without host
+  input a timer fills in silence. After the driver's acknowledgement (CSR) the next fragment waits half a fragment: its
+  handler clears IRQSTATUS later and would lose the interrupt, and recording stopped for good. Fragment sizes differ:
+  32 KiB by default, 1920 bytes (10 ms) for `io-acoustic`; test both (`waverec -f 1920`). To check: play a 1 kHz tone into QEMU's input and record in the guest with
+  `waverec -a1:0 -r 48000 FILE.wav`.
 - `-audiodev <driver>,id=snd0` comes from `run.py` (`SYNEMU_AUDIO` overrides it; `wav,path=FILE` records what the
   unit plays, handy for checking). `SYNEMU_MIC=0` (`OMAP5_AUDIO_NOMIC`) gives capture silence;
   `OMAP5_AUDIO_TRACE=1` logs stream starts and stops to `out/qemu.out`.
