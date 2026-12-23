@@ -484,8 +484,12 @@ Pick the lowest layer that is still simple, in this order:
   (`ProjectionTouchReq` -> `MM_ProjectionService` -> `MM_GalService`, which reads no Screen events). So the shim sends a
   stroke that starts on the HMI's window (`HMI_*`) only to that queue, and Screen events only to other windows (FMods
   games). Sent both ways, buttons were pressed twice and stayed pressed.
-- Sound from the phone was heard on Linux (a Galaxy S25). SYNC opens the microphone for the assistant, but the assistant
-  did not seem to hear anything there; not solved.
+- Sound from the phone was heard on Linux (a Galaxy S25). The assistant hears the host's microphone since PR #8 (see
+  "Sound": capture used to be three quarters silence; and `vmcu.py`'s audio head unit hands the sound back afterwards).
+  The host microphone is in use only while SYNC records: at idle no sDMA channel reads a McBSP receive register (checked
+  after boot, 2026-12-23). QEMU's CoreAudio backend has no input, so on macOS the unit always hears silence.
+- Under Xwayland, glhost's "window on top" test for raw touches sees only X windows: a native Wayland window over the
+  emulator does not stop a touch on it from reaching the unit.
 
 ### FMods (`tools/fmods.py`, Mods page)
 
