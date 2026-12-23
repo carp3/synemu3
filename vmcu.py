@@ -253,9 +253,24 @@ def car_clock(t):
 # Request = CCPU TX signals 0xC0 priority, 0xC1 source, 0xC2 requester, 0xC3 operation (5 GetAll, 1 Request,
 # 2 Release, 3 ReleaseAll). Answer = 0x1E6 ACU_Response_Signals (decoded byte, lsb, width): AROperationType (0,2,3),
 # ARResponse (0,5,3: 1 accepted, 4 resource-update status), ARAudioSource (1,0,4), ARRequesterSystem (1,4,1),
-# RURequesterSystem (2,0,1), RUResRequestStatus (2,1,3: 4 granted), ARRequesterPriority (2,4,4),
+# RURequesterSystem (2,0,1), RUResRequestStatus (2,1,3: 1 deallocated, 2 allocated, 3 stacked, 4 granted), ARRequesterPriority (2,4,4),
 # RURequesterPriority (3,0,4), RUAudioSource (3,4,4). Enums from AudioModeResrcServer strings (e_AmfmRadio = 0 ...).
-AHU = {'req': {}, 'clear_at': 0.0}
+# An interrupting source (voice 4, phone 6, ...: priority below the radio's 7) sits on top of the one that played before.
+# A car's head unit answers with four frames each: request = accepted, new source allocated, previous source stacked,
+# new source granted; release = accepted, previous source allocated, released source deallocated, previous source
+# granted. Without "stacked" the APIM forgets which app to resume, without the last "granted" it waits for ever: Android
+# Auto's music does not come back after the assistant, and MM_GalService asks again with every piece of sound until it
+# runs out of file descriptors and crashes.
+AHU = {'req': {}, 'clear_at': 0.0, 'stack': [], 'steps': []}    # stack: (source, priority); steps: frames still to send
+AHU_NONE = 12                                      # e_NotReqSrcType
+def ahu_1e6(op, resp, src, sysb, prio, st, rsrc, rprio):
+    return dec8([1 | op << 2 | resp << 5, src | sysb << 4, sysb | st << 1 | (prio & 15) << 4, (rprio & 15) | rsrc << 4, 0, 0, 0, 0])
+def ahu_due():                                     # next frame, once the one before has gone out
+    return bool(AHU['steps']) and time.time() >= AHU['clear_at'] and all(
+        d == CAN_DATA.get(0x1E6) for i, d in PUSHED.items() if isinstance(i, int) and i & 0x7ff == 0x1E6)
+def ahu_send(frames):
+    CAN_DATA[0x1E6] = frames[0]; AHU['steps'] = frames[1:]
+    AHU['clear_at'] = time.time() + (0.05 if AHU['steps'] else 0.4); EMU.add(0x1E6); AHU['push'] = True
 def dec8(b): return bytes(reversed(b))              # decoded byte order -> record byte order
 def ahu_tx(cid, data):
     if cid in UNIT_RQ: units_tx(cid)
@@ -273,12 +288,30 @@ def ahu_answer():
     # never requests a source, and the HMI's Audio tile stays "Loading".
     op_field = 0 if op in (4, 5) else op
     st = 4 if op == 1 else 1                       # granted / deallocated
+    stack = AHU['stack']; back = under = None
+    if op == 1:
+        if prio >= 7: stack.clear()                # radio, media: replaces what played before
+        stack[:] = [e for e in stack if e[0] != src] + [(src, prio)]
+        if len(stack) > 1: under = stack[-2]
+    elif op == 2:
+        top = bool(stack) and stack[-1][0] == src
+        stack[:] = [e for e in stack if e[0] != src]
+        if top and stack: back = stack[-1]
+    elif op == 3: stack.clear()
     if op == 1 and src in (0, 2): AHU['on'] = True         # radio (AM/FM/DAB) playing
+    elif back: AHU['on'] = back[0] in (0, 2)
     elif op in (2, 3): AHU['on'] = False
+    r.clear()
+    upd = lambda st, e: ahu_1e6(0, 4, AHU_NONE, sysb, 14, st, *e)
+    if under:
+        me = (src, prio)
+        ahu_send([ahu_1e6(1, 1, src, sysb, prio, 0, AHU_NONE, 14), upd(2, me), upd(3, under), upd(4, me)])
+        print(f'[vmcu] AHU: op 1 src {src} prio {prio} -> granted over src {under[0]}', flush=True); return
+    if back:
+        ahu_send([ahu_1e6(2, 1, src, sysb, prio, 0, AHU_NONE, 14), upd(2, back), upd(1, (src, prio)), upd(4, back)])
+        print(f'[vmcu] AHU: op 2 src {src} prio {prio} -> released, back to src {back[0]}', flush=True); return
     if src >= 12: src = 0
-    CAN_DATA[0x1E6] = dec8([1 | op_field << 2 | resp << 5, src | sysb << 4, sysb | st << 1 | (prio & 15) << 4,
-                            (prio & 15) | src << 4, 0, 0, 0, 0])
-    EMU.add(0x1E6); AHU['clear_at'] = time.time() + 0.4; AHU['push'] = True; r.clear()
+    ahu_send([ahu_1e6(op_field, resp, src, sysb, prio, st, src, prio)])
     print(f'[vmcu] AHU: op {op} src {src} prio {prio} -> response {resp}', flush=True)
 # Tuner. The HMI's band/preset keys come as CCPU TX signals 0xFE (band: 1 FM, 5 AM, 7 DAB), 0xFA/0xFB/0xFC (preset),
 # latched by a 0x120 pulse; it switches its page only when the radio reports a change. Status frames (decoded order):
@@ -328,7 +361,9 @@ def icp_tick():
     if ICP['knob_at'] and now >= ICP['knob_at']: ICP['vol'] = ICP['rot'] = 0; ICP['knob_at'] = 0; icp_frame()
 def ahu_tick():
     icp_tick()
-    if AHU['clear_at'] and time.time() >= AHU['clear_at']:   # back to idle so the next answer is a change again
+    if AHU['steps']:
+        if ahu_due(): ahu_send(AHU['steps']); AHU.pop('push')
+    elif AHU['clear_at'] and time.time() >= AHU['clear_at']:   # back to idle so the next answer is a change again
         CAN_DATA[0x1E6] = bytes(8); AHU['clear_at'] = 0
 def can_record(sid):
     data = frame(sid & 0xffff) or bytes(8)
@@ -601,7 +636,7 @@ def main():
         if link_up and grant_at and not asleep and time.time() >= grant_at:    # periodic credit refresh, as the CCPU does
             grant_at = time.time() + 1.0; first = not credit_logged; credit_logged = True
             for port in IPC_PORTS: send([port << 2 | 2, 0x01, 0x00, 0x08], quiet=not first)
-        if link_up and subscribed and not asleep and (time.time() - last_can >= 0.5 or AHU.pop('push', False)):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
+        if link_up and subscribed and not asleep and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
             last_can = time.time(); car_clock(time.time() + rtc['ofs']); ahu_tick()
             known = {i & 0xffff for i in subscribed}       # emulated nodes (AHU/ACU) and web overrides: frames the CCPU only
             sids = sorted({i for i in subscribed if frame(i & 0xffff) is not None} |   # polled once; push them on I-CAN
