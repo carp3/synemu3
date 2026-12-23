@@ -40,6 +40,7 @@ WIFI_LOCK = threading.Lock()
 # NOTE: nothing in the guest consumes these yet (the real path is the faceplate/VMCU key messages).
 ICP_KEYS = {'power': 31, 'sound': 24, 'seek_down': 50, 'play': 102, 'seek_up': 51, 'screen_off': 80}   # ICP button IDs
 
+GLINPUT_LOCK = threading.Lock()
 def glinput(line):
     """send one control line to glhost (datagram socket, file fallback)"""
     path = os.path.join(CTL, 'input.sock')
@@ -48,8 +49,14 @@ def glinput(line):
             s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.sendto(line.encode(), path); s.close(); return
         except OSError:
             pass
-    with open(os.path.join(CTL, 'glinput.cmd'), 'a') as f:
-        f.write(line + '\n')
+    with GLINPUT_LOCK:                                    # one line at a time, in order
+        for i in range(50):
+            try:
+                with open(os.path.join(CTL, 'glinput.cmd'), 'a') as f: f.write(line + '\n')
+                return
+            except PermissionError:                       # Windows: glhost is just taking the file
+                if i == 49: raise
+                time.sleep(.002)
 
 HMP_LOCK = threading.Lock()
 def hmp_all(cmd):
