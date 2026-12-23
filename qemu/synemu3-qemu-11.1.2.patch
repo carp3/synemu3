@@ -2293,7 +2293,7 @@
  };
 --- a/hw/arm/omap5-audio.c
 +++ b/hw/arm/omap5-audio.c
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,401 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -2308,9 +2308,10 @@
 + *
 + * Here a channel to a McBSP transmit register plays through a QEMU audio voice (the -audiodev with id "snd0";
 + * "none" keeps the timing without sound). The host audio callback pulls the fragment that is playing, keeps
-+ * CCFN/CCEN current, and raises the frame interrupt when a fragment ends. A channel from a receive register is
-+ * paced by a timer at the fragment rate and filled from the host's audio input, padded with silence when the host
-+ * gives less (or has no input). A stream finishes its next fragment only after the driver has acknowledged the
++ * CCFN/CCEN current, and raises the frame interrupt when a fragment ends. For a channel from a receive register the
++ * host audio callback puts all input into a queue at once (a fragment is up to 170 ms, QEMU's own buffer holds 46 ms),
++ * and a fragment is filled when the queue holds enough for it. A timer fills it with silence when the host gives
++ * nothing (or has no input). A stream finishes its next fragment only after the driver has acknowledged the
 + * previous interrupt (written CSR), so a slow guest causes a short gap rather than a "missed interrupts" error.
 + * The McBSP registers themselves stay in the board's catch-all register file; rate and channels are read from them
 + * (SRGR, XCR/RCR, PCR) when a stream starts.
@@ -2347,7 +2348,12 @@
 +    int ch;                         /* sDMA channel, -1 if stopped */
 +    SWVoiceOut *out;
 +    SWVoiceIn *inv;
-+    QEMUTimer *timer;               /* receive pacing */
++    QEMUTimer *timer;               /* receive: silence when the host gives no input */
++    uint8_t *q;                     /* receive: queue of host input (a ring) */
++    uint32_t q_size, q_pos, q_len;
++    int64_t raised_ms;              /* when the interrupt that waits for its acknowledgement was raised */
++    uint64_t silent, lost, again;   /* receive, for the trace: fragments with silence, bytes of input dropped,
++                                       interrupts raised once more */
 +    int rate, nchan;
 +    uint32_t frame_bytes, nframes;
 +    uint32_t frame, offset;         /* fragment in progress, bytes of it done */
@@ -2392,12 +2398,19 @@
 +}
 +
 +static void stream_out_cb(void *opaque, int free);
-+static void stream_in_cb(void *opaque, int avail) { }
++static void stream_in_cb(void *opaque, int avail);
 +static void stream_in_tick(void *opaque);
 +
 +static int64_t fragment_ns(McbspStream *s)
 +{
 +    return (int64_t)s->frame_bytes * NANOSECONDS_PER_SECOND / (s->rate * s->nchan * 2);
++}
++
++/* receive: how long the host may take for the next fragment before it is filled with silence */
++static void stream_in_wait(McbspStream *s)
++{
++    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s) +
++                        MAX(fragment_ns(s), 50 * SCALE_MS));
 +}
 +
 +static void stream_start(McbspStream *s, int c)
@@ -2435,7 +2448,12 @@
 +        if (!s->timer) {
 +            s->timer = timer_new_ns(QEMU_CLOCK_REALTIME, stream_in_tick, s);
 +        }
-+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s));
++        /* room for a guest that is late: three fragments, at least half a second */
++        s->q_size = MAX(3 * s->frame_bytes, (uint32_t)s->rate * s->nchan);
++        s->q = g_realloc(s->q, s->q_size);
++        s->q_pos = s->q_len = 0;
++        s->silent = s->lost = s->again = 0;
++        stream_in_wait(s);
 +    } else if (audio_be) {
 +        if (!s->out || s->rate != old_rate || s->nchan != old_nchan) {
 +            s->out = audio_be_open_out(audio_be, s->out, name, s, stream_out_cb, &as);
@@ -2449,7 +2467,12 @@
 +static void stream_stop(McbspStream *s)
 +{
 +    if (audio_trace) {
-+        qemu_log("mcbsp%d: %s stop ch %d after %" PRIu64 " bytes\n", s->port, s->in ? "rx" : "tx", s->ch, s->bytes);
++        qemu_log("mcbsp%d: %s stop ch %d after %" PRIu64 " bytes", s->port, s->in ? "rx" : "tx", s->ch, s->bytes);
++        if (s->in) {
++            qemu_log(", %" PRIu64 " fragments with silence, %" PRIu64 " bytes of input lost, %" PRIu64
++                     " interrupts repeated", s->silent, s->lost, s->again);
++        }
++        qemu_log("\n");
 +    }
 +    s->ch = -1;
 +    if (s->timer) {
@@ -2486,6 +2509,7 @@
 +    r[CCFN] = s->nframes - s->frame;
 +    r[CCEN] = r[CEN] & 0xffffff;
 +    s->wait_ack = true;
++    s->raised_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
 +    if (s->frame < s->nframes) {
 +        omap5_sdma_raise(s->ch, CSR_FRAME);
 +        return true;
@@ -2530,35 +2554,80 @@
 +    }
 +}
 +
-+/* Receive: one fragment per tick (once the previous one is acknowledged), from the host input or silence. */
-+static void stream_in_tick(void *opaque)
++/* Receive: fill the current fragment from the queue, the rest with silence, and end it. */
++static void stream_in_fragment(McbspStream *s)
++{
++    uint32_t *r = omap5_sdma_channel(s->ch);
++    uint32_t dst = r[CDSA] + s->frame * s->frame_bytes, n = MIN(s->q_len, s->frame_bytes), done = 0;
++
++    if (!(r[CCR] & CCR_ENABLE)) {
++        stream_stop(s);
++        return;
++    }
++    while (done < n) {
++        uint32_t k = MIN(n - done, s->q_size - s->q_pos);
++
++        address_space_write(&address_space_memory, dst + done, MEMTXATTRS_UNSPECIFIED, s->q + s->q_pos, k);
++        s->q_pos = (s->q_pos + k) % s->q_size;
++        s->q_len -= k;
++        done += k;
++    }
++    if (n < s->frame_bytes) {
++        address_space_set(&address_space_memory, dst + n, 0, s->frame_bytes - n, MEMTXATTRS_UNSPECIFIED);
++    }
++    stream_advance(s, r, s->frame_bytes);
++}
++
++/* The host has input: take all of it (what stays in QEMU's buffer holds up the other streams too). If the guest is
++ * so late that the queue is full, the oldest input goes. */
++static void stream_in_cb(void *opaque, int avail)
 +{
 +    McbspStream *s = opaque;
 +    uint8_t buf[4096];
++    size_t got;
++
++    while (s->ch >= 0 && (got = audio_be_read(audio_be, s->inv, buf, sizeof(buf))) > 0) {
++        for (size_t done = 0; done < got; ) {
++            uint32_t at = (s->q_pos + s->q_len) % s->q_size;
++            uint32_t k = MIN(got - done, s->q_size - at);
++
++            memcpy(s->q + at, buf + done, k);
++            done += k;
++            s->q_len += k;
++            if (s->q_len > s->q_size) {
++                s->lost += s->q_len - s->q_size;
++                s->q_pos = (s->q_pos + s->q_len - s->q_size) % s->q_size;
++                s->q_len = s->q_size;
++            }
++        }
++    }
++    if (s->ch >= 0 && !s->wait_ack && s->q_len >= s->frame_bytes) {
++        stream_in_wait(s);
++        stream_in_fragment(s);
++    }
++}
++
++/* The driver is ready for the next fragment that waits in the queue (omap5_audio_dma_ack), or none came from the host
++ * in time. */
++static void stream_in_tick(void *opaque)
++{
++    McbspStream *s = opaque;
 +
 +    if (s->ch < 0) {
 +        return;
 +    }
-+    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s));
-+    if (s->wait_ack) {
-+        return;
++    if (s->q_len >= s->frame_bytes) {
++        stream_in_wait(s);
++    } else {
++        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s));
++        s->silent += !s->wait_ack;
 +    }
-+    while (s->ch >= 0) {
-+        uint32_t *r = omap5_sdma_channel(s->ch);
-+        uint32_t n = MIN(sizeof(buf), s->frame_bytes - s->offset);
-+        size_t got = s->inv ? audio_be_read(audio_be, s->inv, buf, n) : 0;
-+        bool last = n == s->frame_bytes - s->offset;
-+
-+        if (!(r[CCR] & CCR_ENABLE)) {
-+            stream_stop(s);
-+            break;
-+        }
-+        memset(buf + got, 0, n - got);
-+        address_space_write(&address_space_memory, r[CDSA] + s->frame * s->frame_bytes + s->offset,
-+                            MEMTXATTRS_UNSPECIFIED, buf, n);
-+        if (!stream_advance(s, r, n) || last) {
-+            break;
-+        }
++    if (!s->wait_ack) {
++        stream_in_fragment(s);
++    } else if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - s->raised_ms > 200) {
++        s->raised_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);       /* the interrupt got lost: once more */
++        s->again++;
++        omap5_sdma_raise(s->ch, CSR_FRAME);
 +    }
 +}
 +
@@ -2590,7 +2659,14 @@
 +    for (int i = 0; i < MCBSP_NPORT; i++) {
 +        for (int d = 0; d < 2; d++) {
 +            if (streams[i][d].ch == c) {
-+                streams[i][d].wait_ack = false;
++                McbspStream *s = &streams[i][d];
++
++                s->wait_ack = false;
++                if (s->in && s->timer && s->q_len >= s->frame_bytes) {
++                    /* More is waiting. Not at once: the handler is still running, clears the channel's IRQSTATUS
++                     * bit after this and would lose the next interrupt. */
++                    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + fragment_ns(s) / 2);
++                }
 +            }
 +        }
 +    }
