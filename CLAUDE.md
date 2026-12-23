@@ -452,6 +452,11 @@ Pick the lowest layer that is still simple, in this order:
   lists host devices from the monitor's `info usbhost` (phones: known vendor IDs; Apple left out) and plugs one with
   `device_add usb-host,hostbus=B,hostport=P,id=phone,port=1`: by port, not ID, because the phone comes back with other IDs.
   On macOS QEMU prints `libusb_kernel_driver_active: -5` and carries on; check `info qtree` instead.
+- The phone is gone for about 0.5 s when it switches to accessory mode; QEMU scans the ports every 2 s. On Linux nothing
+  failed on the old handle (`/proc/<qemu>/fd`: `/dev/bus/usb/... (deleted)`), so SYNC kept the phone in its old mode
+  and Android Auto never started; Disconnect and Connect did not help ("This is same device ... which got device error"
+  from `MM_GalService`). `usb_host_auto_check()` in the QEMU patch now closes the handle when the device on that port
+  has another address, and opens the new one on a later scan.
 - Not on Windows (`PHONE_OK()` is false there). With libusb's WinUSB backend QEMU opened the phone (a Pixel 6 Pro,
   MTP), but SYNC never switched it to Android Auto (not investigated). With UsbDk 1.0.22 (2020) installed, libusb used
   it, and UsbDk took a webcam and a card reader over but refused the phone at once ("Redirector startup failed", also
@@ -469,7 +474,8 @@ Pick the lowest layer that is still simple, in this order:
   (`ProjectionTouchReq` -> `MM_ProjectionService` -> `MM_GalService`, which reads no Screen events). So the shim sends a
   stroke that starts on the HMI's window (`HMI_*`) only to that queue, and Screen events only to other windows (FMods
   games). Sent both ways, buttons were pressed twice and stayed pressed.
-- Sound from the phone and its microphone were not checked.
+- Sound from the phone was heard on Linux (a Galaxy S25). SYNC opens the microphone for the assistant, but the assistant
+  did not seem to hear anything there; not solved.
 
 ### FMods (`tools/fmods.py`, Mods page)
 

@@ -3171,7 +3171,15 @@
  /* Access to user mode registers from privileged modes.  */
 --- a/hw/usb/host-libusb.c
 +++ b/hw/usb/host-libusb.c
-@@ -293,6 +293,14 @@
+@@ -98,6 +98,7 @@
+     /* state */
+     QTAILQ_ENTRY(USBHostDevice)      next;
+     int                              seen, errcount;
++    int64_t                          reopen_ms;   /* synemu3: see usb_host_auto_check() */
+     int                              bus_num;
+     int                              addr;
+     char                             port[16];
+@@ -293,6 +294,14 @@
      if (rc != 0) {
          return -1;
      }
@@ -3186,3 +3194,24 @@
  #if LIBUSB_API_VERSION >= 0x01000106
      libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, loglevel);
  #else
+@@ -1884,6 +1893,20 @@
+                     continue;
+                 }
+                 if (s->dh != NULL) {
++                    /*
++                     * synemu3: another device on the same host port. A phone that switches to Android Auto is gone for
++                     * about half a second, less than the time between two scans, and with no transfer in flight nothing
++                     * fails: the guest kept the dead handle and never saw the phone come back. Close it, and open the
++                     * new device on a later scan, so that the guest sees the phone go and come.
++                     */
++                    if (f->port != NULL && f->addr == 0 && libusb_get_device_address(devs[i]) != s->addr) {
++                        s->reopen_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 500;   /* first: closing scans again */
++                        usb_host_close(s);
++                        s->seen++;
++                    }
++                    continue;
++                }
++                if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < s->reopen_ms) {
+                     continue;
+                 }
+                 if (usb_host_open(s, devs[i], 0) < 0) {
