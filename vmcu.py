@@ -297,7 +297,7 @@ def ahu_answer():
         stack[:] = [e for e in stack if e[0] != src] + [(src, prio)]
         if len(stack) > 1: under = stack[-2]
     elif op == 2:
-        top = not stack or stack[-1][0] == src
+        top = src not in [e[0] for e in stack] or stack[-1][0] == src     # not held: a busy unit asks again
         stack[:] = [e for e in stack if e[0] != src]
         if top and not stack and src not in (0, 2): stack.append((0, 7))
         if top and stack: back = stack[-1]
