@@ -102,6 +102,13 @@ Pick the lowest layer that is still simple, in this order:
   (checked with counters). The checksum is a plain sum: the first part of a cut frame can pass for a complete one
   (`98 7e 03 | 19 01`), so `Deframer` also tries a continuation on the last complete frames, and no bad message may
   raise out of the main loop: without `vmcu.py` the unit is cut off. A shutdown also ends after 45 s of silence from the unit.
+- Data frames are numbered per port (7 bits), and the unit drops every frame but the next one it expects; its
+  acknowledgement (`port << 2 | 2`, even number) names that one. `Sender` in `vmcu.py` keeps what is not acknowledged and
+  sends it again after 1 s. Up to v0.10 nothing was sent again: one lost frame made its port deaf until the number came
+  round (two minutes on port 8), and a shutdown request in that time was ignored (the unit was cut off after 5 minutes).
+  Seen on the slow Windows PC: the unit repeated a message whose acknowledgement came late, each copy was answered as a new
+  one, and the burst lost a frame. `Repeats` now only acknowledges copies. `not acknowledged, sending again` in
+  `vmcu.log` is harmless now and then. To reproduce: drop one port 8 frame in `send()`, then ask for a shutdown.
 - `SS_SCM_IPC`, the unit's side of the link, is started once, by `launch_ComPackage.sh` in the boot image, and is
   not restarted when it exits. On some boots it was missing and the link stayed silent for good (no bytes in
   `uart1.log`). A watchdog added by `tools/build_ifs.py` starts it again until it has stayed up for 30 s.

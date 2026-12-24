@@ -398,6 +398,54 @@ def write_can_state(extra):
 
 def csum(p): s = sum(p) & 0xffff; return bytes([s & 0xff, s >> 8])
 
+class Sender:
+    """Data frames to the CCPU that it has not acknowledged yet, per port. Its acknowledgement names the frame it waits
+    for, and it drops every other one: a frame lost on the way made the port deaf until the 7-bit number came round again
+    (two minutes on port 8; a shutdown request in that time was ignored). So a frame that stays unacknowledged is sent
+    again, and those after it follow in order, WINDOW at a time (more at once and the CCPU loses some again)."""
+    WINDOW, WAIT, TRIES = 4, 1.0, 12
+    def __init__(self, send, now=time.time): self.send = send; self.now = now; self.ports = {}
+    def clear(self): self.ports.clear()
+    def behind(self, port): return port in self.ports and self.ports[port]['held']
+    def data(self, port, packet, quiet=False):
+        t = self.ports.setdefault(port, {'q': [], 'n': 0, 'at': 0, 'held': False, 'tries': 0})   # n: how many of q went out
+        t['q'].append(packet)
+        if t['held']: return                          # goes out after the lost one
+        if not t['n']: t['at'] = self.now()
+        t['n'] += 1; self.send(packet, quiet)
+    def ack(self, port, number):
+        t = self.ports.get(port)
+        if not t or not t['n']: return
+        k = (number - (t['q'][0][1] >> 1)) & 0x7f
+        if k > t['n']: return                         # an old one
+        if not k:                                     # it got something else than the first frame it still needs
+            if not t['held'] or self.now() - t['at'] > self.WAIT: self.again(port, t)
+            return
+        del t['q'][:k]; t['n'] -= k; t['at'] = self.now(); t['tries'] = 0
+        if t['held']: self.more(t)
+    def more(self, t):
+        while t['n'] < min(self.WINDOW, len(t['q'])): self.send(t['q'][t['n']], False); t['n'] += 1
+        t['held'] = t['n'] < len(t['q'])
+    def again(self, port, t):
+        t['tries'] += 1; t['at'] = self.now()
+        if t['tries'] > self.TRIES: self.ports.pop(port); return              # nobody listens there
+        if t['tries'] == 1: print(f'[vmcu] port {port}: frame {t["q"][0][1]:02x} not acknowledged, sending again', flush=True)
+        t['n'] = 0; self.more(t); t['held'] = True
+    def tick(self):
+        for port, t in list(self.ports.items()):
+            if t['n'] and self.now() - t['at'] > self.WAIT * min(1 + t['tries'], 5): self.again(port, t)
+
+class Repeats:
+    """The CCPU sends a frame again when our acknowledgement comes late (a busy PC). Such a copy gets its acknowledgement
+    but must not be handled twice: the extra answers were what made it lose frames."""
+    def __init__(self): self.ports = {}
+    def clear(self): self.ports.clear()
+    def seen(self, port, p):
+        last = self.ports.setdefault(port, [])
+        if p in last: return True
+        last.append(p); del last[:-16]                # the number is part of p; it comes round after 128 frames
+        return False
+
 class Deframer:
     """CCPU frames from the raw byte stream. The CCPU interrupts a frame to send a more urgent one (an ack, a CAN
     request) and then continues it: the rest comes as a frame of its own that starts with 0xD1. The interruption falls
@@ -467,6 +515,7 @@ def main():
     def send(p, quiet=False):
         p = bytes(p); p += csum(p); s.sendall(b'\0' + zpe_encode(p) + b'\0')
         if not quiet: print(f'[vmcu] {time.time()-t0:7.2f} tx {p.hex(" ")}', flush=True)
+    sender = Sender(lambda p, quiet: send(p, quiet)); repeats = Repeats()
     # which QEMU run this is: the boot stub run.py writes at every start (not the socket's inode: Linux hands a
     # new socket the inode of the one just removed, and a new unit then took over the old run's link state)
     qemu_id = lambda: os.stat(os.path.join(here, 'out', 'stub.bin')).st_mtime_ns
@@ -499,7 +548,7 @@ def main():
                 startup.append(packet)
             else:
                 startup.clear()
-        send(packet, quiet=quiet and sq > 2)
+        sender.data(port, packet, quiet and sq > 2)
     def cluster_tp(msg):
         """Port 33 = CAN display TP: VS_ClusterProxyServer -> VS_CANShadow -> SS_SCM_IPC send LBP packets (nav street,
         maneuver, caller id, media) to the instrument cluster. Replies the CCPU accepts (SS_SCM_IPC 0x108640):
@@ -640,7 +689,7 @@ def main():
         if link_up and grant_at and not asleep and time.time() >= grant_at:    # periodic credit refresh, as the CCPU does
             grant_at = time.time() + 1.0; first = not credit_logged; credit_logged = True
             for port in IPC_PORTS: send([port << 2 | 2, 0x01, 0x00, 0x08], quiet=not first)
-        if link_up and subscribed and not asleep and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
+        if link_up and subscribed and not asleep and not sender.behind(28) and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
             last_can = time.time(); car_clock(time.time() + rtc['ofs']); ahu_tick()
             known = {i & 0xffff for i in subscribed}       # emulated nodes (AHU/ACU) and web overrides: frames the CCPU only
             sids = sorted({i for i in subscribed if frame(i & 0xffff) is not None} |   # polled once; push them on I-CAN
@@ -720,7 +769,7 @@ def main():
             v = v.strip()
             if v == 'resume': wake()
             elif v == 'relink':                          # VMCU-initiated link teardown: the CCPU sets the link up again
-                send([0x01, 0x00, 0x03, 0x01, 0x02]); link_up = False; txseq.clear(); startup.clear()
+                send([0x01, 0x00, 0x03, 0x01, 0x02]); link_up = False; txseq.clear(); sender.clear(); repeats.clear(); startup.clear()
             elif v == 'suspend' and P['s'] in ('on', 'standby') and link_up:
                 if P['s'] == 'on': pm(PM_STANDBY)
                 set_power('suspending'); schedule(1.5, 'freeze')
@@ -744,6 +793,7 @@ def main():
                         pt, hx = line.split(None, 1); print(f'[vmcu] inject port {pt}: {hx}', flush=True)
                         send_data(int(pt, 0), bytes.fromhex(hx))
                     except ValueError as e: print(f'[vmcu] bad inject {line!r}: {e!r}', flush=True)
+        if link_up: sender.tick()
         if link_up and time.time() - last_wd >= 1.0:       # VMCU heartbeat on port 4: the CCPU tears the link
             last_wd = time.time(); send_data(4, [0x01, 0x00], quiet=True)  # down after 3000 ms without one (port cfg)
         if not r: continue
@@ -775,7 +825,8 @@ def main():
                         print('[vmcu] the unit missed the first power messages: sending them again', flush=True)
                         for packet in startup:
                             send(packet)                      # preserve sequence numbers and transaction IDs
-                        startup.clear()
+                        startup.clear(); continue
+                if len(p) >= 4 and p[1] % 2 == 0: sender.ack(port, p[1] >> 1)
                 continue
             if kind == 0:                                     # data frame: ack it, then hand to the app layer
                 sq = p[1] >> 1
@@ -784,6 +835,7 @@ def main():
                 # its TX table filled up with CAN IL requests (243 entries -> low-priority sends such as the AsBuilt
                 # GET_OID_DATA_REQUEST failed with rc 1).
                 send([port << 2 | 2, ((sq + 1) & 0x7f) << 1, 0x00, 0x08])
+                if repeats.seen(port, p): continue
                 try: on_data(port, p[2:])
                 except (IndexError, struct.error) as e:       # cut short: one bad message must not end the link
                     print(f'[vmcu] bad message on port {port}: {p.hex(" ")} ({e})', flush=True)
@@ -792,7 +844,7 @@ def main():
             # link control is port 0 only (p[0] == 0x01); port 4 also sends kind-1 type-1 frames (11 00 01 xx, every
             # 10 s) that are not link setup and must not reset the link
             if ch == 1 and port == 0 and typ == 0x03:         # Link Teardown: start over
-                link_up = False; txseq.clear(); startup.clear(); print('[vmcu] link teardown, reason', p[4], flush=True)
+                link_up = False; txseq.clear(); sender.clear(); repeats.clear(); startup.clear(); print('[vmcu] link teardown, reason', p[4], flush=True)
                 # keep `subscribed`: VS_CANShadow sets its ~150 filters once at boot (an early teardown came halfway through and
                 # dropped every ACU/AHU frame) and does not repeat them after the link comes back
                 # Link Tear Down Complete [01, 00, 83, counter] (SS_SCM_IPC SendLinkTeardownComplete 0x10d964 builds
@@ -805,7 +857,7 @@ def main():
                 # good (SS_SCM_IPC exits, link silent until reboot) if the retries go unanswered.
                 if link_up: print(f'[vmcu] link setup request {seq} while up: re-handshake', flush=True)
                 deframer.parts.clear(); startup.clear()    # nothing from before the setup is continued
-                txseq.clear()                              # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
+                txseq.clear(); sender.clear(); repeats.clear()   # (filters kept, see teardown; start.sh starts a fresh VMCU per boot)
                 # bytes 4..9 echo the request: 6..9 is the CCPU's link signature (f3 12 3a 21), checked
                 # against its own (SS_SCM_IPC 0x10e5f4); zeros -> "Incorrect signature" and the CCPU retries setup
                 body = list(p[4:10]) + [0] * (6 - len(p[4:10]))
