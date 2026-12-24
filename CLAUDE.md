@@ -332,6 +332,9 @@ Pick the lowest layer that is still simple, in this order:
 - A finger on the PC's touch screen (Linux): under Xwayland (GNOME 50) the window gets neither clicks nor touch events for
   it, only raw XInput2 events reach the root window. `poll_touch()` in `glhost.c` turns those into touches when its
   window is on top there. A real X server makes clicks of touches; nothing is done there.
+- WSL (`docs/windows-wsl.md`): Mesa 26.0 on Ubuntu 26.04 picks llvmpipe; `glhost.sh` sets `GALLIUM_DRIVER=d3d12` when `/dev/dxg` and
+  `/usr/lib/wsl/lib/libd3d12.so` exist. On an i5-8365U `glhost` then used 6 to 7 % of a CPU instead of 50 to 53 % while the
+  tabs of the HMI were tapped (two runs each); start time, touch delay and an idle unit did not differ clearly.
 - Logs: `out/logs/console.log` (unit console), `glhost.log`, `vmcu.log`, `uart1.log` (raw VMCU bytes).
 - Process-matching commands (`pkill -f`) must not contain the literal script names of the emulator in their
   own command line, or they match the shell running them. Use the patterns in `stop.sh`.

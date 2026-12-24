@@ -61,7 +61,7 @@ else
   # Debian / Ubuntu package names; on other distributions install the equivalents by hand.
   # tool:package pairs, then pkg-config module:package pairs
   TOOLS=(curl:curl patch:patch sha256sum:coreutils cc:gcc clang:clang ld.lld:lld ninja:ninja-build pkg-config:pkg-config
-         Xvfb:xvfb)
+         bzip2:bzip2 Xvfb:xvfb)
   MODS=(glib-2.0:libglib2.0-dev pixman-1:libpixman-1-dev slirp:libslirp-dev libpulse:libpulse-dev
         gl:libgl-dev x11:libx11-dev xi:libxi-dev)
   need_apt=()
@@ -95,11 +95,12 @@ else
     echo
     read -r -p "Install the missing packages (${need_apt[*]} ${opt_apt[*]}) with sudo apt-get now? [y/N] " yn || yn=
     [[ $yn == [yY]* ]] || die "Install them with:  sudo apt-get install ${need_apt[*]} ${opt_apt[*]}"
-    sudo apt-get install -y "${need_apt[@]}" "${opt_apt[@]}"
+    # wait up to 15 minutes for another apt: a new Ubuntu installs its updates in the background
+    sudo apt-get -o DPkg::Lock::Timeout=900 install -y "${need_apt[@]}" "${opt_apt[@]}"
   elif (( ${#opt_apt[@]} )); then
     echo
     read -r -p "Install ${opt_apt[*]} (optional, for video) with sudo apt-get now? [y/N] " yn || yn=
-    if [[ $yn == [yY]* ]]; then sudo apt-get install -y "${opt_apt[@]}"
+    if [[ $yn == [yY]* ]]; then sudo apt-get -o DPkg::Lock::Timeout=900 install -y "${opt_apt[@]}"
     else echo "Not installed: the unit runs without it, but skips the start-up animation."; fi
   fi
 fi

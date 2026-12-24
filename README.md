@@ -66,6 +66,8 @@ into `out/`. Run it again after updating synemu3.
 On Linux the unit's screen also opens in its own window (`GLHOST_SHOW=0` leaves it out); without a desktop a virtual
 X server (Xvfb) is used. The start-up animation needs FFmpeg's libavcodec (58 or newer), which the installer offers.
 
+The Linux version also runs on Windows in WSL: see [docs/windows-wsl.md](docs/windows-wsl.md).
+
 ## Running
 
 ```bash
