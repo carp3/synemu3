@@ -261,6 +261,9 @@ def car_clock(t):
 # granted. Without "stacked" the APIM forgets which app to resume, without the last "granted" it waits for ever: Android
 # Auto's music does not come back after the assistant, and MM_GalService asks again with every piece of sound until it
 # runs out of file descriptors and crashes.
+# With nothing left underneath (a USB stick removed while it plays, media replaced the radio) a car goes back to the radio,
+# with the same four frames. One frame with everything in it leaves the APIM in AUDIO_ST_CONN_WAIT_RELEASEAUDIOSRC_RSP: it
+# refuses every other source, and Android Auto plays silence.
 AHU = {'req': {}, 'clear_at': 0.0, 'stack': [], 'steps': []}    # stack: (source, priority); steps: frames still to send
 AHU_NONE = 12                                      # e_NotReqSrcType
 def ahu_1e6(op, resp, src, sysb, prio, st, rsrc, rprio):
@@ -294,8 +297,9 @@ def ahu_answer():
         stack[:] = [e for e in stack if e[0] != src] + [(src, prio)]
         if len(stack) > 1: under = stack[-2]
     elif op == 2:
-        top = bool(stack) and stack[-1][0] == src
+        top = not stack or stack[-1][0] == src
         stack[:] = [e for e in stack if e[0] != src]
+        if top and not stack and src not in (0, 2): stack.append((0, 7))
         if top and stack: back = stack[-1]
     elif op == 3: stack.clear()
     if op == 1 and src in (0, 2): AHU['on'] = True         # radio (AM/FM/DAB) playing
