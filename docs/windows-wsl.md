@@ -13,13 +13,15 @@ Tested with WSL 3.0.5 and Ubuntu 26.04 on Windows 11, on one laptop (Core i5-836
    firmware package can stay on the Windows disk:
 
    ```bash
+   sudo apt-get update
    cd ~
    git clone https://github.com/carp3/synemu3.git
    cd synemu3
    ./install.sh /mnt/c/Users/YOU/Downloads/NU5T-14G381-AE.tar.gz
    ```
 
-   The installer asks for your Ubuntu password when it installs packages.
+   The installer asks for your Ubuntu password when it installs packages. A new Ubuntu installs updates in the background
+   first; the installer waits for that.
 
 ## Running
 
