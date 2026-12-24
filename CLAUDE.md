@@ -236,6 +236,9 @@ Pick the lowest layer that is still simple, in this order:
   `OMAP5_AUDIO_TRACE=1` logs stream starts and stops to `out/qemu.out`.
 - In the guest, `/fs/mp/usr/bin/wave -a<card>:1 FILE.wav` and `waverec -a<card>:0` (with `/lib` in
   `LD_LIBRARY_PATH`) play and record on one card.
+- When playback stops, the driver polls XBUFFSTAT (McBSP + 0xb4) for "transmit buffer empty" (0x80), up to 100,000 times,
+  with the lock held that the capture interrupt needs too. The register has to read 0x80 from the start: with 0, each stop
+  took 0.6 s on a slow PC, and the assistant's voice in Android Auto, which comes in many pieces, was mostly silence.
 - Not modelled: the codec on I²C (a register file), the McBSP FIFO and its interrupts, volume (the car's amplifier).
 
 ### eMMC (MMC2)
