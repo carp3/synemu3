@@ -42,4 +42,8 @@ GALLIUM_DRIVER=llvmpipe ./start.sh
 
 ## Limits
 
-- Android Auto with a phone has not been tried in WSL. WSL doesn't see the computer's USB devices by itself.
+- WSL doesn't see the computer's USB devices by itself. Android Auto worked in a test with a phone handed over by
+  [usbipd-win](https://github.com/dorssel/usbipd-win), but slowly on that laptop: 5 to 12 pictures a second, and the
+  assistant's voice had cuts. There is no guide for that yet.
+- On that laptop all sound from WSL stopped a few times during Android Auto tests; the cause is not known. Stopping the
+  unit brought it back.
