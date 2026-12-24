@@ -668,11 +668,16 @@ static void poll_input(void)
         while ((n = recv(input_fd, line, sizeof line - 1, MSG_DONTWAIT)) > 0) { line[n] = 0; input_line(line); }
 #endif
     if (access(ctl("glinput.cmd"), F_OK)) return;
-    f = fopen(ctl("glinput.cmd"), "r");
+    /* Take the file away before reading it: a line added between the last read and the delete was lost, and on Windows,
+       where a file the web server has open cannot be deleted, the lines were read twice. There the rename fails too,
+       and the file waits for the next poll. */
+    unlink(ctl("glinput.rd"));
+    if (rename(ctl("glinput.cmd"), ctl("glinput.rd"))) return;
+    f = fopen(ctl("glinput.rd"), "r");
     if (!f) return;
     while (fgets(line, sizeof line, f)) input_line(line);
     fclose(f);
-    unlink(ctl("glinput.cmd"));
+    unlink(ctl("glinput.rd"));
 }
 static int window_to_display(int x, int y, u32 *dx, u32 *dy)
 {
