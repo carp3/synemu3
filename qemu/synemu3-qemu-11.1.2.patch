@@ -3279,7 +3279,83 @@
      int                              bus_num;
      int                              addr;
      char                             port[16];
-@@ -293,6 +294,14 @@
+@@ -256,25 +257,63 @@
+ 
+ #else
+ 
+-static QEMUTimer *poll_timer;
+-static uint32_t request_count;
++/*
++ * synemu3: libusb has no file descriptors to poll on Windows. Looking for finished transfers every 10 ms (what QEMU does)
++ * limits bulk transfers to one or two hundred a second: too slow for Android Auto, whose sound alone needs about a
++ * hundred. Instead a thread waits inside libusb. It only queues what has finished; the callbacks run in the main loop,
++ * under the BQL, as on other hosts.
++ */
++typedef struct USBHostDone {
++    struct libusb_transfer *xfer;
++    void (*fn)(struct libusb_transfer *xfer);
++    QSIMPLEQ_ENTRY(USBHostDone) next;
++} USBHostDone;
+ 
+-static void usb_host_timer_kick(void)
++static QSIMPLEQ_HEAD(, USBHostDone) done_queue = QSIMPLEQ_HEAD_INITIALIZER(done_queue);
++static QemuMutex done_lock;
++static QEMUBH *done_bh;
++
++static void usb_host_done_add(struct libusb_transfer *xfer, void (*fn)(struct libusb_transfer *xfer))
+ {
+-    int64_t delay_ns;
++    USBHostDone *d = g_new(USBHostDone, 1);
+ 
+-    delay_ns = request_count
+-        ? (NANOSECONDS_PER_SECOND / 100)  /* 10 ms interval with active req */
+-        : (NANOSECONDS_PER_SECOND);       /* 1 sec interval otherwise */
+-    timer_mod(poll_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
++    d->xfer = xfer;
++    d->fn = fn;
++    qemu_mutex_lock(&done_lock);
++    QSIMPLEQ_INSERT_TAIL(&done_queue, d, next);
++    qemu_mutex_unlock(&done_lock);
++    qemu_bh_schedule(done_bh);
+ }
+ 
+-static void usb_host_timer(void *opaque)
++static void usb_host_done_run(void *opaque)
+ {
+-    struct timeval tv = { 0, 0 };
++    for (;;) {
++        USBHostDone *d;
+ 
+-    libusb_handle_events_timeout(ctx, &tv);
+-    usb_host_timer_kick();
++        qemu_mutex_lock(&done_lock);
++        d = QSIMPLEQ_FIRST(&done_queue);
++        if (d) {
++            QSIMPLEQ_REMOVE_HEAD(&done_queue, next);
++        }
++        qemu_mutex_unlock(&done_lock);
++        if (!d) {
++            break;
++        }
++        d->fn(d->xfer);
++        g_free(d);
++    }
++}
++
++static void *usb_host_event_thread(void *opaque)
++{
++    for (;;) {
++        struct timeval tv = { 1, 0 };
++
++        if (libusb_handle_events_timeout(ctx, &tv) != 0) {
++            g_usleep(10000);
++        }
++    }
++    return NULL;
+ }
+ 
+ #endif /* !CONFIG_WIN32 */
+@@ -293,14 +332,26 @@
      if (rc != 0) {
          return -1;
      }
@@ -3294,7 +3370,125 @@
  #if LIBUSB_API_VERSION >= 0x01000106
      libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, loglevel);
  #else
-@@ -1884,6 +1893,20 @@
+     libusb_set_debug(ctx, loglevel);
+ #endif
+ #ifdef CONFIG_WIN32
+-    poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_host_timer, NULL);
+-    usb_host_timer_kick();
++    qemu_mutex_init(&done_lock);
++    done_bh = qemu_bh_new(usb_host_done_run, NULL);
++    {
++        QemuThread thread;
++        qemu_thread_create(&thread, "libusb", usb_host_event_thread, NULL, QEMU_THREAD_DETACHED);
++    }
+ #else
+     libusb_set_pollfd_notifiers(ctx, usb_host_add_fd,
+                                 usb_host_del_fd,
+@@ -388,18 +439,11 @@
+         r->buffer = g_malloc(bufsize);
+     }
+     QTAILQ_INSERT_TAIL(&s->requests, r, next);
+-#ifdef CONFIG_WIN32
+-    request_count++;
+-    usb_host_timer_kick();
+-#endif
+     return r;
+ }
+ 
+ static void usb_host_req_free(USBHostRequest *r)
+ {
+-#ifdef CONFIG_WIN32
+-    request_count--;
+-#endif
+     QTAILQ_REMOVE(&r->host->requests, r, next);
+     libusb_free_transfer(r->xfer);
+     g_free(r->buffer);
+@@ -418,7 +462,11 @@
+     return NULL;
+ }
+ 
++#ifdef CONFIG_WIN32
++static void usb_host_req_complete_ctrl_main(struct libusb_transfer *xfer)
++#else
+ static void LIBUSB_CALL usb_host_req_complete_ctrl(struct libusb_transfer *xfer)
++#endif
+ {
+     USBHostRequest *r = xfer->user_data;
+     USBHostDevice  *s = r->host;
+@@ -468,7 +516,18 @@
+     }
+ }
+ 
++#ifdef CONFIG_WIN32
++static void LIBUSB_CALL usb_host_req_complete_ctrl(struct libusb_transfer *xfer)
++{
++    usb_host_done_add(xfer, usb_host_req_complete_ctrl_main);
++}
++#endif
++
++#ifdef CONFIG_WIN32
++static void usb_host_req_complete_data_main(struct libusb_transfer *xfer)
++#else
+ static void LIBUSB_CALL usb_host_req_complete_data(struct libusb_transfer *xfer)
++#endif
+ {
+     USBHostRequest *r = xfer->user_data;
+     USBHostDevice  *s = r->host;
+@@ -497,6 +556,13 @@
+     }
+ }
+ 
++#ifdef CONFIG_WIN32
++static void LIBUSB_CALL usb_host_req_complete_data(struct libusb_transfer *xfer)
++{
++    usb_host_done_add(xfer, usb_host_req_complete_data_main);
++}
++#endif
++
+ static void usb_host_req_abort(USBHostRequest *r)
+ {
+     USBHostDevice  *s = r->host;
+@@ -519,8 +585,12 @@
+ 
+ /* ------------------------------------------------------------------------ */
+ 
++#ifdef CONFIG_WIN32
++static void usb_host_req_complete_iso_main(struct libusb_transfer *transfer)
++#else
+ static void LIBUSB_CALL
+ usb_host_req_complete_iso(struct libusb_transfer *transfer)
++#endif
+ {
+     USBHostIsoXfer *xfer = transfer->user_data;
+ 
+@@ -544,6 +614,13 @@
+     }
+ }
+ 
++#ifdef CONFIG_WIN32
++static void LIBUSB_CALL usb_host_req_complete_iso(struct libusb_transfer *xfer)
++{
++    usb_host_done_add(xfer, usb_host_req_complete_iso_main);
++}
++#endif
++
+ static USBHostIsoRing *usb_host_iso_alloc(USBHostDevice *s, USBEndpoint *ep)
+ {
+     USBHostIsoRing *ring = g_new0(USBHostIsoRing, 1);
+@@ -1082,7 +1159,12 @@
+         struct timeval tv;
+         memset(&tv, 0, sizeof(tv));
+         tv.tv_usec = 2500;
++#ifdef CONFIG_WIN32
++        g_usleep(tv.tv_usec);           /* the event thread collects them */
++        usb_host_done_run(NULL);
++#else
+         libusb_handle_events_timeout(ctx, &tv);
++#endif
+         if (--limit == 0) {
+             /*
+              * Don't wait forever for libusb calling the complete
+@@ -1884,6 +1966,20 @@
                      continue;
                  }
                  if (s->dh != NULL) {
@@ -3315,3 +3509,83 @@
                      continue;
                  }
                  if (usb_host_open(s, devs[i], 0) < 0) {
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -321,6 +321,43 @@
+ }
+ 
+ 
++#ifdef _WIN32
++/*
++ * synemu3: g_poll() waits whole milliseconds and wakes up on a tick of the
++ * system timer, which is 15.6 ms when Windows ignores timeBeginPeriod(). The
++ * guest has a 1 ms tick. A high resolution timer (Windows 10 1803) as one
++ * more object to wait for ends the wait on time.
++ */
++static int poll_hires(GPollFD *fds, guint nfds, int64_t timeout)
++{
++    static __thread HANDLE timer;
++    static __thread bool tried;
++    g_autofree GPollFD *more = NULL;
++    LARGE_INTEGER due;
++    int ret;
++
++    if (!tried) {
++        tried = true;
++        timer = CreateWaitableTimerExW(NULL, NULL,
++                                       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                       TIMER_ALL_ACCESS);
++    }
++    due.QuadPart = -(int64_t)DIV_ROUND_UP(timeout, 100);
++    if (!timer || nfds >= MAXIMUM_WAIT_OBJECTS - 1 ||
++        !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
++        return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
++    }
++    more = g_new(GPollFD, nfds + 1);
++    memcpy(more, fds, nfds * sizeof(*fds));
++    more[nfds].fd = (gintptr)timer;
++    more[nfds].events = G_IO_IN;
++    more[nfds].revents = 0;
++    ret = g_poll(more, nfds + 1, qemu_timeout_ns_to_ms(timeout));
++    memcpy(fds, more, nfds * sizeof(*fds));
++    return ret > 0 && more[nfds].revents ? ret - 1 : ret;
++}
++#endif
++
+ /* qemu implementation of g_poll which uses a nanosecond timeout but is
+  * otherwise identical to g_poll
+  */
+@@ -343,6 +380,11 @@
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef _WIN32
++    if (timeout > 0) {
++        return poll_hires(fds, nfds, timeout);
++    }
++#endif
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
+ }
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -52,6 +52,19 @@
+     SetConsoleCtrlHandler(qemu_ctrl_handler, TRUE);
+     timeGetDevCaps(&mm_tc, sizeof(mm_tc));
+     timeBeginPeriod(mm_tc.wPeriodMin);
++    /*
++     * synemu3: Windows 11 may ignore that, and slow the process down, when it
++     * thinks nobody sees or hears the process. Ask it not to.
++     */
++    {
++        PROCESS_POWER_THROTTLING_STATE st = {
++            .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
++            .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
++                           PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
++        };
++        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
++                              &st, sizeof(st));
++    }
+     atexit(os_undo_timer_resolution);
+ }
+ 
