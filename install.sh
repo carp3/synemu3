@@ -61,7 +61,7 @@ else
   # Debian / Ubuntu package names; on other distributions install the equivalents by hand.
   # tool:package pairs, then pkg-config module:package pairs
   TOOLS=(curl:curl patch:patch sha256sum:coreutils cc:gcc clang:clang ld.lld:lld ninja:ninja-build pkg-config:pkg-config
-         Xvfb:xvfb)
+         bzip2:bzip2 Xvfb:xvfb)
   MODS=(glib-2.0:libglib2.0-dev pixman-1:libpixman-1-dev slirp:libslirp-dev libpulse:libpulse-dev
         gl:libgl-dev x11:libx11-dev xi:libxi-dev)
   need_apt=()
