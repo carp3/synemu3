@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,1044 @@
+@@ -0,0 +1,1047 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1204,6 +1204,9 @@
 +            { 0x4ae06110, 4 },   /* CM_SYS_CLKSEL: 19.2 MHz */
 +            { 0x4a00416c, 0x3200 }, /* DPLL_USB CLKSEL: M=50 N=0 */
 +            { 0x4a004170, 1 },      /* DPLL_USB DIV_M2 */
++            /* McBSP1..3 XBUFFSTAT: transmit buffer empty. When playback stops, the sound driver polls this up to 100,000
++             * times (0.6 s on a slow PC) with its lock held: a short gap became a long one, and recording stood still. */
++            { 0x490220b4, 0x80 }, { 0x490240b4, 0x80 }, { 0x490260b4, 0x80 },
 +        };
 +        for (n = 0; n < ARRAY_SIZE(rst); n++) {
 +            memcpy(regs->store + (rst[n].a - OMAP5_L4_BASE), &rst[n].v, 4);
