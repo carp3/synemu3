@@ -174,6 +174,7 @@ u32 eglSwapBuffers(void *d, void *sv)
     } else {
         glFinish();                                 /* off-screen surface: nothing to show */
     }
+    if (!(swaps & 127)) { gb_lock(); gb_reap(); gb_unlock(); }
     if (++swaps <= 3) gb_logv("eglSwapBuffers", swaps, s ? s->w : 0, s ? s->h : 0);
     return 1;
 }

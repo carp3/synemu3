@@ -19,6 +19,8 @@ static volatile int *xlock, *xowner;   /* cross-process lock in the window */
 static volatile int local_lock;        /* threads of this process */
 static int ready, offline, reserved;
 
+static void reap(void);
+
 static void setup(void)
 {
     void *r, *w;
@@ -37,6 +39,7 @@ static void setup(void)
     win = (u32 *)w;
     xlock = (volatile int *)((u8 *)w + GB_HALF - 16);
     xowner = xlock + 1;
+    reap();                            /* before the first GL call, so that this process gets a place */
 }
 
 static void xacquire(void)
@@ -61,6 +64,28 @@ static void xrelease(void)
     *xowner = 0;
     __atomic_store_n(xlock, 0, __ATOMIC_RELEASE);
 }
+
+/* The host cannot see a process end, and it has room for a limited number. So each new process, and now and then one that
+ * draws, asks for the list and reports those that no longer exist. */
+static void reap(void)
+{
+    u32 pids[32], n, i;
+    if (offline)
+        return;
+    xacquire();
+    win[0] = GB_HDR(GB_CLIENT, 1); win[1] = (u32)getpid(); win[2] = GB_HDR(GB_CLIENTS, 0);
+    regs[REG_SEND] = 12;
+    n = regs[REG_REPLY] / 4;           /* a host without GB_CLIENTS answers nothing */
+    if (n > 32) n = 32;
+    memcpy(pids, win + GB_HALF / 4, n * 4);
+    for (i = 0; i < n; i++)
+        if ((int)pids[i] > 0 && kill((int)pids[i], 0) != 0 && *__get_errno_ptr() == 3 /* ESRCH */) {
+            win[2] = GB_HDR(GB_GONE, 1); win[3] = pids[i];
+            regs[REG_SEND] = 16;
+        }
+    xrelease();
+}
+void gb_reap(void) { if (!reserved) reap(); }
 
 void gb_lock(void)
 {

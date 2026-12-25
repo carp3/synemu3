@@ -102,6 +102,7 @@ typedef struct {
 
 #define MAX_CLIENTS 16
 static Client clients[MAX_CLIENTS], *cl = &clients[0];   /* clients[0]: batches without GB_CLIENT */
+static int need_present;
 
 #ifdef __APPLE__
 static CGLContextObj main_ctx, active_ctx;
@@ -238,6 +239,57 @@ static void enter_main(void)
     make_current(main_ctx);
 }
 
+/* the process has ended: free what it had, and take its window off the display */
+static void free_client(Client *c, const char *why)
+{
+    int k, shown = c->shown && c->visible;
+    u32 i;
+    fprintf(stderr, "[glhost] GL process %d %s\n", c->pid, why);
+    if (c->ctx) {
+        make_current(c->ctx);
+        for (k = 0; k < GB_K_COUNT; k++)
+            for (i = 1; i < c->ncap[k]; i++) {
+                GLuint h = c->names[k][i];
+                if (!h) continue;
+                switch (k) {
+                case GB_K_TEXTURE: glDeleteTextures(1, &h); break;
+                case GB_K_BUFFER: glDeleteBuffers(1, &h); break;
+                case GB_K_FRAMEBUFFER: glDeleteFramebuffersEXT(1, &h); break;
+                case GB_K_RENDERBUFFER: glDeleteRenderbuffersEXT(1, &h); break;
+                case GB_K_PROGRAM: if (glIsShader(h)) glDeleteShader(h); else glDeleteProgram(h); break;
+                }
+            }
+        for (i = 0; i < 16; i++) if (c->attr_vbo[i]) glDeleteBuffers(1, &c->attr_vbo[i]);
+        if (c->index_vbo) glDeleteBuffers(1, &c->index_vbo);
+        if (c->fbo) {
+            glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+            glDeleteFramebuffersEXT(1, &c->fbo);
+            glDeleteTextures(1, &c->color);
+            glDeleteRenderbuffersEXT(1, &c->depth);
+        }
+        make_current(main_ctx);
+        if (c->ctx != main_ctx) {
+#ifdef __APPLE__
+            CGLDestroyContext(c->ctx);
+#elif defined(_WIN32)
+            wglDeleteContext(c->ctx);
+#else
+            glXDestroyContext(main_dpy, c->ctx);
+#endif
+        }
+    }
+    for (k = 0; k < GB_K_COUNT; k++) free(c->names[k]);
+    memset(c, 0, sizeof *c);
+    if (cl == c) cl = &clients[0];
+    if (shown) need_present = 1;
+}
+static void client_gone(int pid)
+{
+    int i;
+    for (i = 1; i < MAX_CLIENTS; i++)
+        if (clients[i].used && clients[i].pid == pid && &clients[i] != cl) free_client(&clients[i], "has ended");
+}
+
 static void select_client(int pid)
 {
     int i, free_slot = -1;
@@ -353,7 +405,6 @@ static char *translate_shader(const char *src, u32 n, GLint *out_len)
  * ------------------------------------------------------------------------------------------------------------ */
 typedef struct { u32 id; GLuint tex; int x, y, w, h, z, visible, alpha, opaque, ready; } Raster;
 static Raster rasters[16];
-static int need_present;
 
 static Raster *raster_slot(u32 id)
 {
@@ -1045,6 +1096,12 @@ static void execute(u32 *w, u32 bytes)
         w += 1 + n;
         switch (op) {
         case GB_CLIENT: select_client((int)a[0]); continue;
+        case GB_CLIENTS: {
+            u32 pids[MAX_CLIENTS], k = 0; int i;
+            for (i = 1; i < MAX_CLIENTS; i++) if (clients[i].used && &clients[i] != cl) pids[k++] = clients[i].pid;
+            reply_data(pids, k * 4);
+            continue; }
+        case GB_GONE: if (n >= 1) client_gone((int)a[0]); continue;
         case GB_GPS: gps(); continue;
         case GB_INPUT: {
             u32 k = nevents > 64 ? 64 : nevents;

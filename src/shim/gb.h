@@ -16,6 +16,7 @@ extern unsigned long strlen(const char *); extern int strcmp(const char *, const
 extern int strncmp(const char *, const char *, unsigned long);
 extern int open(const char *, int, ...); extern long write(int, const void *, unsigned long); extern int close(int);
 extern int usleep(unsigned); extern int sched_yield(void); extern int getpid(void); extern int kill(int, int);
+extern int *__get_errno_ptr(void);
 extern void *mmap_device_memory(void *, unsigned long, int, int, unsigned long long);
 
 #include "gbproto.h"
@@ -27,6 +28,7 @@ void gb_unlock(void);
 u32 *gb_put(u32 op, u32 words);        /* append a record, returns its payload (words * 4 bytes) */
 void gb_flush(void);                   /* send what is queued */
 u32 gb_call(const u32 **reply);        /* send and wait; returns the reply length in bytes */
+void gb_reap(void);                    /* tell the host which processes have ended; call with the lock held */
 void gb_log(const char *text);
 void gb_logv(const char *text, u32 a, u32 b, u32 c);
 /* copy n bytes to a payload and zero the padding up to the next word */

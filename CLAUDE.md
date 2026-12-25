@@ -82,6 +82,12 @@ Pick the lowest layer that is still simple, in this order:
 - Protocol: `src/shim/gbproto.h`. Records are `GB_HDR(op, words)`; each batch starts with `GB_CLIENT(pid)`.
   Plain GL calls come from the `GB_PLAIN_CALLS` X-macro. To add a call or service: add an op in `gbproto.h`,
   encode it in the shim (`gb_call` for a reply, queued otherwise), and handle it in `glhost.c`.
+- glhost keeps a context, the GL objects and the window of 15 guest processes and cannot see one end. The shim reports
+  it: a new process (`setup()` in `gb.c`), one that draws (every 128 swaps) and the window manager (`wt_reap()` in
+  `screen.c`, which also closes the windows of crashed programs) ask for the list (`GB_CLIENTS`) and send `GB_GONE` for
+  every pid that no longer exists. Never free a place just because its process is silent: Ford's own programs draw
+  rarely and need their objects. "too many GL processes" in `glhost.log` means the places ran out: programs then share one
+  context and draw wrong pictures. Both sides must be new: with older guest libraries the limit is as before.
 - The guest is soft-float ARM: floats travel as `u32`. The firmware's libc lacks some AEABI helpers
   (`__aeabi_i2f` and others), so don't let the compiler emit them (see `aeabi.c`, `int_to_float` in `gl.c`).
 

@@ -247,12 +247,30 @@ static int my_group(const char *g) {
     for (i = 0; i < ngroups; i++) if (!strncmp(groups[i]->name, g, 64)) return 1;
     return 0;
 }
+/* A process that crashed never closed its windows: do it for it, as the real Screen does. Otherwise its last picture stays
+   on the display and takes the touches. The window manager calls this every two seconds or so. */
+static void wt_reap(wtab_t *t) {
+    u32 i, found = 0;
+    for (i = 0; i < NWIN; i++) {
+        swin_t *s = &t->w[i]; s32 pid = s->pid;
+        if (!s->used || s->closed || pid <= 0 || kill(pid, 0) == 0 || *__get_errno_ptr() != 3 /* ESRCH */) continue;
+        wt_lock(t);
+        if (s->used && !s->closed && s->pid == pid) {
+            s->closed = 1; s->visible = 0; s->gen = ++t->seq; found++;
+            if (t->cap_slot == (s32)i + 1) t->cap_slot = 0;
+        }
+        wt_unlock(t);
+        L("window of an ended process", i, pid, 0);
+    }
+    if (found) { gb_lock(); gb_reap(); gb_unlock(); }              /* and its picture */
+}
 /* per manager context: what it has already been told about each slot */
 typedef struct { u32 gen[NWIN]; sobj_t *proxy[NWIN]; u8 announced[NWIN]; } wmstate_t;
 static int wm_next_event(sobj_t *ctx, sobj_t *e) {
     wtab_t *t = wt(); wmstate_t *m; u32 i; swin_t s;
     int manager = ctx && (ctx->iv[P_TYPE][0] & 1);                    /* SCREEN_WINDOW_MANAGER_CONTEXT */
     if (!t || !ctx || (!manager && !ngroups)) return 0;
+    if (manager) { static u32 calls; if (!(++calls % 100)) wt_reap(t); }
     if (!ctx->mem) ctx->mem = calloc(1, sizeof(wmstate_t));
     m = (wmstate_t *)ctx->mem;
     for (i = 0; i < NWIN; i++) {

@@ -122,6 +122,8 @@ echo
 if [[ -z $FW ]]; then
   if [[ -f out/QNX-IFS-emu && -f out/emmc.qcow2 ]]; then
     ok "firmware images already prepared (pass the firmware path to rebuild them)"
+    echo "Building the guest libraries"               # the next start puts them into the boot image
+    bash src/shim/build.sh >/dev/null
   else
     die "Now run:  ./install.sh /path/to/NU5T-14G381-AE.tar.gz   (see README.md, \"Firmware\")"
   fi

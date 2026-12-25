@@ -18,6 +18,18 @@ STAMP = here / 'out' / 'QNX-IFS-emu.built'
 feat = features.load()
 
 
+def update_libraries():
+    """A Windows package updated in place has the new guest libraries in prebuilt/ only (prepare.py copied the old ones)"""
+    shim = here / 'src' / 'shim'
+    if not (shim / 'prebuilt').is_dir() or not (shim / 'out' / 'libscreen.so.1').exists(): return
+    for f in (shim / 'prebuilt').iterdir():
+        to = shim / 'out' / f.name
+        if f.is_file() and (not to.exists() or to.read_bytes() != f.read_bytes()): to.write_bytes(f.read_bytes())
+
+
+update_libraries()
+
+
 def build_id():
     """what the image depends on besides the firmware: this script, the guest libraries and the features"""
     h = hashlib.sha256(f'sound={feat["sound"]}'.encode())
