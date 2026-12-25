@@ -205,6 +205,14 @@ def patrol_check(cur, where):
 # Whole-file edits: (description, path on the /fs/mp partition, [(old, new), ...]).  The file
 # must appear verbatim (contiguously) exactly once in the image; replacements keep its length.
 FILE_PATCHES = [
+    # MM_GalService (Android Auto), PCM set-up at 0x16f500: 16 kHz sound (the assistant's voice, spoken directions) gets
+    # 1 to 2 fragments of 40 ms, all other sound 7 to 8. Whenever the voice runs dry, the program fills that buffer with
+    # silence and starts over. Under emulation the data is often late, and the voice was cut several times a second.
+    # Same buffer for both: movne r3,#7 ; strne ; movne r3,#8 ; strne -> the same without the condition. The voice
+    # starts about 0.25 s later.
+    ('Android Auto: the voice gets as much buffer as the music', 'apps/MM_GalService',
+     [(bytes.fromhex('a331a0e1 70358de5 0730a013 74358d15 0830a013 78358d15'),
+       bytes.fromhex('a331a0e1 70358de5 0730a0e3 74358de5 0830a0e3 78358de5'))]),
     # ss_launch_config.cfg column 5 is the CPU runmask. 0x02 = "core 1 only", but the VM has one
     # core, so posix_spawn() fails with EINVAL for VS_DiagService (-> no DE/as-built data, no
     # SS_DECache), VS_Illumination, devproxy, NAV_* ...  Allow both cores instead.
@@ -232,7 +240,9 @@ def main():
             sys.exit(f'{desc}: file not found exactly once (fragmented?)')
         new = data
         for old, rep in reps:
-            assert len(old) == len(rep); new = new.replace(old, rep)
+            assert len(old) == len(rep)
+            if old not in new: sys.exit(f'{desc}: original bytes not found in {path} (unsupported firmware?)')
+            new = new.replace(old, rep)
         edits.append((desc, i, new))
     for desc, ctx, old, new in PATCHES:
         i = m.find(ctx + old)

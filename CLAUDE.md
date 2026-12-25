@@ -501,6 +501,9 @@ Pick the lowest layer that is still simple, in this order:
   "Sound": capture used to be three quarters silence; and `vmcu.py`'s audio head unit hands the sound back afterwards).
   The host microphone is in use only while SYNC records: at idle no sDMA channel reads a McBSP receive register (checked
   after boot, 2026-12-23). QEMU's CoreAudio backend has no input, so on macOS the unit always hears silence.
+- `MM_GalService` gives the assistant's voice (16 kHz) a buffer of 1 to 2 fragments of 40 ms and all other sound 7 to 8,
+  and after every gap it fills that buffer with silence. Under emulation the voice came in dozens of pieces.
+  `emmc_patch.py` gives both the larger buffer (same file in NU5T-14G381-AD and -AE); the voice starts 0.25 s later.
 - Under Xwayland, glhost's "window on top" test for raw touches sees only X windows: a native Wayland window over the
   emulator does not stop a touch on it from reaching the unit.
 
