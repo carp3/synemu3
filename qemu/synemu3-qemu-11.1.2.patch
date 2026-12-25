@@ -3183,7 +3183,77 @@
 +type_init(pad_register_types)
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
-@@ -729,9 +729,11 @@
+@@ -42,6 +42,7 @@
+ #include "exec/helper-proto-common.h"
+ #include "tcg-accel-ops.h"
+ #include "tb-jmp-cache.h"
++#include "qemu/memalign.h"
+ #include "tb-hash.h"
+ #include "tb-context.h"
+ #include "tb-internal.h"
+@@ -213,6 +214,49 @@
+     return qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
+ }
+ 
++#ifndef CONFIG_USER_ONLY
++/* Look up a TB in the code cache, then in the hash table. */
++static TranslationBlock * __attribute__((noinline))
++tb_lookup_code(CPUState *cpu, TCGTBCPUState s)
++{
++    CPUCodeCache *cc = cpu->tb_code_cache;
++    unsigned flush_count = qatomic_read(&tb_ctx.tb_flush_count);
++    uintptr_t host_pc = tlb_code_host_pc(cpu, s.pc);
++    CPUCodeCacheSet *set;
++    TranslationBlock *tb;
++
++    if (unlikely(!host_pc)) {
++        return tb_htable_lookup(cpu, s);
++    }
++    if (unlikely(cc->tb_flush_count != flush_count)) {
++        memset(cc->set, 0, sizeof(cc->set));
++        cc->tb_flush_count = flush_count;
++    }
++    set = &cc->set[((host_pc >> 2) ^ (host_pc >> 13) ^ (host_pc >> 24)) %
++                   TB_CODE_CACHE_SETS];
++    for (int w = 0; w < TB_CODE_CACHE_WAYS; w++) {
++        if (set->way[w].host_pc != host_pc) {
++            continue;
++        }
++        tb = set->way[w].tb;
++        if (likely(tb->cs_base == s.cs_base &&
++                   tb->flags == s.flags &&
++                   tb_cflags(tb) == s.cflags &&
++                   (s.cflags & CF_PCREL || tb->pc == s.pc))) {
++            return tb;
++        }
++    }
++    tb = tb_htable_lookup(cpu, s);
++    if (tb && tb_page_addr1(tb) == -1) {
++        memmove(&set->way[1], &set->way[0],
++                sizeof(set->way[0]) * (TB_CODE_CACHE_WAYS - 1));
++        set->way[0].host_pc = host_pc;
++        set->way[0].tb = tb;
++    }
++    return tb;
++}
++#endif
++
+ /**
+  * tb_lookup:
+  * @cpu: CPU that will execute the returned translation block
+@@ -248,7 +292,11 @@
+         goto hit;
+     }
+ 
++#ifdef CONFIG_USER_ONLY
+     tb = tb_htable_lookup(cpu, s);
++#else
++    tb = tb_lookup_code(cpu, s);
++#endif
+     if (tb == NULL) {
+         return NULL;
+     }
+@@ -729,9 +777,11 @@
      if (replay_exception()) {
          const TCGCPUOps *tcg_ops = cpu->cc->tcg_ops;
  
@@ -3198,6 +3268,25 @@
          cpu->exception_index = -1;
  
          if (unlikely(cpu_single_stepping(cpu))) {
+@@ -1071,6 +1121,10 @@
+     }
+ 
+     cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++#ifndef CONFIG_USER_ONLY
++    cpu->tb_code_cache = qemu_memalign(64, sizeof(CPUCodeCache));
++    memset(cpu->tb_code_cache, 0, sizeof(CPUCodeCache));
++#endif
+     tlb_init(cpu);
+ #ifndef CONFIG_USER_ONLY
+     tcg_iommu_init_notifier_list(cpu);
+@@ -1085,6 +1139,7 @@
+ {
+ #ifndef CONFIG_USER_ONLY
+     tcg_iommu_free_notifier_list(cpu);
++    qemu_vfree(cpu->tb_code_cache);
+ #endif /* !CONFIG_USER_ONLY */
+ 
+     tlb_destroy(cpu);
 --- a/include/accel/tcg/cpu-ops.h
 +++ b/include/accel/tcg/cpu-ops.h
 @@ -171,6 +171,12 @@
@@ -4033,6 +4122,33 @@
  /* Called with tlb_c.lock held */
  static inline void tlb_set_dirty1_locked(CPUTLBEntry *tlb_entry,
                                           vaddr addr)
+@@ -1524,6 +1809,26 @@
+     return flags ? NULL : host;
+ }
+ 
++/* See tb-jmp-cache.h */
++uintptr_t tlb_code_host_pc(CPUState *cpu, vaddr pc)
++{
++    int mmu_idx = cpu_mmu_index(cpu, true);
++    CPUTLBEntry *e = tlb_entry(cpu, mmu_idx, pc);
++    CPUTLBEntryFull *full;
++    void *host;
++
++    /* Equal only if there are no TLB_* flags: a plain page of RAM or ROM */
++    if (unlikely(tlb_read_idx(e, MMU_INST_FETCH) != (pc & TARGET_PAGE_MASK))) {
++        (void)probe_access_internal(cpu, pc, 1, MMU_INST_FETCH, mmu_idx,
++                                    false, &host, &full, 0, false);
++        e = tlb_entry(cpu, mmu_idx, pc);    /* the table may have moved */
++        if (tlb_read_idx(e, MMU_INST_FETCH) != (pc & TARGET_PAGE_MASK)) {
++            return 0;
++        }
++    }
++    return (uintptr_t)pc + e->addend;
++}
++
+ /*
+  * Return a ram_addr_t for the virtual address for execution.
+  *
 --- a/include/exec/cputlb.h
 +++ b/include/exec/cputlb.h
 @@ -165,6 +165,45 @@
@@ -4092,6 +4208,14 @@
  } CPUTLBCommon;
  
  /*
+@@ -519,6 +521,7 @@
+     MemoryRegion *memory;
+ 
+     struct CPUJumpCache *tb_jmp_cache;
++    struct CPUCodeCache *tb_code_cache;     /* system mode, see tb-jmp-cache.h */
+ 
+     GArray *gdb_regs;
+     int gdb_num_regs;
 --- a/target/arm/cpu.h
 +++ b/target/arm/cpu.h
 @@ -764,6 +764,17 @@
@@ -4308,3 +4432,70 @@
      } else {
          tlb_flush(cs);
      }
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -30,4 +30,46 @@
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
++#ifndef CONFIG_USER_ONLY
++/*
++ * synemu3: a second level behind the jump cache, indexed and tagged by the
++ * host address of the code, which the TLB gives for the guest's pc.
++ *
++ * The jump cache goes by virtual address: every address space has its own, and
++ * a changed mapping clears it. A guest that switches address space thousands
++ * of times a second and shares most of its code (kernel, libraries) misses
++ * it all the time, and each miss went to the global hash table, whose memory
++ * is hardly ever in the host's caches. Here such code has one entry.
++ *
++ * Nothing has to be cleared when a mapping changes: the lookup starts from
++ * the TLB, so an entry is only found through a mapping that is valid now.
++ * The rest is checked against the TB itself; an invalidated one has
++ * CF_INVALID and never matches. TBs are freed only by tb_flush(), and the
++ * cache is emptied when tb_flush_count has changed. TBs that span two pages
++ * are not kept here. Touched by the owning vCPU thread only.
++ *
++ * One set is one 64-byte cache line; way 0 is the most recently added.
++ */
++#define TB_CODE_CACHE_WAYS 4
++#define TB_CODE_CACHE_SETS 2048
++
++typedef struct CPUCodeCacheSet {
++    struct {
++        uintptr_t host_pc;
++        TranslationBlock *tb;
++    } way[TB_CODE_CACHE_WAYS];
++} QEMU_ALIGNED(64) CPUCodeCacheSet;
++
++typedef struct CPUCodeCache {
++    CPUCodeCacheSet set[TB_CODE_CACHE_SETS];
++    unsigned tb_flush_count;
++} CPUCodeCache;
++
++/*
++ * The host address of the code at @pc, or 0 if it is not in plain RAM or ROM.
++ * Fills the TLB if needed, so it may raise the guest's exception.
++ */
++uintptr_t tlb_code_host_pc(CPUState *cpu, vaddr pc);
++#endif
++
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -897,10 +897,11 @@
+     CPUState *cpu;
+ 
+     if (tb_cflags(tb) & CF_PCREL) {
+-        /* A TB may be at any virtual address */
+-        CPU_FOREACH(cpu) {
+-            tcg_flush_jmp_cache(cpu);
+-        }
++        /*
++         * It may be at any virtual address. synemu3: leave it there instead of
++         * clearing every jump cache; tb_lookup() compares cflags and never
++         * returns a TB with CF_INVALID.
++         */
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+ 

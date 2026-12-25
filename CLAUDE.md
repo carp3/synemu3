@@ -268,6 +268,11 @@ Pick the lowest layer that is still simple, in this order:
   relies on `exit_request` being cleared only in `qemu_process_cpu_events()`: check that again when updating QEMU.
   Together a fifth less time to the HMI, and a quarter less CPU time while the screens are used. How long a screen
   takes to settle after a tap (about 1 s) did not change; what limits that is not known.
+- `tb_lookup_code()` (`accel/tcg/cpu-exec.c`, `tb-jmp-cache.h`) is a second level behind the jump cache, found by the
+  host address of the code. QNX programs share most of their code, but each address space has its own jump cache, and
+  every miss went to QEMU's global hash table: a third of the CPU threads' time with Android Auto playing music. An
+  entry needs no clearing when a mapping changes, because each lookup starts from the TLB. A jump cache by physical
+  address instead was slower. For the same reason invalidating a block no longer clears all jump caches.
 - To compare builds, start the same copy of `out/state.qcow2` several times, in turns, on an otherwise idle PC, and
   take the time to `eglSwapBuffers 3` in `glhost.log`. Single starts differ by 10%.
 
