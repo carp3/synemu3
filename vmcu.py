@@ -36,7 +36,7 @@ IPC_PORTS = (0, 4, 8, 24, 28, 33, 34, 38, 63)
 
 # AsBuilt: the VMCU owns the vehicle configuration and the CCPU (VS_DiagService) reads it at boot as OIDs on port 38.
 sys.path.insert(0, os.path.join(here, 'web'))
-import hostipc, features
+import hostipc, features, radio
 import asbuilt                                            # config/asbuilt.json store (shared with the web UI)
 _OIDMAP = {}
 def oid_fields():
@@ -273,6 +273,7 @@ def ahu_tx(cid, data):
     if 0xC0 <= cid <= 0xC3 and data: AHU['req'][cid] = data[0]
     if cid in (0xFA, 0xFB, 0xFC, 0xFE) and data: AHU.setdefault('tu', {})[cid] = data[0]
     if cid == 0x120 and data and data[0] == 1: tuner_cmd(AHU.get('tu', {}))
+    if data and RADIO.stations and TUNER['band'] == 'FM': RADIO.request(cid, data[0])
 def ahu_answer():
     r = AHU['req']; op = r.get(0xC3, 0)
     if not op: return
@@ -314,12 +315,17 @@ def ahu_answer():
 # latched by a 0x120 pulse; it switches its page only when the radio reports a change. Status frames (decoded order):
 # 0x2D5 ACU_Send_Signals: b0 CurrentRadioBand (1/2 = FM bank 1/2, 4+ = AM), b1 bits 2-3 InfotainmentAudio_St (1 = on),
 # b4 bits 0-2 + b5 = frequency (FM: 76 MHz + n * 50 kHz); 0x1E9 = PS name (8 chars); 0x2DE = DAB tuner (b0
-# CurrTURadioBand, SID b1..b3, b4 bit 7 SID valid); 0x2F5 b0 bits 4-7 CurrTUBand. Two demo stations, no AM.
+# CurrTURadioBand, SID b1..b3, b4 bit 7 SID valid); 0x2F5 b0 bits 4-7 CurrTUBand. Two demo stations, no AM. FM stations
+# the user chose (web UI, Radio page) replace the demo FM one: radio.py.
 TUNER = {'band': 'FM', 'fmbank': 1, 'n': 0}
+RADIO = radio.Tuner(radio.load()['stations'])
 FM_N = (100000 - 76000) // 50                       # 100.0 MHz
 def tuner_frames():
     t = TUNER; t['n'] += 1
-    if t['band'] == 'FM':
+    if t['band'] == 'FM' and RADIO.stations:
+        RADIO.bank = t['fmbank']; new = RADIO.frames()
+        CAN_DATA.update({i: dec8(b) for i, b in new.items()}); EMU.update(new)
+    elif t['band'] == 'FM':
         CAN_DATA[0x2D5] = dec8([t['fmbank'], 0x04, 0, 0, FM_N >> 8, FM_N & 0xff, 0, 0])
         CAN_DATA[0x1E9] = dec8(list(b'DEMO FM '))
         CAN_DATA[0x2F5] = bytes(8)
@@ -335,6 +341,13 @@ def tuner_cmd(sig):
         TUNER['band'] = 'FM' if band == 1 else 'DAB'
         TUNER['fmbank'] = 3 - TUNER['fmbank']           # 1 <-> 2: the HMI acts on a change of CurrentRadioBand
         tuner_frames(); print(f"[vmcu] AHU tuner: {TUNER['band']}", flush=True)
+def tuner_state():
+    """for the web UI, which plays the broadcast"""
+    st = {'on': AHU.get('on', False), 'band': TUNER['band'], 'name': 'DEMO FM' if TUNER['band'] == 'FM' else 'DEMO DAB'}
+    if TUNER['band'] == 'FM' and RADIO.stations:
+        s = None if RADIO.seek else RADIO.station()
+        st.update(name=s['name'].strip() if s else '', freq=RADIO.freq, pi=s['pi'] if s else '', chosen=True)
+    return st
 # Faceplate (ICP on LIN, frame 0x002 ICPBtnStateRotary, decoded order): b1 BtnID_A, b5 low nibble Coding_A (1 pressed,
 # 0 released), b7 low nibble VolumeCmd + 7, high nibble RotaryCmd + 7 (0x77 = knobs still). A release keeps the ID with
 # coding 0 (an ID-0 frame reads as key "0" released and the HMI never sees the key go up). IDs (HMI_AL -> HMI key):
@@ -580,7 +593,7 @@ def main():
             elif msg[0] == 0x02:                          # SEND_SIGNAL_ARRAY: the CCPU transmits on CAN
                 for bus, cid, data in parse_send_array(msg):
                     if bus == 1: can_log('tx', cid, data); ahu_tx(cid, data)
-                ahu_answer()
+                ahu_answer(); RADIO.request_end()
                 send_data(28, [0x82, 0x00] + tid)
             elif msg[0] == 0x06:                          # REGISTER_SIGNAL_NOTIFICATION: nos16 + (id32, 2) like 0x04;
                 nos = msg[4] | msg[5] << 8                # these ids (faceplate 0x2A0.., LIN 0x002) get pushed too
@@ -676,6 +689,9 @@ def main():
         if link_up and grant_at and not asleep and time.time() >= grant_at:    # periodic credit refresh, as the CCPU does
             grant_at = time.time() + 1.0; first = not credit_logged; credit_logged = True
             for port in IPC_PORTS: send([port << 2 | 2, 0x01, 0x00, 0x08], quiet=not first)
+        if link_up and not asleep and RADIO.stations and TUNER['band'] == 'FM':
+            if RADIO.tick(AHU.get('on', False)): tuner_frames()
+            while RADIO.messages: send_data(33, RADIO.messages.pop(0))
         if link_up and subscribed and not asleep and not sender.behind(28) and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
             last_can = time.time(); car_clock(time.time() + rtc['ofs']); ahu_tick()
             known = {i & 0xffff for i in subscribed}       # emulated nodes (AHU/ACU) and web overrides: frames the CCPU only
@@ -719,6 +735,11 @@ def main():
                     elif k == 'clock':                         # 'host' or unix seconds
                         rtc['ofs'] = 0.0 if v == 'host' else float(v) - time.time(); rtc['next'] = 0
                     elif k in ('icp', 'knob'): icp_cmd(k, v)
+                    elif k == 'radio':                         # "radio load" (new choice of stations) | "radio 92600"
+                        if v == 'load': RADIO.set(radio.load()['stations'])
+                        else: RADIO.tune(int(v))
+                        if not RADIO.stations: CAN_DATA.pop(0x2D8, None)
+                        tuner_frames()
                     elif k == 'can':                           # "can 3B3 41000000..." | "can 3B3 -" (clear override)
                         cid, _, hx = v.partition(' '); cid = int(cid, 16) & 0x7ff
                         if hx.strip() in ('', '-'): OVR.pop(cid, None)
@@ -735,8 +756,7 @@ def main():
             write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'asbuilt': asbuilt_at[0], 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
                              'subscribed': sorted('%03X' % (i & 0xffff) for i in subscribed if i >> 24 == 1),
                              'polled': sorted('%03X' % i for i in CANLOG['polled']),
-                             'radio': {'on': AHU.get('on', False), 'band': TUNER['band'],   # web UI plays the demo track
-                                       'name': 'DEMO FM' if TUNER['band'] == 'FM' else 'DEMO DAB'}})
+                             'radio': tuner_state()})
         v = take('vmcu_ign')                               # runtime ignition change (web UI): off|acc|run|start
         if v is not None:
             v = v.strip()

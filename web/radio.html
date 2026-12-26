@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Radio</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 900px; margin: auto; padding: 24px 20px; }
+  p { color: var(--dim); }
+  ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 0; list-style: none; margin: 0 0 20px; }
+  li + li { border-top: 1px solid var(--line); }
+  li label, li > div { padding: 12px 16px; display: grid; grid-template-columns: 20px 1fr; gap: 2px 12px; align-items: center; }
+  li label { cursor: pointer; }
+  li input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  li small { grid-column: 2; color: var(--dim); }
+  code { background: var(--bg); border-radius: 4px; padding: 1px 5px; }
+  button { font: inherit; border: 1px solid var(--accent); border-radius: 6px; padding: 5px 12px; color: #fff; background: var(--accent); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+  h2 { font-size: 15px; margin: 28px 0 4px; font-weight: 600; }
+  button.alt { background: transparent; color: var(--accent); }
+  li > div b + span, li > div select { justify-self: start; }
+  #d-grow, #d-what { grid-column: 2; }
+  select { font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+  .spin::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: r 1s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  /* top bar, the same on every page */
+  #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; flex-wrap: wrap; }
+  #top nav a { color: #9aa0a6; text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: #e8eaed; background: #1f2226; }
+  #top nav a.on { color: #e8eaed; background: #1f2226; box-shadow: inset 0 -2px 0 #3b8eea; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  input, select { font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; }
+  table { width: 100%; border-collapse: collapse; } th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px; }
+  td, th { padding: 4px 6px 4px 0; } td input:not([type=checkbox]) { width: 100%; } tr.now td:first-child { box-shadow: -3px 0 0 var(--accent); }
+  button.small { padding: 2px 8px; }
+  @media (max-width: 700px) { #top { height: auto; padding: 8px 12px; } #top nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/radio" class="on">Radio</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
+</header>
+<main>
+  <p>FM stations the emulated car radio receives. SYNC shows a station's logo when its table has that frequency and PI code,
+    and shows
+    RadioText when "Radio Text" is on in Settings, Radio. The logo pictures are not in the firmware package: they come with the
+    radio logos update, <code>/fs/images/station_logos.img</code>.</p>
+  <div class="row"><label>Country <select id="country"><option value="">–</option></select></label>
+    <button id="typical" class="alt" disabled>Fill in typical stations</button>
+    <button id="source" class="alt"></button></div>
+  <div class="row"><label>Frequency <select id="freq" disabled></select></label> <label>PI code <select id="pi" disabled></select></label>
+    <button id="add" class="alt" disabled>Add</button> <button id="blank" class="alt">Add an empty row</button></div>
+  <table><thead><tr><th style="width:92px">MHz<th style="width:76px">PI<th style="width:120px">Name (8)<th>RadioText (64)<th>Traffic<th></tr></thead><tbody id="list"></tbody></table>
+  <div class="row"><button id="save">Save</button> <span role="status" id="msg"></span></div>
+  <p>The names are placeholders: the table has no station names. The choice is kept in <code>config/radio.json</code>.
+    With no stations the radio plays its demo station.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s), mhz = f => (f / 1000).toFixed(2).replace(/0$/, '');
+let avail = {}, typical = [], source = null, now = 0;
+const say = (t, bad) => { $('#msg').textContent = t; $('#msg').dataset.error = !!bad; };
+const names = new Intl.DisplayNames(['en'], { type: 'region' });
+async function api(body) {
+  const r = await fetch('/api/radio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Failed.');
+  return j;
+}
+function row(s) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td><input class="f" inputmode="decimal"><td><input class="p" maxlength="4"><td><input class="n" maxlength="8"><td><input class="t" maxlength="64">' +
+    '<td><input class="tp" type="checkbox"><td style="white-space:nowrap"><button class="small alt go">Tune</button> <button class="small alt del">Remove</button>';
+  tr.querySelector('.f').value = s.freq ? mhz(s.freq) : ''; tr.querySelector('.p').value = s.pi; tr.querySelector('.n').value = s.name;
+  tr.querySelector('.t').value = s.text; tr.querySelector('.tp').checked = s.tp;
+  tr.querySelector('.del').onclick = () => { tr.remove(); say('Not saved yet.'); };
+  tr.querySelector('.go').onclick = () => api({ tune: freqOf(tr) }).catch(e => say(e.message, true));
+  tr.oninput = () => say('Not saved yet.');
+  $('#list').append(tr);
+}
+const freqOf = tr => Math.round(parseFloat(tr.querySelector('.f').value.replace(',', '.')) * 1000);
+const show = list => { $('#list').textContent = ''; list.forEach(row); mark(); };
+const mark = () => document.querySelectorAll('#list tr').forEach(tr => tr.classList.toggle('now', freqOf(tr) === now));
+function options(sel, list, text) { sel.replaceChildren(...list.map(v => new Option(text(v), v))); sel.disabled = !list.length; }
+function pis() {
+  const f = +$('#freq').value; options($('#pi'), Object.keys(avail).filter(p => avail[p].includes(f)).sort(), p => p);
+  $('#add').disabled = !$('#pi').value;
+}
+async function choose() {
+  const c = $('#country').value, j = c ? await (await fetch('/api/radio?country=' + c)).json() : {};
+  avail = j.available || {}; typical = j.typical || []; $('#typical').disabled = !typical.length;
+  options($('#freq'), [...new Set(Object.values(avail).flat())].sort((a, b) => a - b), mhz); pis();
+}
+function heading(j) {
+  source = j.source;
+  $('#source').textContent = source === 'unit' ? "Use the firmware's station table" : "Use the running unit's station table";
+  $('#source').title = 'After an update of the logos the unit has a newer table than the firmware package.';
+  const keep = $('#country').value || j.country;
+  $('#country').replaceChildren(new Option('–', ''), ...Object.keys(j.countries).map(c => [names.of(c), c]).sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([n, c]) => new Option(n + ' (' + j.countries[c] + ')', c)));
+  $('#country').value = keep;
+  if (j.error) say('No station table: ' + j.error + '. You can still type stations.', true);
+}
+$('#country').onchange = choose; $('#freq').onchange = pis;
+$('#typical').onclick = () => {
+  if ($('#list').children.length && !confirm('Replace the stations in the list?')) return;
+  show(typical); say('Not saved yet.');
+};
+$('#add').onclick = () => { const p = $('#pi').value; row({ freq: +$('#freq').value, pi: p, name: $('#country').value + ' ' + p, text: '', tp: false }); say('Not saved yet.'); };
+$('#blank').onclick = () => row({ freq: 0, pi: '', name: '', text: '', tp: false });
+$('#source').onclick = async () => {
+  $('#source').disabled = true; say('Reading…');
+  try { heading(await api({ source: source === 'unit' ? 'firmware' : 'unit' })); await choose(); say('Done.'); } catch (e) { say(e.message, true); }
+  $('#source').disabled = false;
+};
+$('#save').onclick = async () => {
+  const stations = [...document.querySelectorAll('#list tr')].map(tr => ({ freq: freqOf(tr), pi: tr.querySelector('.p').value.trim(),
+    name: tr.querySelector('.n').value, text: tr.querySelector('.t').value, tp: tr.querySelector('.tp').checked }));
+  try { show((await api({ save: { country: $('#country').value, stations } })).stations); say('Saved. The radio has the new stations.'); }
+  catch (e) { say(e.message, true); }
+};
+(async () => { const j = await (await fetch('/api/radio')).json(); heading(j); show(j.stations); choose(); })();
+setInterval(async () => { try { now = ((await (await fetch('/api/can')).json()).radio || {}).freq || 0; mark(); } catch (e) {} }, 1000);
+</script>
+</body>
+</html>

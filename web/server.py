@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import features, hostipc
+import features, hostipc, radio
 # (re)start the unit; this server keeps running
 START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
          else ['bash', os.path.join(ROOT, 'start.sh')])
@@ -776,6 +776,26 @@ TERM = Term(); fmods.HOOK.update(take=TERM.take, give=TERM.give)
 # Root access to the whole unit, so like the Terminal only this server's own pages may use it (same_site), and
 # every change needs the X-Synemu: files header.
 FILES = qfiles.Client(timeout=60)
+def radio_tell(what):
+    """to the emulated car radio (vmcu.py)"""
+    with open(os.path.join(OUT, 'vmcu_set'), 'a') as f: f.write('radio %s\n' % what)
+def radio_state(country):
+    st = radio.load()
+    try:
+        st['source'], cat = radio.catalogue()
+        st['countries'] = {c: sum(len(f) for f in pis.values()) for c, pis in cat.items()}
+        if country: st['available'] = cat.get(country, {}); st['typical'] = radio.typical(cat, country)
+    except Exception as e:                                # no firmware yet, or a table of another kind: typed stations still work
+        st.update(source=None, countries={}, error=str(e))
+    return st
+def radio_source(which):
+    """Take the station table of the running unit (it can be newer than the firmware's), or the firmware's again"""
+    if which == 'unit':
+        tmp = radio.UNIT_DB + '.tmp'
+        with open(tmp, 'wb') as f: FILES.read('/fs/mp/' + radio.DB_PATH, f)
+        with open(tmp, 'rb') as f: radio.rows(f.read())   # readable?
+        hostipc.replace(tmp, radio.UNIT_DB)
+    elif os.path.exists(radio.UNIT_DB): os.unlink(radio.UNIT_DB)
 def files_path(p):
     """a full path in the unit (guest paths use / on every host)"""
     if not isinstance(p, str) or not p.startswith('/') or '\0' in p or len(p) > 1000:
@@ -871,6 +891,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(features_state()).encode())
         if u.path in ('/asbuilt', '/asbuilt.html'):
             return self.send(200, open(os.path.join(HERE, 'asbuilt.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path in ('/radio', '/radio.html'):
+            return self.send(200, open(os.path.join(HERE, 'radio.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/can', '/can.html'):
             return self.send(200, open(os.path.join(HERE, 'can.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/wifi', '/wifi.html'):
@@ -894,6 +916,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/media':                        # which demo tracks exist
             d = os.path.join(ROOT, 'media')
             return self.send(200, json.dumps(sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.lower().endswith(('.mp3', '.ogg', '.m4a', '.wav')))).encode())
+        if u.path == '/api/radio':                        # FM stations: the choice, and which countries there are
+            return self.send(200, json.dumps(radio_state(parse_qs(u.query).get('country', [''])[0])).encode())
         if u.path == '/api/asbuilt':
             return self.send(200, json.dumps(asbuilt_state()).encode())
         if u.path == '/api/usb':
@@ -1041,6 +1065,14 @@ class H(BaseHTTPRequestHandler):
             if req.get('ign') in ('off', 'acc', 'run', 'start') or req.get('door') in ('open', 'closed'):
                 set_state({k: req[k] for k in ('ign', 'door') if k in req})
             return self.send(200, b'{}')
+        if u.path == '/api/radio':                        # {"save": {country, stations}} | {"tune": kHz} | {"source": "unit"|"firmware"}
+            try:
+                if 'save' in req: radio.save(req['save']); radio_tell('load')
+                elif 'tune' in req: radio_tell('%d' % int(req['tune']))
+                elif 'source' in req: radio_source(req['source'])
+                else: raise ValueError('Nothing to do.')
+            except (OSError, ValueError, TypeError) as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(radio_state('')).encode())
         if u.path == '/api/gps':
             try:
                 lat, lon = float(req['lat']), float(req['lon'])
