@@ -237,6 +237,10 @@ Pick the lowest layer that is still simple, in this order:
   handler clears IRQSTATUS later and would lose the interrupt, and recording stopped for good. Fragment sizes differ:
   32 KiB by default, 1920 bytes (10 ms) for `io-acoustic`; test both (`waverec -f 1920`). To check: play a 1 kHz tone into QEMU's input and record in the guest with
   `waverec -a1:0 -r 48000 FILE.wav`.
+- When the host takes no sound, or far too little (more than 250 ms behind), `stream_out_tick()` ends the playback
+  fragments in real time and their sound is lost. Without that a stalled host stalled SYNC's player: `MM_GalService`
+  queues Android Auto's music with two file descriptors per 43 ms, ran out of them after about 40 s, could not open the
+  microphone and crashed. To try it, use a private PulseAudio and `kill -STOP` it: a tone must still end on time.
 - `-audiodev <driver>,id=snd0` comes from `run.py` (`SYNEMU_AUDIO` overrides it; `wav,path=FILE` records what the
   unit plays, handy for checking). `SYNEMU_MIC=0` (`OMAP5_AUDIO_NOMIC`) gives capture silence;
   `OMAP5_AUDIO_TRACE=1` logs stream starts and stops to `out/qemu.out`.
