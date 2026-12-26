@@ -45,7 +45,7 @@ def oid_fields():
         with open(os.path.join(here, 'vmcu_oidmap.json')) as f:
             for fl in json.load(f)['fields']:
                 if fl['bits']: _OIDMAP[(fl['major'], fl['minor'])] = [tuple(x) for x in fl['bits']]
-        _OIDMAP.update(asbuilt.vmcu_fw()['asbuilt'])      # the VMCU's own map wins (vmcu_fw.json)
+        for o in asbuilt.NO_MODULE: _OIDMAP.pop(o, None)
     return _OIDMAP
 
 # CAN IL (port 28). Signal ids are 0x0180xxxx | CAN-ID; a record is id32 + the 8 raw CAN data bytes.
@@ -58,16 +58,9 @@ CAR = {'ign': 'run', 'door': 'closed', 'accy': 0, 'gear': 'P', 'speed': 0}
 # 0x109 (powertrain: RPM b0-1, speed b3-4, ignition b7) after stm32_can_sim. The gear lever position is bits 0-1 of
 # record byte 1: VS_CANShadow (AsBuilt Reverse Gear = Legacy) passes it on as GearInfo 0 / 1 / 17 / 18, and SS_RVC turns
 # the camera on for 1 (found by experiment, 2026-12-16; 17 and 18 SS_RVC calls unexpected, 0 is not reverse).
-# VMCU software version, OID (210, 0) (publishDataToApplication): VS_DiagService enables AsBuilt fields per VMCU version (its table
-# g_VS_VMCU_MAP_DETAILS, "Vector_VMCU_05.02.00" .. "05.04.28"); unknown or empty, it disabled 189 fields, Cross-Traffic
-# Alert among them. SS_PowerManager wants the string in 64 bytes. 05.04.13 is what VMCU firmware 1U5T-14G374-DA reports (it
-# patches the digits into its string); a newer one makes SYNC ask for AsBuilt OIDs that this VMCU does not have.
-# Port 8 reply lengths, type byte and tid included, as the VMCU firmware builds them (1U5T-14G374-DA, port 8 loop).
-P8_REPLY_LEN = {0x01: 8, 0x03: 6, 0x04: 6, 0x05: 6, 0x09: 4, 0x0B: 4, 0x41: 10, 0x42: 4}
-# Reply bytes after [type, tid] as the VMCU has them after a start: 0x83 status, then the 3-byte reason it stays awake
-# (code 6 = 10 00 00); 0x84 status, then a stored duration hh mm ss (parameter default 1800 s = 00:30:00).
-P8_BOOT = {0x03: [0, 0x10, 0, 0], 0x04: [0, 0, 30, 0]}
-VMCU_VERSION_OID, VMCU_VERSION = (210, 0), 'Vector_VMCU_05.04.13'
+# The VMCU's software version, OID (210, 0): VS_DiagService switches AsBuilt fields on and off by it (its own table knows
+# "Vector_VMCU_05.02.00" to "05.04.28"). With none, SYNC falls back to defaults, such as a Climate tab. This is the newest it knows.
+VMCU_VERSION_OID, VMCU_VERSION = (210, 0), 'Vector_VMCU_05.04.28'
 GEAR = {'P': 0, 'R': 1, 'N': 0, 'D': 0}   # 2 and 3 (GearInfo 17 / 18) made the unit's gear position flap with 0
 IGN_109 = {'off': 0x08, 'acc': 0x28, 'start': 0x48, 'run': 0x58}
 def car_109():
@@ -375,14 +368,13 @@ def can_record(sid):
     return list(struct.pack('<I', sid)) + list(data)
 def parse_send_array(msg):
     """CCPU SEND_SIGNAL_ARRAY [02, st, tid16, nos16, (id32 = class << 24 | id16, data)*] -> [(class, id16, data)]. The data
-    length is per signal and not in the frame: from the VMCU's table (vmcu_fw.json), else an entry ends where
-    the next id32 (xx xx 00 01) starts. Class 1 is the CAN the car's modules are on; 0, 2 and 3 are other buses."""
-    nos = msg[4] | msg[5] << 8; p = 6; out = []; tx = asbuilt.vmcu_fw()['tx']
+    length is per signal and not in the frame: an entry ends where the next id32
+    (xx xx 00 01) starts. Class 1 is the CAN the car's modules are on; 0, 2 and 3 are other buses."""
+    nos = msg[4] | msg[5] << 8; p = 6; out = []
     for k in range(nos):
         if p + 4 > len(msg): break
         sid = struct.unpack_from('<I', bytes(msg), p)[0]; q = p + 5
-        if (sid >> 24, sid & 0xffff) in tx: q = p + 4 + tx[(sid >> 24, sid & 0xffff)]
-        elif k < nos - 1:
+        if k < nos - 1:
             while q + 4 <= len(msg) and not (msg[q + 2] == 0 and msg[q + 3] == 1): q += 1
         else: q = len(msg)
         out.append((sid >> 24, sid & 0xffff, bytes(msg[p + 4:q]))); p = q
@@ -525,6 +517,7 @@ def main():
             except OSError: time.sleep(0.5)
     s = connect()
     asbuilt_at = [0.0]                                     # when the unit's long AsBuilt request was answered (firstboot.py)
+    oid_order = []                                         # test starts: the AsBuilt OIDs in the order SYNC asked for them
     oid_set = {}                                           # OID values the CCPU wrote with SET (the VMCU keeps them in RAM)
     deframer = Deframer(); t0 = time.time(); last_rx = 0.0; seen = {}; link_up = False; txseq = {}; subscribed = set(); last_can = 0; pm_sent = [False]; last_wd = 0; grant_at = 0; credit_logged = False
     # A restarted VMCU process (development) resumes the live link: the CCPU keeps it up and neither re-handshakes
@@ -600,45 +593,39 @@ def main():
         elif port == 38 and msg[0] == 0x02 and len(msg) >= 4: # inbound diag GET_OID_DATA_REQUEST: count16, (major16, minor16)*
             if os.path.exists(os.path.join(here, 'out', 'asbuilt_off')): return    # A/B test: behave as before AsBuilt
             n = msg[2] | msg[3] << 8; oids = [struct.unpack_from('<HH', bytes(msg), 4 + 4 * i) for i in range(n)]
-            body = []; fw_oid = asbuilt.vmcu_fw()['oid']
-            if fw_oid:                                    # the real VMCU checks the whole request first: length 4 + 4n, else
-                st = 11 if len(msg) != 4 + 4 * n else 10 if any(o not in fw_oid for o in oids) else 0   # 11; unknown OID: 10
-                if st: send_data(38, [0x82, msg[1], st, 0x00, 0x00, 0x00]); return                     # (no values at all)
+            body = []
             exp = None
-            try:                                          # mapping experiment (oidmap_build.py): "k [value]"
+            try:                                          # test starts for tools/oidmap_build.py: "k [value]"
                 ex = open(os.path.join(here, 'out', 'oid_exp')).read().split(); exp = int(ex[0])
                 expv = int(ex[1], 16) if len(ex) > 1 else 0xff
             except (OSError, ValueError, IndexError): pass
-            if n > 20:
-                with open(os.path.join(here, 'out', 'oid_req.txt'), 'w') as f: f.write(' '.join('%d:%d' % o for o in oids))
-            for i, (mj, mn) in enumerate(oids):
+            for mj, mn in oids:
                 if (mj, mn) in oid_set:                   # a value the CCPU stored with SET
                     body += list(struct.pack('<HHH', mj, mn, len(oid_set[(mj, mn)]))) + list(oid_set[(mj, mn)]); continue
-                if (mj, mn) == VMCU_VERSION_OID:          # the VMCU's software version: a 64-byte string
+                if (mj, mn) == VMCU_VERSION_OID:          # a 64-byte string, SS_PowerManager wants it that long
                     body += list(struct.pack('<HHH', mj, mn, 64)) + list(VMCU_VERSION.encode().ljust(64, b'\0')); continue
-                v = (expv if (i + 1) >> exp & 1 else 0) if exp is not None and n > 20 else oid_value(mj, mn)
+                if exp is not None and mj == 0xA0:        # test start: always one byte, by the value's place in the order
+                    if (mj, mn) not in oid_order:
+                        oid_order.append((mj, mn))
+                        with open(os.path.join(here, 'out', 'oid_list.txt'), 'w') as f: f.write(' '.join('%d:%d' % o for o in oid_order))
+                    body += list(struct.pack('<HHH', mj, mn, 1)) + [expv if (oid_order.index((mj, mn)) + 1) >> exp & 1 else 0]; continue
+                v = oid_value(mj, mn)
                 w = 2 if len(oid_fields().get((mj, mn), ())) > 8 else 1   # 16-bit fields: 2 bytes, little-endian
-                if (mj, mn) in fw_oid: w = fw_oid[(mj, mn)][0]           # the real length, when the tables are there
-                if mj == 0x28 and 10 <= mn <= 13: val = b'\xff' * w     # identification strings the VMCU reads from the
-                else: val = (v & ((1 << 8 * w) - 1)).to_bytes(w, 'little')  # faceplate (LIN); never filled here: 0xFF
+                val = (v & ((1 << 8 * w) - 1)).to_bytes(w, 'little')
                 body += list(struct.pack('<HHH', mj, mn, w)) + list(val)
             send_data(38, [0x82, msg[1], 0x00, 0x00, n & 0xff, n >> 8] + body)
             if n > 20: asbuilt_at[0] = time.time()
         elif port == 38 and msg[0] == 0x03:                # SET_OID_DATA_REQUEST: count16, (major16, minor16, len16, value)*
-            fw_oid = asbuilt.vmcu_fw()['oid']; n = msg[2] | msg[3] << 8 if len(msg) >= 4 else 0; p = 4; st = 0; vals = {}
-            for i in range(n):                            # all checked first: 11 length, 10 unknown OID, 9 not writable
+            n = msg[2] | msg[3] << 8 if len(msg) >= 4 else 0; p = 4; st = 0; vals = {}
+            for i in range(n):                            # 11: wrong length
                 if p + 6 > len(msg): st = 11; break
                 mj, mn, ln = struct.unpack_from('<HHH', bytes(msg), p)
-                if fw_oid and (mj, mn) not in fw_oid: st = 10; break
-                if fw_oid and ln != fw_oid[(mj, mn)][0]: st = 11
-                elif fw_oid and fw_oid[(mj, mn)][1] != 2: st = 9
                 vals[(mj, mn)] = bytes(msg[p + 6:p + 6 + ln]); p += 6 + ln
-                if st: break
             if not st and p != len(msg): st = 11
-            if not st and fw_oid: oid_set.update(vals)    # the VMCU keeps them (in RAM) and answers GETs with them
+            if not st: oid_set.update(vals)    # the VMCU keeps them (in RAM) and answers GETs with them
             send_data(38, [0x83, msg[1], st, 0x00])
         elif port == 8 and msg[0] == 0x02 and len(msg) >= 4: # CCPU SET_PM_STATE (payload: 00, pm_state, ..) -> complete
-            send_data(8, [0x82, msg[1], 0x00, 0x00])           # [82, tid, status, 0]: 4 bytes on the real VMCU
+            send_data(8, [0x82, msg[1], 0x00, 0x00, 0x00, 0x00])
             print(f'[vmcu] CCPU requests pm_state {msg[3]} ({ {6: "suspend", 7: "off", 8: "reboot"}.get(msg[3], "?") })', flush=True)
             if msg[3] == PM_OFF: schedule(1.0, 'off')            # let the ack go out, then cut power
             elif msg[3] == PM_SUSPEND: schedule(1.0, 'freeze')
@@ -648,10 +635,10 @@ def main():
             if t > 946684800:                             # (after 2000: ignore an unset clock)
                 rtc['ofs'] = t - time.time(); rtc['next'] = 0
                 print(f'[vmcu] CCPU sets the RTC to {time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t))} UTC', flush=True)
-            send_data(8, [0x89, msg[1], 0x00, 0x00])
+            send_data(8, [0x89, msg[1], 0x00, 0x00, 0x00, 0x00])
         elif port == 8 and msg[0] < 0x80:                 # power/RTC requests: reply id|0x80 [type, tid, status, ...]
-            n = P8_REPLY_LEN.get(msg[0], 6)               # each type's reply has its own length on the real VMCU
-            send_data(8, ([msg[0] | 0x80, msg[1]] + P8_BOOT.get(msg[0], []) + [0] * n)[:n])
+            n = 1 if msg[0] == 0x42 else 4                # 0xC2 SetNmStatusComplete carries 1 byte; 0x83/0x85/... 4
+            send_data(8, [msg[0] | 0x80, msg[1]] + [0] * n)
     def oid_value(major, minor):
         """AsBuilt OID (major 0xA0) value from config/asbuilt.json (saved by the web UI) via vmcu_oidmap.json"""
         try:

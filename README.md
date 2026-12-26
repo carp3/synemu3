@@ -172,7 +172,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Power, ignition, doors, CAN signals, clock | ✅ | `vmcu.py` plays the car's vehicle micro with the unit's own protocol |
 | Outside temperature, distance and temperature units | ✅ | Sent as the car's CAN signals; the units answer SYNC's settings like the cluster does |
 | Faceplate buttons and knobs | ✅ | Sent as the faceplate's button frames |
-| AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: all 280 values SYNC asks for, with the tables of a real VMCU firmware (`vmcu_fw.json`) |
+| AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: the values SYNC asks for at its start; which one is which was found by testing (`vmcu_oidmap.json`) |
 | GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
@@ -199,3 +199,6 @@ slowly than a real one.
 GPL-2.0-or-later, see `LICENSE` and `NOTICE`. The board model is based on the omap5-uevm board of
 [IDEmu](https://github.com/herrbimmer/IDEmu) (its GPL-2.0-or-later part); QEMU is GPL-2.0-or-later. The firmware you
 supply stays under Ford's terms: do not share the contents of `out/`.
+
+synemu3 is an independent hobby project, not affiliated with, endorsed by or sponsored by Ford or QNX. It contains no files,
+program code or firmware of theirs. Use only firmware you have a right to use.

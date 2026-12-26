@@ -67,16 +67,14 @@ def values():
     import asbuilt
     de = asbuilt.de_bytes(asbuilt.load())
     out = {}
-    fw = asbuilt.vmcu_fw()                             # optional VMCU tables: its own OID map and value lengths win
     fields = {(fl['major'], fl['minor']): fl['bits'] for fl in
               json.load(open(os.path.join(ROOT, 'vmcu_oidmap.json')))['fields'] if fl['bits']}
-    fields.update(fw['asbuilt'])
+    for o in asbuilt.NO_MODULE: fields.pop(o, None)
     for oid, bits in fields.items():
         v = 0
         for d, b, bit in bits:
             v = v << 1 | ((de[d][b] >> bit) & 1 if d in de and b < len(de[d]) else 0)
         w = 2 if len(bits) > 8 else 1                  # 16-bit fields: two bytes, little-endian, as the VMCU sends them
-        w = fw['oid'].get(oid, (w,))[0]
         out[oid] = (v & ((1 << 8 * w) - 1)).to_bytes(w, 'little')
     return out
 

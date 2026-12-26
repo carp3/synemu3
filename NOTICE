@@ -18,11 +18,14 @@ Third-party parts
 
 Not included, not affiliated
 ----------------------------
-* This repository contains no Ford software, firmware, system images, map data, decompiled code or vehicle data.
+* This repository contains no Ford or QNX software, firmware, system images, map data, decompiled code, documents or vehicle
+  data, and no table taken from a firmware file.
   synemu3 reads a firmware update package that you supply, builds its own images from it on your computer
   (in out/), and never changes the package itself.
-* vmcu_oidmap.json and the message layouts in vmcu.py describe interfaces (names, ids, numbers) worked out by
-  observing how the firmware behaves; they contain no program code.
+* vmcu_oidmap.json was made by test starts of the emulator (tools/oidmap_build.py). The message layouts in vmcu.py describe
+  interfaces (names, ids, numbers), worked out by observing, testing and studying the firmware so that it can run here, and
+  from public sources. They contain no program code.
 * synemu3 is an independent research, education and hobby project. It is not affiliated with, endorsed by or
-  sponsored by Ford Motor Company or any other company named in the documentation. Ford and SYNC are trademarks
+  sponsored by Ford Motor Company, BlackBerry Limited (QNX) or any other company named in the documentation. Use only
+  firmware you have a right to use, and do not pass on out/. Ford and SYNC are trademarks
   of Ford Motor Company; they are used only to say which system the emulator runs.

@@ -46,8 +46,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
 | `vmcu.py` | stand-in for the vehicle micro: UART link, power, CAN signals, AsBuilt OIDs, cluster, emulated ECUs |
-| `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping (found by experiment, contains no firmware bytes) |
-| `vmcu_fw.json` | VMCU tables (OID lengths and access, AsBuilt OID map, CAN send lengths) decoded from the VMCU firmware; see "AsBuilt and region" |
+| `vmcu_oidmap.json` | AsBuilt OID to DE bit mapping, found by test starts (`tools/oidmap_build.py`) |
 | `tools/` | QNX6 reader (`qnx6.py`), boot image unpack and patch (`ifs_patch.py`, `ucl.py`, `build_ifs.py`), eMMC patch overlay (`emmc_patch.py`), maps (`emmc_grow.py`), writing into images (`qimg.py`), AsBuilt cache (`oidcache.py`), USB stick images (`usbdisk.py`) |
 | `web/` | web interface (`server.py`, standard library only); every page starts with the same top bar (`#top`), copied into each HTML file |
 | `tools/fmods.py` | FMods installer and FMods Tools on the unit (Mods page) |
@@ -272,19 +271,15 @@ Pick the lowest layer that is still simple, in this order:
 ### AsBuilt and region
 
 - At every boot, `VS_DiagService` asks the VMCU for its software version, OID (210, 0), and then for the AsBuilt OIDs
-  that version has (280 for 05.04.13, in three requests; 115 when the version was unknown, up to v0.5). `vmcu.py`
-  answers them from `config/asbuilt.json` via `vmcu_oidmap.json`, which covers only the 115.
-- `vmcu_fw.json` holds each OID's length and access, the VMCU's own AsBuilt OID map and the length of each signal the
-  CCPU sends on CAN, decoded from VMCU firmware 1U5T-14G374-DA (the one exception to hard rule 1, the maintainer's
-  decision, 2026-12-19; tables only, no code or bytes of the VMCU image). With it,
-  `vmcu.py` and `tools/oidcache.py` answer all 280 AsBuilt OIDs from the AsBuilt (without it the 165 unmapped ones are
-  0, which switches off features the AsBuilt has on), GET replies carry each OID's real length, an unknown OID fails the
-  whole request with status 10 (SYNC asks for (0xDC, 15..19), which this VMCU does not have), SETs are checked (9 not
-  writable, 10 unknown, 11 length) and kept for later GETs, and CAN sends are split by the real lengths. Loaded by
-  `asbuilt.vmcu_fw()`.
-- Port 8 replies have a length per type ([type, tid] included: 0x81 8, 0x82/0x89/0x8B/0xC2 4, 0x83/0x84/0x85 6, 0xC1
-  10). After a start the VMCU answers 0x83 (why it stays awake) 10 00 00 and 0x84 (a stored duration) 00:30:00.
-  SET_RTC (0x09, u32 little-endian Unix seconds) sets the VMCU clock that `vmcu.py` also sends as the car's clock.
+  that version has (298 for 05.04.28, the newest its own table knows; 115 with no version). `vmcu.py` answers them from
+  `config/asbuilt.json` via `vmcu_oidmap.json`.
+- `vmcu_oidmap.json` comes from test starts: the OIDs are answered with patterns and `/fs/rwdata/DE_BYTES.xml` shows what
+  VS_DiagService made of them. `tools/oidmap_build.py` explains how and builds the file. Without a place an OID is answered 0,
+  which switches features on or off (a Climate tab appeared). Up to v0.13 a table decoded from a VMCU firmware did part of this; it was
+  removed on 2026-12-26. Don't add data from VMCU firmware again.
+- After a change, start with the normal AsBuilt and compare DE_BYTES.xml with `asbuilt.de_bytes()`: they must be equal except for
+  `asbuilt.NO_MODULE`.
+- SET_RTC on port 8 (0x09, u32 little-endian Unix seconds) sets the clock that `vmcu.py` also sends as the car's clock.
 - `SS_SetRegion` decides REGION, COUNTRY and NAVIGATION before the link is up. It reads a raw cache block at
   `/dev/hd0` end − `0xFF400`. On a real unit the firmware keeps that block filled; in the emulator nothing
   writes it (open question why). So `run.py` fills it with `tools/oidcache.py` before each boot. Without that, the
@@ -435,11 +430,10 @@ Pick the lowest layer that is still simple, in this order:
     again without redrawing.
   - The display type matters: `disp_rsrmgr` reports what `tools/build_ifs.py` patches in. With 9 (SDM10_JDI, up to
     v0.5) SS_RVC laid the picture out for a 1280x800 panel; 8 (SDM8_SHARP) is the 8" 800x480 one.
-- AsBuilt: Cross-Traffic Alert is OID (0xA0, 120), DE01 byte 7 bit 2 (the VMCU's map). VS_DiagService disables AsBuilt
-  fields by VMCU software version (`g_VS_VMCU_MAP_DETAILS`, "Vector_VMCU_05.xx.yy"). The version is OID (210, 0) on port
-  38, asked by VS_DiagService at boot (with (0x5a, 0) and (0x32, 2)); answered with one zero byte (as up to v0.5), 189
-  fields were disabled, CTA among them. `vmcu.py` answers it with a 64-byte string (`VMCU_VERSION`): 05.04.13, what VMCU
-  firmware 1U5T-14G374-DA reports. A newer version (05.04.28 was tried) makes SYNC ask for OIDs this VMCU lacks.
+- AsBuilt: Cross-Traffic Alert is OID (0xA0, 120), DE01 byte 7 bit 2. VS_DiagService disables AsBuilt fields by VMCU software
+  version (`g_VS_VMCU_MAP_DETAILS`, "Vector_VMCU_05.xx.yy"). The version is OID (210, 0) on port 38, asked at boot (with (0x5a, 0)
+  and (0x32, 2)); answered with one zero byte (as up to v0.5), 189 fields were disabled, CTA among them. `vmcu.py` answers it with a
+  64-byte string (`VMCU_VERSION`), the newest in that table.
 - `asbuilt.NO_MODULE`: AsBuilt OIDs answered 0 whatever the AsBuilt says: 202 (Active Park Assist: without an APA module
   SYNC turns the camera off) and 127 (reverse gear source: only Legacy, 0x109, is emulated).
 - CTA on screen is not done: the web page has no CTA buttons (`park cta_l` / `cta_r` lines still work).
@@ -588,8 +582,7 @@ Pick the lowest layer that is still simple, in this order:
 4. Guest libraries: if a program fails to load with a missing symbol, add the
    function to the shim. Check `ss_launch_config.cfg` for new rows that need the runmask or `waitfor` fixes.
 5. AsBuilt: OIDs may change. Check `VS_DiagService`'s request in `out/logs/vmcu.log`. `vmcu_oidmap.json` must be
-   remapped if the OID list differs (one boot per bit: answer 0x01 for OIDs whose index has bit k set, read the
-   resulting DE bytes, and solve). `oidcache.py` finds its table by structure, so it usually needs no change.
+   remapped if the OID list differs (`tools/oidmap_build.py`). `oidcache.py` finds its table by structure, so it usually needs no change.
 6. VMCU ports, message IDs and CAN IDs: compare `SS_SCM_IPC` and `VS_CANShadow` with the old build.
 7. Update the "Supported firmware" table in `README.md` only after a full boot to the HMI with touch, power
    modes and AsBuilt working.
