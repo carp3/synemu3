@@ -14,6 +14,7 @@
 #include "gb.h"
 
 extern int snprintf(char *, unsigned long, const char *, ...);
+extern void scr_video_picture(u32, u32);            /* screen.c */
 extern void *memmove(void *, const void *, unsigned long);
 static void L(const char *s, u32 a, u32 b, u32 c) { gb_logv(s, a, b, c); }
 #define RD(p, o) (*(s32 *)((u8 *)(p) + (o)))
@@ -145,7 +146,7 @@ s32 VIDDEC3_process(void *hd, void *inBufs, void *outBufs, void *inArgs, void *o
     memset((u8 *)outArgs + 0x0c, 0, 0x50); memset((u8 *)outArgs + 0x158, 0, 0x50);
     WR(outArgs, 0x1a8, 0); WR(outArgs, 0x1ac, c->dispmode);
     if (id && outBufs && RD(outBufs, 0) >= 1) {        /* take the lent buffer */
-        u8 *y = (u8 *)RD(outBufs, 4), *uv = y + c->stride * ((((c->maxh + 15) & ~15) + 31 & ~31) + 96);
+        u8 *y = (u8 *)RD(outBufs, 4), *uv = y + c->stride * (((c->maxh + 15) & ~15) + 96);
         /* desc[1] is only a usable pointer if it lies inside the buffer: the plugin derives it from the buffer's
            (fake) physical address in the IVA-HD's address space, which is not a pointer in this process */
         if (RD(outBufs, 0) >= 2) { u8 *u = (u8 *)RD(outBufs, 0x18); u32 sz = (u32)RD(outBufs, 0x0c); if (u > y && u < y + sz) uv = u; }
@@ -160,6 +161,7 @@ s32 VIDDEC3_process(void *hd, void *inBufs, void *outBufs, void *inArgs, void *o
     if (st > 0 && (st & 0x10000)) {                    /* picture in the oldest held buffer */
         held_t h = c->h[0]; s32 w = pw, hh = ph, ft = st & 0xff;
         memmove(&c->h[0], &c->h[1], (c->nh - 1) * sizeof(held_t)); c->nh--;
+        scr_video_picture(w, hh);
         WR(outArgs, 0x0c, h.id);
         WR(outArgs, 0x158 + nfree * 4, h.id);
         WR(outArgs, 0x1a8, c->nh ? 1 : 0);

@@ -434,7 +434,8 @@ static int create_win(void **pw, void *ctx, int type) {
 int screen_create_window(void **pw, void *ctx) { return create_win(pw, ctx, 0); }
 int screen_create_window_type(void **pw, void *ctx, int type) { return create_win(pw, ctx, type); }
 static sobj_t *live_win[4], *live_buf[4];
-int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; u32 i; for (i = 0; i < 4; i++) if (live_win[i] == o) live_win[i] = 0; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); } return 0; }
+static void rid_free(sobj_t *o);
+int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; u32 i; for (i = 0; i < 4; i++) if (live_win[i] == o) live_win[i] = 0; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); o->posted = 0; rid_free(o); } return 0; }
 int screen_create_window_buffers(void *w, int n) {
     sobj_t *o = (sobj_t *)w; u32 x, y; make_buffers(o, n); scr_win_size(o, &x, &y);
     L("screen_create_window_buffers", (u32)w, n, (x << 16) | y); return 0;
@@ -485,6 +486,12 @@ int screen_read_window(void *w, void *buf, int count, const int *rects, int flag
 /* Raster (CPU) windows: send the posted buffer (source viewport) to the host, which composites it
  * over the GL surface at the window's position/size/zorder. */
 static u32 nposts;
+/* Size of the decoder's pictures (from libdce): its buffers are padded, the picture is their top-left part */
+static u32 vid_w, vid_h;
+void scr_video_picture(u32 w, u32 h) { vid_w = w; vid_h = h; }
+/* The host has room for 16 raster windows and frees none, so new windows take over the ids of destroyed ones */
+static u32 old_rid[16], nold;
+static void rid_free(sobj_t *o) { gb_lock(); if (o->rid && nold < 16) { old_rid[nold++] = o->rid; o->rid = 0; } gb_unlock(); }
 static void send_raster(sobj_t *o, sobj_t *b) {
     u32 *p, bw, bh, stride, fmt, sx = 0, sy = 0, sw, sh, bpp, row, n, maxrows;
     s32 x = 0, y = 0, dw, dh;
@@ -497,7 +504,8 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     sw = bw; sh = bh;
     if (o->set[P_SOURCE_SIZE] && o->iv[P_SOURCE_SIZE][0]) { sw = o->iv[P_SOURCE_SIZE][0]; sh = o->iv[P_SOURCE_SIZE][1]; }
     if (o->set[P_SOURCE_POSITION]) { sx = o->iv[P_SOURCE_POSITION][0]; sy = o->iv[P_SOURCE_POSITION][1]; }
-    if (fmt == FMT_NV12 && sw == bw && sh == bh && o->set[P_SIZE] && dw > 0 && dh > 0 && (u32)dw < bw && (u32)dh < bh) { sw = dw; sh = dh; }
+    if (fmt == FMT_NV12 && sw == bw && sh == bh && vid_w && vid_w <= bw && vid_h <= bh) { sw = vid_w; sh = vid_h; }
+    else if (fmt == FMT_NV12 && sw == bw && sh == bh && o->set[P_SIZE] && dw > 0 && dh > 0 && (u32)dw < bw && (u32)dh < bh) { sw = dw; sh = dh; }
         /* decoder buffers carry padding (896x576 for 800x480 video); the picture is the window-sized top-left part */
     if (sx + sw > bw) sw = bw > sx ? bw - sx : 0;
     if (sy + sh > bh) sh = bh > sy ? bh - sy : 0;
@@ -510,7 +518,8 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     if (fmt == FMT_NV12) n += row * (sh / 2);
     gb_lock();
     p = gb_put(GB_RASTER, 13 + n / 4);
-    p[0] = (u32)o; p[1] = x; p[2] = y; p[3] = dw; p[4] = dh; p[5] = sw; p[6] = sh; p[7] = row; p[8] = fmt;
+    if (!o->rid) o->rid = nold ? old_rid[--nold] : (u32)o;
+    p[0] = o->rid; p[1] = x; p[2] = y; p[3] = dw; p[4] = dh; p[5] = sw; p[6] = sh; p[7] = row; p[8] = fmt;
     {   /* z-order and visibility as the window manager set them (SS_PLM shows the camera window through its proxy) */
         s32 g[5]; scr_win_geom(o, g);
         p[9] = g[2]; p[10] = g[3]; o->sum = (u32)g[2] << 1 ^ (u32)g[3];
