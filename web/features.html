@@ -54,6 +54,9 @@
       <small>The unit plays through your speakers and hears your microphone.</small></label></li>
     <li><label><input type="checkbox" data-f="wifi"> <b>Wi-Fi</b>
       <small>Virtual access points; the unit goes online through your computer.</small></label></li>
+    <li><div><span></span><b>Screen <select id="screen" aria-label="Screen type"></select></b>
+      <small>The unit's display. The AsBuilt values for SYNC's design on it (brand, visual design, welcome animation) follow by themselves; your saved AsBuilt is kept.
+        The firmware has the 10" portrait design for Ford and the 10" landscape design for Lincoln only.</small></div></li>
     <li id="performance" hidden><div><span></span><b>Performance mode
       <select id="mode" aria-label="Performance mode"><option value="normal">Normal</option><option value="lite">Lite</option></select></b>
       <small>Normal uses two virtual CPUs. Lite uses one and can slow the guest clock.</small></div></li>
@@ -82,6 +85,8 @@ function show(f) {
   $('#performance').hidden = !('lite' in f.set);
   $('#mode').value = f.set.lite ? 'lite' : 'normal';
   $('#mode').disabled = !!f.applying;
+  const scr = $('#screen'); if (!scr.options.length) for (const [k, t] of f.screens) scr.add(new Option(t, k));
+  scr.value = f.set.screen; scr.disabled = !!f.applying;
   const script = f.windows ? 'sync3-setup-navigation.bat' : './setup-navigation.sh';
   $('#nav-mark').textContent = f.set.navigation ? '✓' : '–';
   $('#nav').innerHTML = (f.set.navigation ? 'On. ' : f.maps ? 'Off; the maps are installed. ' : 'Off: it needs map files. ') +
@@ -103,6 +108,7 @@ async function call(url, body) {
 }
 for (const b of boxes) b.addEventListener('change', () => call('/api/features', { [b.dataset.f]: b.checked }));
 $('#mode').addEventListener('change', () => call('/api/features', { lite: $('#mode').value === 'lite' }));
+$('#screen').addEventListener('change', () => call('/api/features', { screen: $('#screen').value }));
 $('#apply').addEventListener('click', () => call('/api/features/apply', {}));
 // room for apps and mods
 function disk(d) {

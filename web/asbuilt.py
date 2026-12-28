@@ -83,6 +83,13 @@ def de_bytes(cfg):
         if not features.load()['navigation']: b[5] &= ~6
         elif not b[5] & 6: b[5] |= 2
         de['DE00'] = bytes(b)
+    scr = features.screen()                                    # screen type: brand and design it needs; the saved AsBuilt
+    if scr['theme'] is not None:                               # stays as it is and counts again with the 8" screen
+        b, c = bytearray(de.get('DE00', b'')), bytearray(de.get('DE02', b''))
+        if len(b) > 5: b[5] = b[5] & 0x3f | scr['brand'] << 6; de['DE00'] = bytes(b)
+        if len(c) > 2: c[2] = scr['theme']; de['DE02'] = bytes(c)
+        c = bytearray(de.get('DE01', b''))
+        if len(c) > 2 and c[2] not in scr['splash']: c[2] = scr['splash'][0]; de['DE01'] = bytes(c)
     return de
 
 def parse_ab(text):

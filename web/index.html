@@ -28,6 +28,15 @@
                 transform-origin: 50% 300%; pointer-events: none; }
   .knob.pressed { box-shadow: 0 0 0 4px rgba(80,160,255,.9), inset 0 0 30px rgba(80,160,255,.35); }
   body.debug .hot, body.debug .knob { outline: 1px dashed #f0f; }
+  /* portrait screen (800x1280): its own faceplate, positions in % of the 1000x1312 drawing; the console stands beside it */
+  .tall { display: none; } body.portrait .tall { display: contents; } body.portrait .wide { display: none; }
+  /* the page scrolls: the unit as tall as the window, the console below it as wide as the space allows */
+  body.portrait main { height: auto; align-items: flex-start; }
+  body.portrait #left { flex: 1; min-width: 0; align-self: auto; justify-content: flex-start; align-items: center; }
+  body.portrait #unit { aspect-ratio: 1000 / 1312; height: max(560px, calc(100vh - 80px)); max-width: 100%; }
+  body.portrait #glass { left:18.6%!important;top:3.963%!important;width:62.8%!important;height:76.585%!important; border-radius: 0; }
+  body.portrait #console { width: 100%; min-width: 0; height: 320px; }
+  .hot.off { cursor: not-allowed; } .hot.off:hover { box-shadow: inset 0 0 0 2px rgba(160,160,160,.35); }
   /* top bar */
   #top { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid var(--line); background: #191b1e; }
   #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; }
@@ -81,6 +90,7 @@
     #top { height: auto; flex-wrap: wrap; padding: 8px 12px; } #top nav { margin-left: 0; flex-wrap: wrap; }
     main { flex-direction: column; height: auto; padding: 12px; }
     #left { align-self: stretch; } #unit { height: auto; width: 100%; }
+    body.portrait #left { align-self: stretch; } body.portrait #unit { height: auto; width: min(100%, 620px); }
     aside { width: 100%; overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-items: start; }
   }
   #console, #log { width: 0; min-width: 100%; box-sizing: border-box; }  /* long log lines must not widen #left (it sizes to #unit) */
@@ -108,12 +118,13 @@
 <main>
  <div id="left">
   <div id="unit">
-    <img src="bezel.webp" alt="">
+    <img id="bezel" src="bezel.webp" alt="">
     <!-- glass 222..1316 x 78..664 in image pixels -->
     <div class="at" id="glass" style="left:14.453%;top:7.617%;width:71.224%;height:57.227%">
       <canvas id="screen" width="1280" height="800"></canvas>
       <div id="nosignal">waiting for the emulator…</div>
     </div>
+    <div class="wide">
     <div class="at knob" id="vol"  data-rot="vol"  data-push="power" style="left:10.4%;top:75.3%;width:11.1%;height:16.6%" title="VOL: drag/scroll to turn, click to push (power)"><div class="mark"></div></div>
     <div class="at knob" id="tune" data-rot="tune" style="left:79.6%;top:74.2%;width:10.6%;height:15.9%" title="TUNE: drag/scroll to turn"><div class="mark"></div></div>
     <div class="at hot" data-key="sound"      style="left:24.3%;top:81.3%;width:9.0%;height:8.4%" title="Sound"></div>
@@ -121,6 +132,16 @@
     <div class="at hot" data-key="play"       style="left:45.8%;top:81.3%;width:9.6%;height:8.4%" title="Play/pause"></div>
     <div class="at hot" data-key="seek_up"    style="left:56.2%;top:81.3%;width:9.9%;height:8.4%" title="Seek up"></div>
     <div class="at hot" data-key="screen_off" style="left:67.1%;top:81.3%;width:9.2%;height:8.4%" title="Screen off"></div>
+    </div>
+    <div class="tall">
+    <div class="at knob" data-rot="vol" data-push="power" style="left:7.3%;top:85.290%;width:15.4%;height:11.738%" title="VOL: drag/scroll to turn, click to push (power)"><div class="mark"></div></div>
+    <div class="at knob" data-rot="tune" style="left:77.3%;top:85.290%;width:15.4%;height:11.738%" title="TUNE: drag/scroll to turn"><div class="mark"></div></div>
+    <div class="at hot" data-key="seek_down" style="left:25.8%;top:90.854%;width:11.8%;height:3.659%" title="Seek down"></div>
+    <div class="at hot" data-key="seek_up" style="left:62.4%;top:90.854%;width:11.8%;height:3.659%" title="Seek up"></div>
+    <div class="at hot off" title="Parking aid (drawn only, not connected)" style="left:31.8%;top:85.823%;width:11.8%;height:4.573%"></div>
+    <div class="at hot off" title="Hazard lights (drawn only, not connected)" style="left:44.0%;top:85.823%;width:12.0%;height:4.573%"></div>
+    <div class="at hot off" title="Camera (drawn only, not connected)" style="left:56.4%;top:85.823%;width:11.8%;height:4.573%"></div>
+    </div>
   </div>
   <div id="console">
     <div class="bar">Console
@@ -220,6 +241,12 @@ const post = (u, o) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'ap
 
 /* ---------- screen ---------- */
 const cv = $('#screen'), ctx = cv.getContext('2d');
+/* the faceplate follows the screen's shape; ?fascia=portrait shows the tall one without a unit */
+function fascia(w, h) {
+  const tall = h > w || new URLSearchParams(location.search).get('fascia') === 'portrait'; document.body.classList.toggle('portrait', tall);
+  const src = tall ? 'bezel-portrait.svg' : 'bezel.webp'; if ($('#bezel').getAttribute('src') !== src) $('#bezel').src = src;
+}
+if (new URLSearchParams(location.search).get('fascia') === 'portrait') { cv.width = 800; cv.height = 1280; fascia(800, 1280); }
 let seq = 0, img = null, frames = 0, lastFpsT = performance.now();
 async function inflate(buf) {
   const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -236,7 +263,7 @@ async function frameLoop() {
         seq = +r.headers.get('X-Seq');
         next = fetch('/frame?after=' + seq); next.catch(() => {});
         const rgb = await inflate(await r.arrayBuffer());
-        if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; img = null; }
+        if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; img = null; fascia(w, h); }
         if (!img) img = ctx.createImageData(w, h);
         const d = img.data;
         for (let i = 0, j = 0; i < w * h * 3; i += 3, j += 4) { d[j] = rgb[i]; d[j + 1] = rgb[i + 1]; d[j + 2] = rgb[i + 2]; d[j + 3] = 255; }

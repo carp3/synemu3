@@ -16,6 +16,7 @@ src = here / 'out' / 'fw' / 'QNX-IFS'
 dst = here / 'out' / 'QNX-IFS-emu'
 STAMP = here / 'out' / 'QNX-IFS-emu.built'
 feat = features.load()
+screen = features.screen(feat)                                 # panel number, size, graphics.conf
 
 
 def update_libraries():
@@ -35,6 +36,7 @@ def build_id():
     h = hashlib.sha256(f'sound={feat["sound"]}'.encode())
     if feat.get('lite'):
         h.update(b'lite-shell')
+    h.update(repr(sorted(screen.items())).encode())
     for p in [Path(__file__), Path(ifs_patch.__file__)] + sorted((here / 'src' / 'shim' / 'out').glob('*.so*')) + \
              sorted((here / 'src' / 'shim' / 'out').glob('synemu-files')) + sorted((here / 'src' / 'shim' / 'prebuilt').glob('synemu-files')):
         h.update(p.read_bytes())
@@ -71,9 +73,9 @@ ENV=/dev/shmem/ser4.rc on -t /dev/ser4 /bin/ksh -l &
 [ -x /proc/boot/synemu-files ] && on -p 15 /proc/boot/synemu-files &
 
 #### synemu3: fake display detection (I2C display probing is not emulated).
-#### 8 = SDM8_SHARP (8" 800x480) -> what disp_rsrmgr reports to clients;
+#### panel number (features.py SCREENS; 8 = SDM8_SHARP, 8" 800x480) -> what disp_rsrmgr reports to clients;
 #### graphics.conf symlink + DM_detection_ntfy -> what screen and the boot script wait for.
-ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap5430ES2_0/graphics.conf
+ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_@G@.conf /usr/lib/graphics/omap5430ES2_0/graphics.conf
 (
   waitfor /dev/disp_rm 120
   echo > /tmp/DM_detection_ntfy
@@ -81,7 +83,7 @@ ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_l.conf /usr/lib/graphics/omap543
 (
   waitfor /fs/rwdata 120
   mkdir -p /fs/rwdata/.flags
-  print -n "\\011" > /fs/rwdata/.flags/DRM_displaytype_persistence
+  print -n "\\@P@" > /fs/rwdata/.flags/DRM_displaytype_persistence
   #### fordhmi keeps its settings (incl. GlobalSource region) in ALPersistence/SourceSettings.ini, but this
   #### directory is missing on the dumped image -> every boot was a "first boot": the HMI started as NA and
   #### rebuilt its views when the AL reported Europe ~30 s in, racing async widget loads -> fordhmi SIGSEGV
@@ -130,6 +132,7 @@ profile = b'''export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/apps:/fs/mp/
 export LD_LIBRARY_PATH=/proc/boot:/lib:/lib/dll:/usr/lib:/apps/lib:/fs/mp/lib:/fs/mp/usr/lib
 export TERM=dumb PS1='SYNC3# '
 '''
+cc = cc.replace(b'@G@', screen['graphics'].encode()).replace(b'@P@', b'%03o' % (9 if screen['panel'] == 8 else screen['panel']))
 shim = here / 'src' / 'shim' / 'out'
 adds = {}
 if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
@@ -137,6 +140,11 @@ if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
     # because /proc/boot comes first in every LD_LIBRARY_PATH the boot script sets.
     for n in ('libscreen.so.1', 'libEGL.so.1', 'libGLESv2.so.1'):
         adds['proc/boot/' + n] = (shim / n).read_bytes()
+    # the panel's size, behind the marker in libscreen.so.1 (src/shim/scr.h)
+    lib = bytearray(adds['proc/boot/libscreen.so.1']); mark = struct.pack('<4I', 0x4e594553, 0x4c4e5055, 800, 480)
+    if lib.count(mark) == 1: at = lib.index(mark); lib[at + 8:at + 16] = struct.pack('<2I', *screen['size'])
+    elif screen['size'] != (800, 480): sys.exit('guest libraries too old for this screen type: build them again (src/shim/build.sh)')
+    adds['proc/boot/libscreen.so.1'] = bytes(lib)
     # HLE video decode: libdce (IVA-HD over rpmsg) -> host decoder; libmemmgr (TILER) -> plain memory
     # GNSS: libagnss.so.1 stand-in feeds NAV_Manager the web UI position; libagnsT.so.1 = TI original (renamed)
     for n in ('libdce.so.1', 'libmemmgr.so.1', 'libtracelog.so', 'libagnss.so.1', 'libagnsT.so.1', 'synemu-files'):
@@ -178,7 +186,7 @@ DETECT = bytes.fromhex('0010a0e3081022e5f0308de20c1023e510009de5301094e5'   # ..
 at = find_call(ifs_patch.read_file(out, 'proc/boot/disp_rsrmgr'), DETECT) + 24
 # 9 (SDM10_JDI, 10" 1280x800) was used up to v0.5: SS_RVC then laid out the camera picture for that panel (1040x605
 # at 120,97), off-centre and cut on the 800x480 screen.
-out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', at, bytes.fromhex('0800a0e3'),   # mov r0, #8
+out = ifs_patch.poke(out, 'proc/boot/disp_rsrmgr', at, bytes([screen['panel'], 0, 0xa0, 0xe3]),   # mov r0, #panel
                      expect=bytes.fromhex('b6faffeb'))
 # RAM size: startup-pasa-ford-sync3 init_raminfo() registers 0x80000000 + 1008 MB (or + 2032 MB when a bootloader tag
 # says 2 GB). The emulated stack (GL/video HLE copies, Nav) does not fit in 1 GB: fordhmi ran out of memory

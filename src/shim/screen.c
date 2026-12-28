@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* synemu3: client-side QNX Screen replacement (no screen server, no GPU).
- * One fake 1280x800 display; windows/pixmaps/buffers are plain guest memory.
+ * One fake display (size: scr.h); windows/pixmaps/buffers are plain guest memory.
  * GL rendering to windows goes through EGL (egl.c) to the host renderer. */
 #include "scr.h"
 
@@ -32,6 +32,7 @@ static u32 pcount(u32 pn) {
 static const s32 dfmts[] = { FMT_RGBA8888, 9 /* RGBX8888 */, 6 /* RGB565 */, FMT_NV12, 14 /* UYVY */, 15 /* YUY2 */ };
 #define NDFMT (sizeof dfmts / sizeof dfmts[0])
 static sobj_t *g_disp;
+const volatile u32 synemu_panel[4] = { 0x4e594553u, 0x4c4e5055u, 800, 480 };      /* "SEYNUPNL", width, height (scr.h) */
 sobj_t *scr_display(void) {
     if (!g_disp) {
         sobj_t *d = g_disp = newobj(K_DISP);
@@ -180,7 +181,7 @@ int screen_get_display_property_llv(void *d, u32 pn, long long *v) { s32 t[4] = 
 typedef struct { u32 width, height, refresh, interlaced, aspect_ratio[2], flags, index, reserved[6]; } dmode_t;
 int screen_get_display_modes(void *d, int max, dmode_t *m) {
     if (max < 1 || !m) return 0;
-    memset(m, 0, sizeof(*m)); m->width = DISP_W; m->height = DISP_H; m->refresh = 60; m->aspect_ratio[0] = 5; m->aspect_ratio[1] = 3;
+    memset(m, 0, sizeof(*m)); m->width = DISP_W; m->height = DISP_H; m->refresh = 60; m->aspect_ratio[0] = DISP_W > 800 ? 8 : 5; m->aspect_ratio[1] = DISP_W > 800 ? 5 : DISP_H > 480 ? 8 : 3;
     return 1;
 }
 int screen_wait_vsync(void *d) { usleep(16000); return 0; }
@@ -485,6 +486,7 @@ int screen_read_window(void *w, void *buf, int count, const int *rects, int flag
 /* Raster (CPU) windows: send the posted buffer (source viewport) to the host, which composites it
  * over the GL surface at the window's position/size/zorder. */
 static u32 nposts;
+u32 synemu_video[2];                 /* width and height of the last picture this process decoded (dce.c) */
 static void send_raster(sobj_t *o, sobj_t *b) {
     u32 *p, bw, bh, stride, fmt, sx = 0, sy = 0, sw, sh, bpp, row, n, maxrows;
     s32 x = 0, y = 0, dw, dh;
@@ -497,8 +499,10 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     sw = bw; sh = bh;
     if (o->set[P_SOURCE_SIZE] && o->iv[P_SOURCE_SIZE][0]) { sw = o->iv[P_SOURCE_SIZE][0]; sh = o->iv[P_SOURCE_SIZE][1]; }
     if (o->set[P_SOURCE_POSITION]) { sx = o->iv[P_SOURCE_POSITION][0]; sy = o->iv[P_SOURCE_POSITION][1]; }
-    if (fmt == FMT_NV12 && sw == bw && sh == bh && o->set[P_SIZE] && dw > 0 && dh > 0 && (u32)dw < bw && (u32)dh < bh) { sw = dw; sh = dh; }
-        /* decoder buffers carry padding (896x576 for 800x480 video); the picture is the window-sized top-left part */
+    if (fmt == FMT_NV12 && sw == bw && sh == bh && synemu_video[0] && synemu_video[0] <= bw && synemu_video[1] <= bh) { sw = synemu_video[0]; sh = synemu_video[1]; }
+    else if (fmt == FMT_NV12 && sw == bw && sh == bh && o->set[P_SIZE] && dw > 0 && dh > 0 && (u32)dw < bw && (u32)dh < bh) { sw = dw; sh = dh; }
+        /* decoder buffers carry padding (896x576 for 800x480 video); the picture is the top-left part, as large as
+           the decoder says, else as the window */
     if (sx + sw > bw) sw = bw > sx ? bw - sx : 0;
     if (sy + sh > bh) sh = bh > sy ? bh - sy : 0;
     bpp = (fmt == 6 || fmt == 14 || fmt == 15 || fmt == 2 || fmt == 3 || fmt == 4 || fmt == 5) ? 2 : fmt == 7 ? 3 : fmt == FMT_NV12 ? 1 : 4;

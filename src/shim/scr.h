@@ -5,8 +5,11 @@
 #define SCR_H
 #include "gb.h"
 
-#define DISP_W 800              /* NU5T 8" unit: 800x480 panel (HMI and welcome animations are 800x480) */
-#define DISP_H 480
+/* The panel's size. tools/build_ifs.py finds the marker in libscreen.so.1 and writes the size of the screen type chosen on
+ * the Features page behind it (features.py SCREENS); as compiled it is the 8" unit's. */
+extern const volatile u32 synemu_panel[4];
+#define DISP_W (synemu_panel[2])
+#define DISP_H (synemu_panel[3])
 
 enum { K_CTX = 1, K_WIN, K_BUF, K_PIX, K_EVT, K_DISP, K_GRP, K_DEV };
 

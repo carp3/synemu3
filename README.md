@@ -15,7 +15,8 @@ disk and boot images from it on your computer and never changes the package itse
 
 ## Supported firmware
 
-Europe with navigation, 8" display (800 × 480, as in the Ford Fiesta):
+Europe with navigation. The unit has the 8" display (800 × 480, as in the Ford Fiesta) unless you choose another *Screen* on the
+Features page:
 
 | APIM software | SYNC version | SHA-256 of the package | Download |
 |---|---|---|---|
@@ -119,9 +120,13 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Radio:** the car's radio is a separate module, so its "broadcast" plays in your browser while SYNC has a demo
   station on. Put your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/` (on Windows `app\media`; a name
   containing `fm` or `dab` is used for that station).
-- **Features:** change sound, Wi-Fi and, on Windows and Linux, performance mode at the next restart. Under *Room for apps and mods*,
+- **Features:** change sound, Wi-Fi, the screen and, on Windows and Linux, performance mode at the next restart. Under *Room for apps and mods*,
   make `/fs/images` of the unit larger (4, 8 or 16 GB; the unit restarts twice and keeps its files), or choose what
   a new unit gets.
+- **Screen** (on the Features page): 8", 6.5", 10" portrait (800 × 1280) or 10" landscape (1280 × 800). SYNC then shows its own
+  design for that screen. The AsBuilt values this needs (brand, visual design, welcome animation) are set by themselves when the
+  unit starts; your saved AsBuilt is not changed and counts again with the 8" screen. SYNC has the 10" portrait design for
+  Ford only and the 10" landscape design for Lincoln only.
 - **Wi-Fi:** set up virtual open access points. Connect on the SYNC screen (Settings › Wi-Fi) to put the unit on the
   internet through your computer. WPA2 is not done yet.
 - **CAN / car:** the messages between the unit and the car, gear and speed, and what the unit sends to the cluster.
@@ -167,7 +172,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Gamepad | ✅ | A USB HID pad in the board model (it presents itself as a Logitech Dual Action); the Unit page maps keys to it |
 | Park aids, reverse camera | ✅ | Gear and parking sensors as the car's CAN signals from `vmcu.py`; SYNC's own camera driver and screen, fed by a camera input in the board model (`tools/camera.py`) |
 | File access | ✅ | Files page of the web interface, or `tools/qfiles.py`: a shared-memory device in the board model and a helper in the boot image (tens of MB/s) |
-| Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU |
+| Display, graphics, touch | ✅ | Replacement graphics libraries send OpenGL ES to the host, which draws with your GPU; 8", 6.5" and 10" screens |
 | Start-up animation (H.264) | ✅ | Decoded on the host (VideoToolbox, Media Foundation or libavcodec) |
 | Power, ignition, doors, CAN signals, clock | ✅ | `vmcu.py` plays the car's vehicle micro with the unit's own protocol |
 | Outside temperature, distance and temperature units | ✅ | Sent as the car's CAN signals; the units answer SYNC's settings like the cluster does |

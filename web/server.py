@@ -618,7 +618,7 @@ def asbuilt_state():
 def features_state():
     run = features.running() if get_state()['vm'] else features.load()
     return {'set': features.load(), 'running': run, 'maps': features.has_maps(), 'windows': hostipc.WINDOWS,
-            'restart_needed': run != features.load(), 'applying': APPLYING[0]}
+            'screens': [[k, v['title']] for k, v in features.SCREENS.items()], 'restart_needed': run != features.load(), 'applying': APPLYING[0]}
 
 def boot_unit():
     with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
@@ -851,6 +851,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(HERE, 'index.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/bezel.webp':
             return self.send(200, open(os.path.join(HERE, 'bezel.webp'), 'rb').read(), 'image/webp')
+        if u.path == '/bezel-portrait.svg':
+            return self.send(200, open(os.path.join(HERE, 'bezel-portrait.svg'), 'rb').read(), 'image/svg+xml')
         if u.path == '/frame':
             after = int(parse_qs(u.query).get('after', ['0'])[0])
             with FLOCK: fr = FRAMES.get(after)
@@ -973,6 +975,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/features':
             allowed = ('sound', 'wifi', 'lite') if features.HAS_MODES else ('sound', 'wifi')
             ch = {k: req[k] for k in allowed if isinstance(req, dict) and isinstance(req.get(k), bool)}
+            if isinstance(req, dict) and req.get('screen') in features.SCREENS: ch['screen'] = req['screen']
             if not ch: return self.send(400, b'{"error":"Nothing to change."}')
             try: features.save(**ch)
             except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())

@@ -118,6 +118,7 @@ s32 VIDDEC3_control(void *h, s32 cmd, void *dyn, void *status) {
     default: return EOK;          /* SETPARAMS / SETDEFAULT / GETVERSION ... */
     }
 }
+extern u32 synemu_video[2];               /* libscreen.so.1 (screen.c): crops the padding when the buffer is shown */
 /* fill one IVIDEO2_BufDesc (252 bytes) describing a picture in held buffer h */
 static void desc(codec_t *c, u8 *d, held_t *h, s32 w, s32 hh, s32 ftype) {
     memset(d, 0, 0xfc);
@@ -159,6 +160,7 @@ s32 VIDDEC3_process(void *hd, void *inBufs, void *outBufs, void *inArgs, void *o
     WR(outArgs, 8, nb > 0 ? nb : 0);                   /* bytesConsumed: whole AU */
     if (st > 0 && (st & 0x10000)) {                    /* picture in the oldest held buffer */
         held_t h = c->h[0]; s32 w = pw, hh = ph, ft = st & 0xff;
+        synemu_video[0] = pw; synemu_video[1] = ph;
         memmove(&c->h[0], &c->h[1], (c->nh - 1) * sizeof(held_t)); c->nh--;
         WR(outArgs, 0x0c, h.id);
         WR(outArgs, 0x158 + nfree * 4, h.id);

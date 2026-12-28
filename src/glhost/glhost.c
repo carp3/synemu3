@@ -982,7 +982,7 @@ static void plain_call(u32 which, const u32 *a)
         if (a[1] == 0x84FE || a[1] == 0x84FF) break;             /* anisotropy: not used here */
         glTexParameteri(tex_target(a[0]), a[1], v);
         break; }
-    case GB_P_glCopyTexImage2D: glCopyTexImage2D(tex_target(a[0]), a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
+    case GB_P_glCopyTexImage2D: glCopyTexImage2D(tex_target(a[0]), a[1], a[2] == 0x80E1 ? GL_RGBA : a[2] /* BGRA: see glTexImage2D */, a[3], a[4], a[5], a[6], a[7]); break;
     case GB_P_glCopyTexSubImage2D: glCopyTexSubImage2D(tex_target(a[0]), a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;
     case GB_P_glGenerateMipmap: glGenerateMipmapEXT(tex_target(a[0])); break;
     case GB_P_glBindBuffer: bind_buffer(a[0], a[1]); break;
@@ -1069,7 +1069,13 @@ static void swap(const u32 *a)
 {
     cl->w = a[0]; cl->h = a[1];
     cl->x = (int)a[3]; cl->y = (int)a[4]; cl->z = (int)a[5]; cl->visible = (int)a[6]; cl->alpha = (int)(a[7] & 0x1ff); cl->opaque = (a[7] >> 8) & 1; cl->alpha &= 0xff;
-    if (a[8] && a[9]) { disp_w = a[8]; disp_h = a[9]; }
+    if (a[8] && a[9] && ((int)a[8] != disp_w || (int)a[9] != disp_h)) {           /* another screen type (features.py) */
+        disp_w = a[8]; disp_h = a[9];
+        if (window_visible) {                                                    /* the window takes its shape, within the PC's screen */
+            int most = glutGet(GLUT_SCREEN_HEIGHT) * 85 / 100, h = most > 0 && disp_h > most ? most : disp_h;
+            glutReshapeWindow(disp_w * h / disp_h, h);
+        }
+    }
     cl->shown = a[0] && a[1];
     if (cl->shown) surface_size(cl, a[0], a[1]);
     if (cl->logged++ < 3)

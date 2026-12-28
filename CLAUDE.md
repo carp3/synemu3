@@ -26,7 +26,8 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 4. **License:** GPL-2.0-or-later. Every source file starts with an `SPDX-License-Identifier` line. The board model
    is derived from IDEmu's GPL part; don't copy code from the rest of IDEmu (PolyForm Noncommercial).
 5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188) and `NU5T-14G381-AE` (SYNC 3.4.26057), Europe with
-   navigation, 8" display, are supported and tested (`prepare.py` `FIRMWARES`). Don't claim more in the docs.
+   navigation, 8" display, are supported and tested (`prepare.py` `FIRMWARES`). The other screen types ("Screen types" below) were tested
+   with AD on a Mac, without maps and Android Auto. Don't claim more in the docs.
 
 ## Layout
 
@@ -35,7 +36,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `install.sh`, `prepare.py` | check dependencies, build QEMU and glhost, build `out/` from the firmware package |
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
 | `firstboot.py` | follows a new unit through its set-up (used by `start.sh` and `synemu.py`) |
-| `features.py` | sound, Wi-Fi, navigation on/off (`config/features.json`); first-launch menu |
+| `features.py` | sound, Wi-Fi, navigation on/off, screen type (`config/features.json`); first-launch menu |
 | `setup_navigation.py` | asks for maps and licence, adds them (`tools/emmc_grow.py`), switches navigation on |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
@@ -428,7 +429,7 @@ Pick the lowest layer that is still simple, in this order:
     display, CTA icons). glhost composes GL and raster windows in one z-ordered pass, and the window manager's
     visibility / z changes of other processes' windows reach it at once (`GB_WINSTATE`): the HMI's overlay is shown
     again without redrawing.
-  - The display type matters: `disp_rsrmgr` reports what `tools/build_ifs.py` patches in. With 9 (SDM10_JDI, up to
+  - The display type matters: `disp_rsrmgr` reports what `tools/build_ifs.py` patches in (`features.py` `SCREENS`). With 9 (SDM10_JDI, up to
     v0.5) SS_RVC laid the picture out for a 1280x800 panel; 8 (SDM8_SHARP) is the 8" 800x480 one.
 - AsBuilt: Cross-Traffic Alert is OID (0xA0, 120), DE01 byte 7 bit 2. VS_DiagService disables AsBuilt fields by VMCU software
   version (`g_VS_VMCU_MAP_DETAILS`, "Vector_VMCU_05.xx.yy"). The version is OID (210, 0) on port 38, asked at boot (with (0x5a, 0)
@@ -551,6 +552,25 @@ Pick the lowest layer that is still simple, in this order:
   the superblock root (one block holds 256 pointers). `chkqnx6fs` on a mounted filesystem only says "potentially
   unstable"; check an unmounted one (on the slow Windows PC it never finished, so the grow checks by mounting).
   `qemu-io` writes at most 2 GiB per command. QNX `wc` pads its numbers.
+
+### Screen types (`features.py` `SCREENS`)
+
+- One choice sets three things at the next start, and all three have to agree:
+  - the panel number `disp_rsrmgr` reports (index in its type-name table; 8 SDM8_SHARP, 7 SDM6_SHARP, 9 SDM10_JDI, 10
+    SDM10_JDI_PORTRAIT), `graphics_l.conf` or `graphics_p.conf`, and the camera layout that follows (`tools/build_ifs.py`);
+  - the size of the emulated display: `build_ifs.py` writes it behind a marker in `libscreen.so.1` (`synemu_panel` in `scr.h`),
+    so the prebuilt libraries of the Windows package work for every size;
+  - AsBuilt (`web/asbuilt.py` `de_bytes()`, not saved): Visual Design Variants (DE02 byte 2, line 7D0-03-01), Brand (DE00 byte 5
+    bits 7-6, line 7D0-01-02) and Splash Screen (DE01 byte 2, line 7D0-02-01).
+- The HMI picks its design from brand, visual design and splash (`/fordhmi/themeMappingConfig`), not from the panel: with only the
+  panel changed it draws the 800x480 design in the top left. 8 is Ford 10" portrait, 7 Lincoln 10" landscape; there is no Ford
+  landscape and no 4" design. A welcome animation of the right size exists for few vehicles only (18 and 11 portrait, 17).
+- Video buffers carry padding; `dce.c` tells `screen.c` the size of the picture (`synemu_video`). Guessing it from the window (up
+  to v0.14) left a green edge when window and video differ in size.
+- Qt copies icons out of its atlas with `glCopyTexImage2D` and BGRA as internal format, which desktop GL refuses: glhost uses
+  RGBA. Before that, the icons of the Lincoln landscape menu bar were plain squares.
+- The Unit page takes `bezel-portrait.svg` (own drawing) when the picture is taller than wide; parking aid, hazard and camera keys
+  on it are drawn only. `/?fascia=portrait` shows it without a unit.
 
 ### Features (`features.py`)
 
