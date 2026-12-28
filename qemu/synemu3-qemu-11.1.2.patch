@@ -2304,7 +2304,7 @@
  };
 --- a/hw/arm/omap5-audio.c
 +++ b/hw/arm/omap5-audio.c
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,470 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -2324,6 +2324,9 @@
 + * and a fragment is filled when the queue holds enough for it. A timer fills it with silence when the host gives
 + * nothing (or has no input). A stream finishes its next fragment only after the driver has acknowledged the
 + * previous interrupt (written CSR), so a slow guest causes a short gap rather than a "missed interrupts" error.
++ * Playback normally goes at the pace of the host's sound. If the host stops taking sound, or takes it far too slowly,
++ * a timer ends the fragments in real time and their sound is lost, as with real hardware: SYNC's programs rely on that
++ * pace (MM_GalService queues Android Auto's music until it runs out of file descriptors, and crashes).
 + * The McBSP registers themselves stay in the board's catch-all register file; rate and channels are read from them
 + * (SRGR, XCR/RCR, PCR) when a stream starts.
 + */
@@ -2360,7 +2363,9 @@
 +    int ch;                         /* sDMA channel, -1 if stopped */
 +    SWVoiceOut *out;
 +    SWVoiceIn *inv;
-+    QEMUTimer *timer;               /* receive: silence when the host gives no input */
++    QEMUTimer *timer;               /* receive: silence when the host gives no input; playback: see late_ns */
++    int64_t tick_ns, late_ns;       /* playback: last timer tick; how far the host is behind real time */
++    uint64_t dropped;               /* playback: fragments the host did not take */
 +    uint8_t *q;                     /* receive: queue of host input (a ring) */
 +    uint32_t q_size, q_pos, q_len;
 +    int64_t raised_ms;              /* when the interrupt that waits for its acknowledgement was raised */
@@ -2412,6 +2417,9 @@
 +static void stream_out_cb(void *opaque, int free);
 +static void stream_in_cb(void *opaque, int avail);
 +static void stream_in_tick(void *opaque);
++static void stream_out_tick(void *opaque);
++
++#define OUT_LATE_MAX    (250 * SCALE_MS)        /* how far the host's sound may fall behind before sound is dropped */
 +
 +static int64_t fragment_ns(McbspStream *s)
 +{
@@ -2466,7 +2474,16 @@
 +        s->q_pos = s->q_len = 0;
 +        s->silent = s->lost = s->again = 0;
 +        stream_in_wait(s);
-+    } else if (audio_be) {
++        return;
++    }
++    if (!s->timer) {
++        s->timer = timer_new_ns(QEMU_CLOCK_REALTIME, stream_out_tick, s);
++    }
++    s->tick_ns = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++    s->late_ns = 0;
++    s->dropped = 0;
++    timer_mod(s->timer, s->tick_ns + fragment_ns(s));
++    if (audio_be) {
 +        if (!s->out || s->rate != old_rate || s->nchan != old_nchan) {
 +            s->out = audio_be_open_out(audio_be, s->out, name, s, stream_out_cb, &as);
 +        }
@@ -2483,6 +2500,8 @@
 +        if (s->in) {
 +            qemu_log(", %" PRIu64 " fragments with silence, %" PRIu64 " bytes of input lost, %" PRIu64
 +                     " interrupts repeated", s->silent, s->lost, s->again);
++        } else {
++            qemu_log(", %" PRIu64 " fragments dropped", s->dropped);
 +        }
 +        qemu_log(", %" PRIu64 " interrupts kept\n", s->kept);
 +    }
@@ -2518,6 +2537,10 @@
 +    }
 +    s->offset = 0;
 +    s->frame++;
++    if (!s->in) {
++        /* 5 % more than its length: a host clock that is a little slow never adds up to a drop */
++        s->late_ns = MAX(0, s->late_ns - fragment_ns(s) * 21 / 20);
++    }
 +    r[CCFN] = s->nframes - s->frame;
 +    r[CCEN] = r[CEN] & 0xffffff;
 +    s->wait_ack = true;
@@ -2564,6 +2587,36 @@
 +            break;
 +        }
 +    }
++}
++
++/* Playback: count the time the host lets the current fragment wait (not the time the guest takes to acknowledge the last
++ * one). Too far behind: end the fragment without the host. */
++static void stream_out_tick(void *opaque)
++{
++    McbspStream *s = opaque;
++    uint32_t *r;
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME), dt = now - s->tick_ns;
++
++    if (s->ch < 0) {
++        return;
++    }
++    r = omap5_sdma_channel(s->ch);
++    if (!(r[CCR] & CCR_ENABLE)) {
++        stream_stop(s);
++        return;
++    }
++    s->tick_ns = now;
++    if (!s->wait_ack || s->late_ns > OUT_LATE_MAX) {
++        s->late_ns = MIN(s->late_ns + MIN(dt, 4 * fragment_ns(s)),      /* more: QEMU itself was held up */
++                         OUT_LATE_MAX + NANOSECONDS_PER_SECOND);
++    }
++    if (!s->wait_ack && s->late_ns > OUT_LATE_MAX) {
++        s->dropped++;
++        stream_advance(s, r, s->frame_bytes - s->offset);
++        s->late_ns += fragment_ns(s) / 20;              /* real time here, without the 5 % of stream_advance() */
++    }
++    /* behind by more than the limit: look again sooner, so that the average keeps real time */
++    timer_mod(s->timer, now + fragment_ns(s) / (s->late_ns > OUT_LATE_MAX ? 4 : 1));
 +}
 +
 +/* Receive: fill the current fragment from the queue, the rest with silence, and end it. */
