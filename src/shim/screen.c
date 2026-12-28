@@ -435,7 +435,8 @@ static int create_win(void **pw, void *ctx, int type) {
 int screen_create_window(void **pw, void *ctx) { return create_win(pw, ctx, 0); }
 int screen_create_window_type(void **pw, void *ctx, int type) { return create_win(pw, ctx, type); }
 static sobj_t *live_win[4], *live_buf[4];
-int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; u32 i; for (i = 0; i < 4; i++) if (live_win[i] == o) live_win[i] = 0; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); } return 0; }
+static void rid_free(sobj_t *o);
+int screen_destroy_window(void *w) { sobj_t *o = (sobj_t *)w; u32 i; for (i = 0; i < 4; i++) if (live_win[i] == o) live_win[i] = 0; wt_publish(o, 1); L("screen_destroy_window", (u32)w, 0, 0); if (o && o->posted) { o->iv[P_VISIBLE][0] = 0; o->set[P_VISIBLE] = 1; send_raster(o, 0); o->posted = 0; rid_free(o); } return 0; }
 int screen_create_window_buffers(void *w, int n) {
     sobj_t *o = (sobj_t *)w; u32 x, y; make_buffers(o, n); scr_win_size(o, &x, &y);
     L("screen_create_window_buffers", (u32)w, n, (x << 16) | y); return 0;
@@ -487,6 +488,9 @@ int screen_read_window(void *w, void *buf, int count, const int *rects, int flag
  * over the GL surface at the window's position/size/zorder. */
 static u32 nposts;
 u32 synemu_video[2];                 /* width and height of the last picture this process decoded (dce.c) */
+/* The host has room for 16 raster windows and frees none: a new window takes over the id of a destroyed one */
+static u32 old_rid[16], nold;
+static void rid_free(sobj_t *o) { gb_lock(); if (o->rid && nold < 16) { old_rid[nold++] = o->rid; o->rid = 0; } gb_unlock(); }
 static void send_raster(sobj_t *o, sobj_t *b) {
     u32 *p, bw, bh, stride, fmt, sx = 0, sy = 0, sw, sh, bpp, row, n, maxrows;
     s32 x = 0, y = 0, dw, dh;
@@ -514,7 +518,8 @@ static void send_raster(sobj_t *o, sobj_t *b) {
     if (fmt == FMT_NV12) n += row * (sh / 2);
     gb_lock();
     p = gb_put(GB_RASTER, 13 + n / 4);
-    p[0] = (u32)o; p[1] = x; p[2] = y; p[3] = dw; p[4] = dh; p[5] = sw; p[6] = sh; p[7] = row; p[8] = fmt;
+    if (!o->rid) o->rid = nold ? old_rid[--nold] : (u32)o;
+    p[0] = o->rid; p[1] = x; p[2] = y; p[3] = dw; p[4] = dh; p[5] = sw; p[6] = sh; p[7] = row; p[8] = fmt;
     {   /* z-order and visibility as the window manager set them (SS_PLM shows the camera window through its proxy) */
         s32 g[5]; scr_win_geom(o, g);
         p[9] = g[2]; p[10] = g[3]; o->sum = (u32)g[2] << 1 ^ (u32)g[3];

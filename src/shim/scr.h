@@ -84,6 +84,7 @@ typedef struct sobj {
     u32 contig;                 /* buffer: physically contiguous (camera capture writes it), sum: last refresh sample */
     u32 sum;
     s32 slot;                   /* 1 + index in the shared window table (0 = none) */
+    u32 rid;                    /* id of this window's picture on the host (GB_RASTER), 0 = none yet */
     s32 remote;                 /* proxy for another process's window: 1 + table index */
     char grp[64];               /* window group this window joined (screen_join_window_group) */
 } sobj_t;

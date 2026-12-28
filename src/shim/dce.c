@@ -146,7 +146,7 @@ s32 VIDDEC3_process(void *hd, void *inBufs, void *outBufs, void *inArgs, void *o
     memset((u8 *)outArgs + 0x0c, 0, 0x50); memset((u8 *)outArgs + 0x158, 0, 0x50);
     WR(outArgs, 0x1a8, 0); WR(outArgs, 0x1ac, c->dispmode);
     if (id && outBufs && RD(outBufs, 0) >= 1) {        /* take the lent buffer */
-        u8 *y = (u8 *)RD(outBufs, 4), *uv = y + c->stride * ((((c->maxh + 15) & ~15) + 31 & ~31) + 96);
+        u8 *y = (u8 *)RD(outBufs, 4), *uv = y + c->stride * (((c->maxh + 15) & ~15) + 96);
         /* desc[1] is only a usable pointer if it lies inside the buffer: the plugin derives it from the buffer's
            (fake) physical address in the IVA-HD's address space, which is not a pointer in this process */
         if (RD(outBufs, 0) >= 2) { u8 *u = (u8 *)RD(outBufs, 0x18); u32 sz = (u32)RD(outBufs, 0x0c); if (u > y && u < y + sz) uv = u; }
