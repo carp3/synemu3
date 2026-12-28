@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import features, hostipc, radio
+import climate, features, hostipc, radio
 # (re)start the unit; this server keeps running
 START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
          else ['bash', os.path.join(ROOT, 'start.sh')])
@@ -869,8 +869,8 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path in ('/', '/index.html'):
             return self.send(200, open(os.path.join(HERE, 'index.html'), 'rb').read(), 'text/html; charset=utf-8')
-        if u.path == '/bezel.webp':
-            return self.send(200, open(os.path.join(HERE, 'bezel.webp'), 'rb').read(), 'image/webp')
+        if u.path in ('/bezel.webp', '/climate.webp'):
+            return self.send(200, open(os.path.join(HERE, u.path[1:]), 'rb').read(), 'image/webp')
         if u.path == '/bezel-portrait.svg':
             return self.send(200, open(os.path.join(HERE, 'bezel-portrait.svg'), 'rb').read(), 'image/svg+xml')
         if u.path == '/frame':
@@ -997,7 +997,7 @@ class H(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError) as e: return self.send(503, json.dumps({'error': f'No gamepad ({e}).'}).encode())
             return self.send(200, b'{}')
         if u.path == '/api/features':
-            allowed = ('sound', 'wifi', 'lite') if features.HAS_MODES else ('sound', 'wifi')
+            allowed = ('sound', 'wifi', 'climate') + (('lite',) if features.HAS_MODES else ())
             ch = {k: req[k] for k in allowed if isinstance(req, dict) and isinstance(req.get(k), bool)}
             if isinstance(req, dict) and req.get('screen') in features.SCREENS: ch['screen'] = req['screen']
             if not ch: return self.send(400, b'{"error":"Nothing to change."}')
@@ -1035,6 +1035,10 @@ class H(BaseHTTPRequestHandler):
                 line = 'knob %s %d' % (req['rot'], max(-7, min(8, int(req['n']))))
             if line:
                 with open(os.path.join(OUT, 'vmcu_set'), 'a') as f: f.write(line + '\n')
+            return self.send(200, b'{}')
+        if u.path == '/api/climate':                      # {"do": name in climate.ACTIONS, "n": steps}: a button of the panel
+            if not isinstance(req, dict) or req.get('do') not in climate.ACTIONS or type(req.get('n', 1)) is not int: return self.send(400, b'{}')
+            with open(os.path.join(OUT, 'vmcu_set'), 'a') as f: f.write('climate %s %d\n' % (req['do'], req.get('n', 1)))
             return self.send(200, b'{}')
         if u.path == '/api/asbuilt':                      # save edited blocks (data bytes; checksums are computed)
             try:

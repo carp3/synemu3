@@ -90,7 +90,18 @@ def de_bytes(cfg):
         if len(c) > 2: c[2] = scr['theme']; de['DE02'] = bytes(c)
         c = bytearray(de.get('DE01', b''))
         if len(c) > 2 and c[2] not in scr['splash']: c[2] = scr['splash'][0]; de['DE01'] = bytes(c)
+    if features.load()['climate']:                             # SYNC's Climate screen with everything climate.py has; the saved
+        for k, i, clear, bits in CLIMATE:                      # AsBuilt stays as it is and counts again without the module
+            b = bytearray(de.get(k, b''))
+            if len(b) > i: b[i] = b[i] & ~clear | bits; de[k] = bytes(b)
+        b = bytearray(de.get('DE03', b''))
+        if len(b) > 3 and not scr.get('climate_tab', True): b[3] |= 0x80; de['DE03'] = bytes(b)
     return de
+
+# (data ID, byte, bits to clear, bits to set). DE00 byte 3 bit 2: 0 = dual zone; byte 4 bits 3-0: no rear climate, heated steering
+# wheel, seats heated in 3 levels; byte 9 bit 6: heated windscreen. DE03 byte 3 bit 7: 0 = automatic climate, on SYNC's
+# screen; 1 = only on the car's own buttons. DE07 byte 5 bits 6-4: Dual, Max Defrost and Max A/C buttons.
+CLIMATE = (('DE00', 3, 4, 0), ('DE00', 4, 8, 7), ('DE00', 9, 0, 0x40), ('DE03', 3, 0x80, 0), ('DE07', 5, 0, 0x70))
 
 def parse_ab(text):
     """Forscan/UCDS .ab XML or plain text lines ('7D0-01-01 8A6A 049A 50BB' / '7D0-01-01: 8A6A049A50BB').

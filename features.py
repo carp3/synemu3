@@ -6,6 +6,7 @@
   wifi        off: no Wi-Fi chip model (wilink.py), no driver in the unit, no network in QEMU
   lite        one virtual CPU with instruction pacing on Windows and Linux
   images_gb   room for apps and mods (/fs/images) a new unit gets, in GB (tools/disk.py; the stock 1 or 4/8/16)
+  climate     the car has a climate control module (climate.py) and SYNC its Climate screen: AsBuilt (web/asbuilt.py)
   screen      the unit's display: panel, size and the AsBuilt values that make SYNC use the design for it (SCREENS)
   navigation  off: AsBuilt says "no navigation" (web/asbuilt.py), so the unit neither loads nor shows it.
               Switched by setup_navigation.py, which adds the maps it needs.
@@ -24,16 +25,17 @@ MENU = [('sound', 'Sound', 'the unit plays through your speakers and hears your 
 # The older Windows pacing override keeps its original timing and takes precedence.
 LEGACY_PACED = os.name == 'nt' and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'
 HAS_MODES = (os.name == 'nt' or sys.platform.startswith('linux')) and not LEGACY_PACED
-NAMES = ('sound', 'wifi', 'navigation') + (('lite',) if HAS_MODES else ())
+NAMES = ('sound', 'wifi', 'navigation', 'climate') + (('lite',) if HAS_MODES else ())
 MODES = ('Normal', 'Lite')
 # Screen types. panel: the number disp_rsrmgr reports for it (index in its type-name table); graphics: which of the firmware's
 # graphics_*.conf; theme, brand: AsBuilt "Visual Design Variants" (DE02 byte 2) and "Brand" (DE00 byte 5 bits 7-6), which
 # pick the HMI's design (/fordhmi/themeMappingConfig); splash: AsBuilt "Splash Screen" (DE01 byte 2), the vehicles that have a
 # welcome animation of this size (/usr/share/anim), the first is used unless the AsBuilt has another of them. Theme None: all
-# three as the AsBuilt says. The firmware has the 10" portrait design for Ford only and the landscape one for Lincoln only.
+# three as the AsBuilt says. climate_tab False: the design has no usable Climate screen (the 10" portrait one is an unfinished
+# draft that says it is not for production cars), so SYNC only shows what the car's own buttons do. The firmware has the 10" portrait design for Ford only and the landscape one for Lincoln only.
 SCREENS = {'8': {'title': '8" (800 x 480)', 'panel': 8, 'size': (800, 480), 'graphics': 'l', 'theme': None},
            '6': {'title': '6.5" (800 x 480)', 'panel': 7, 'size': (800, 480), 'graphics': 'l', 'theme': None},
-           '10p': {'title': '10" portrait (800 x 1280)', 'panel': 10, 'size': (800, 1280), 'graphics': 'p', 'theme': 8, 'brand': 0, 'splash': (18, 11)},
+           '10p': {'title': '10" portrait (800 x 1280)', 'panel': 10, 'size': (800, 1280), 'graphics': 'p', 'theme': 8, 'brand': 0, 'splash': (18, 11), 'climate_tab': False},
            '10l': {'title': '10" landscape (1280 x 800), Lincoln design', 'panel': 9, 'size': (1280, 800), 'graphics': 'l', 'theme': 7, 'brand': 2, 'splash': (17,)}}
 SCREEN_DEFAULT = '8'
 
@@ -56,7 +58,7 @@ def read(path):
 def load():
     """Normal by default, with sound, Wi-Fi and any installed maps."""
     maps = has_maps()
-    f = {'sound': True, 'wifi': True, 'navigation': maps, 'screen': SCREEN_DEFAULT, **read(FILE)}
+    f = {'sound': True, 'wifi': True, 'navigation': maps, 'climate': True, 'screen': SCREEN_DEFAULT, **read(FILE)}
     if HAS_MODES: f.setdefault('lite', False)
     f['navigation'] = f['navigation'] and maps                 # without maps it only shows "Navigation malfunction"
     return f
@@ -65,7 +67,7 @@ def load():
 def running():
     """what the unit was last started with"""
     current = read(RUN)
-    if current: current.setdefault('screen', SCREEN_DEFAULT)      # units started before there was a choice
+    if current: current.setdefault('screen', SCREEN_DEFAULT); current.setdefault('climate', False)   # units started before there was a choice
     if current and HAS_MODES: current.setdefault('lite', False)  # units started before Lite existed
     return {**load(), **current}
 

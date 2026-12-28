@@ -579,6 +579,25 @@ Pick the lowest layer that is still simple, in this order:
 - The Unit page takes `bezel-portrait.svg` (own drawing) when the picture is taller than wide; parking aid, hazard and camera keys
   on it are drawn only. `/?fascia=portrait` shows it without a unit.
 
+### Climate control (`climate.py`)
+
+- `climate.py` is the car's climate module: one state, changed by SYNC's buttons (CAN-IL signal 0x365: a code, then 0) and by the
+  Unit page (`POST /api/climate`, line "climate NAME STEPS" in `out/vmcu_set`), kept in `out/climate.json`. SYNC reads the
+  result from 0x360 (button lights) and 0x361 (fan, temperatures as text). Records go out byte-reversed like the others.
+- Values: a button light is 0 off, 1 on, 2 greyed out. Heated seat level 1-3 is 4-6 (1-3 is probably cooling). The third digit of a
+  temperature is 1 for .0 and 2 for .5. Not in the decoder's log, found by trying bits: 0x360 bits 42 (rear window) and 44 (face vents).
+- 0x361 bits 4-6 say what was just turned on the car's panel: 1 driver's temperature, 2 passenger's, 3 blower. SYNC then shows its
+  round pop-up with the value; we send it for a second, and not for SYNC's own buttons.
+- AUTO: blower 0 and no air direction go to SYNC and the page (`shown()`); the module keeps its own values for the next fan step.
+- These frames are for CGEA 1.3 (AsBuilt DE00 byte 9 bit 7), which the emulated car is. Older cars (CGEA 1.2, C1MCA) use others
+  (0x295, 0x355, 0x35C) and are not emulated.
+- SYNC shows the Climate tab only with automatic climate (DE03 byte 3 bit 7 = 0) and dual zone (DE00 byte 3 bit 2 = 0).
+  `web/asbuilt.py` `CLIMATE` sets these and the options for seats, wheel, windscreen and the Max buttons while the feature is on.
+- 10" portrait: the firmware's Climate screen is a draft with overlapping controls and the note that it is not for production
+  vehicles, so the tab stays off there (`climate_tab` in `SCREENS`); SYNC shows the temperatures in its top bar.
+- Not emulated: rear zone (0x35D, 0x36D), cooled seats, MyTemp, the temperature set by voice (0x315, 0x368).
+- `web/climate.webp` is the panel with all lights off and empty displays; `index.html` draws lights and digits over it.
+
 ### Features (`features.py`)
 
 - Read at every start. `run.py` rebuilds the boot image when `tools/build_ifs.py`, the guest libraries or the sound

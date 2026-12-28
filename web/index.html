@@ -12,7 +12,7 @@
   main { display: flex; gap: 20px; height: calc(100% - 48px); padding: 16px 20px; align-items: center; justify-content: center; }
   /* head unit: everything positioned in % of the 1536x1024 bezel image */
   #left { display: flex; flex-direction: column; gap: 12px; flex: none; align-self: stretch; justify-content: center; }
-  #unit { position: relative; aspect-ratio: 1536 / 1024; height: min(calc(100vh - 290px), calc((100vw - 380px) * 1024 / 1536)); flex: none;
+  #unit { position: relative; aspect-ratio: 1536 / 1024; height: min(calc(100vh - 290px - var(--clim, 0px)), calc((100vw - 380px) * 1024 / 1536)); flex: none;
           user-select: none; -webkit-user-select: none; }
   #unit img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .at { position: absolute; }
@@ -37,6 +37,23 @@
   body.portrait #glass { left:18.6%!important;top:3.963%!important;width:62.8%!important;height:76.585%!important; border-radius: 0; }
   body.portrait #console { width: 100%; min-width: 0; height: 320px; }
   .hot.off { cursor: not-allowed; } .hot.off:hover { box-shadow: inset 0 0 0 2px rgba(160,160,160,.35); }
+  /* climate panel */
+  #clim { width: 0; min-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: none; }
+  #clim summary { cursor: pointer; padding: 7px 12px; font-size: 13px; display: flex; gap: 8px; align-items: center; list-style: none; }
+  #clim summary::-webkit-details-marker { display: none; } #clim summary::before { content: "▸"; color: var(--dim); } #clim[open] summary::before { content: "▾"; }
+  #clim summary .val { margin-left: auto; color: var(--dim); font-size: 12px; font-weight: 500; }
+  #clim svg { display: block; width: 100%; max-width: 980px; margin: 0 auto; padding: 0 10px 10px; user-select: none; -webkit-user-select: none; }
+  #clim .b { cursor: pointer; outline: none; } #clim .face { fill: #fff; fill-opacity: 0; } #clim .b:hover > .face { fill-opacity: .05; }
+  #clim .b:active > .face { fill: #000; fill-opacity: .3; } #clim .b:focus-visible > .face { stroke: var(--acc); stroke-width: 3; }
+  #clim .led { fill: none; pointer-events: none; } #clim .led.on { fill: url(#cl); filter: drop-shadow(0 0 7px #ff9d00); }
+  #clim .fan.on { filter: drop-shadow(0 0 5px #ff9d00); }
+  #clim .dial { cursor: grab; touch-action: none; } #clim .dial > circle { fill: transparent; } #clim .dial:active { cursor: grabbing; }
+  #clim .dial .b { cursor: inherit; } #clim .dial .b:hover > .face { fill-opacity: 0; } #clim [data-t] { fill: #f4f8ff; pointer-events: none; }
+  #clim text { font: 400 25px Arial, sans-serif; }
+  body.hasclim { --clim: 50px; }                    /* its closed row; the unit keeps this size when it is open */
+  /* opening it moves nothing: the unit and the cards keep their size and place, the left column scrolls */
+  body.climopen:not(.portrait) #left { justify-content: flex-start; overflow-y: auto; scrollbar-width: none; }
+  body.climopen:not(.portrait) #left > * { flex-shrink: 0; } body.climopen:not(.portrait) #left > :first-child { margin-top: var(--unit-top, 0); }
   /* top bar */
   #top { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid var(--line); background: #191b1e; }
   #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; }
@@ -143,6 +160,7 @@
     <div class="at hot off" title="Camera (drawn only, not connected)" style="left:56.4%;top:85.823%;width:11.8%;height:4.573%"></div>
     </div>
   </div>
+  <details id="clim" hidden><summary>Climate control <b class="val"></b></summary><div></div></details>
   <div id="console">
     <div class="bar">Console
       <button data-src="events" class="on">Events</button><button data-src="vmcu">VMCU</button>
@@ -306,23 +324,109 @@ document.querySelectorAll('.hot[data-key]').forEach(b => {
   b.addEventListener('pointerup', rel); b.addEventListener('pointercancel', rel);
 });
 
-/* ---------- knobs: drag around the centre (15 deg = 1 detent) or scroll; VOL click = push ---------- */
+/* ---------- knobs: drag around the centre (15 deg = 1 detent) or scroll; VOL click = push ----------
+   The push goes out on release and only when the knob was not turned: on SYNC it switches the audio on or off. */
 document.querySelectorAll('.knob').forEach(kn => {
   const rot = kn.dataset.rot, push = kn.dataset.push, mark = kn.querySelector('.mark');
-  let angle = 0, acc = 0, last = null, moved = 0, dragging = false;
+  let angle = 0, acc = 0, last = null, from = null, moved = false, dragging = false;
   const ang = e => { const r = kn.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI; };
   const turn = n => { if (!n) return; angle += n * 15; mark.style.transform = `rotate(${angle}deg)`; post('/key', { rot, n }); log(`${rot} ${n > 0 ? '+' : ''}${n}`); };
-  kn.addEventListener('pointerdown', e => { dragging = true; last = ang(e); acc = 0; moved = 0; kn.setPointerCapture(e.pointerId); kn.style.cursor = 'grabbing';
-    if (push) { kn.classList.add('pressed'); post('/key', { k: push, down: 1 }); } });
+  kn.addEventListener('pointerdown', e => { dragging = true; last = ang(e); acc = 0; moved = false; from = [e.clientX, e.clientY]; kn.setPointerCapture(e.pointerId); kn.style.cursor = 'grabbing';
+    if (push) kn.classList.add('pressed'); });
   kn.addEventListener('pointermove', e => {
-    if (!dragging) return; let a = ang(e), d = a - last; if (d > 180) d -= 360; if (d < -180) d += 360; last = a; acc += d; moved += Math.abs(d);
+    if (!dragging) return;
+    if (!moved) { if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 5) return; moved = true; last = ang(e); return; }   // a click may wobble
+    let a = ang(e), d = a - last; if (d > 180) d -= 360; if (d < -180) d += 360; last = a; acc += d;
     while (acc >= 15) { acc -= 15; turn(1); } while (acc <= -15) { acc += 15; turn(-1); }
   });
-  const end = () => { if (!dragging) return; dragging = false; kn.style.cursor = '';
-    if (push) { kn.classList.remove('pressed'); post('/key', { k: push, down: 0 }); if (moved < 10) log(push + ' (push)'); } };
+  const end = e => { if (!dragging) return; dragging = false; kn.style.cursor = '';
+    if (!push) return; kn.classList.remove('pressed');
+    if (e.type === 'pointerup' && !moved) { post('/key', { k: push, down: 1 }); setTimeout(() => post('/key', { k: push, down: 0 }), 250); log(push + ' (push)'); } };
   kn.addEventListener('pointerup', end); kn.addEventListener('pointercancel', end);
   kn.addEventListener('wheel', e => { e.preventDefault(); turn(e.deltaY < 0 ? 1 : -1); }, { passive: false });
 });
+
+/* ---------- climate panel: the car's own buttons; climate.py holds the state, SYNC's Climate screen shows and changes the same ---------- */
+(() => {
+  const box = $('#clim');
+  // positions in pixels of the picture (climate.webp, 1880 x 588): lights, displays and the outlines of the keys
+  const LED = { rear_defrost: [516, 114], max_defrost: [684, 114], defrost: [860, 114], panel: [1027, 114], recirc: [1204, 114], ac: [1373, 114],
+    auto1: [574, 264], auto2: [618, 264], auto3: [661, 264], floor: [942, 251], max_ac: [1268, 265], windscreen_heat: [722, 496], wheel: [1166, 496],
+    seat_left3: [579, 430], seat_left2: [579, 459], seat_left1: [576, 488], seat_right3: [1302, 430], seat_right2: [1303, 459], seat_right1: [1305, 488],
+    power: [231, 430], dual: [1660, 429] };
+  const KEYS = [['rear_defrost', 'Rear window heating', '368 124 440 91 592 86 610 218 436 218 412 160'], ['max_defrost', 'Max Defrost', '596 86 770 86 786 218 614 218'],
+    ['defrost', 'Air to the windscreen', '774 86 942 86 942 218 790 218'], ['panel', 'Air to the face', '946 86 1114 86 1100 218 946 218'],
+    ['recirc', 'Recirculated air', '1118 86 1292 86 1275 218 1104 218'], ['ac', 'Air conditioning', '1296 86 1440 91 1516 128 1470 170 1452 218 1279 218'],
+    ['auto', 'AUTO (again: next level)', '438 224 786 224 802 352 442 352 448 290'], ['floor', 'Air to the feet', '790 224 1099 224 1078 352 806 352'],
+    ['max_ac', 'Max A/C', '1103 224 1450 224 1440 290 1446 352 1082 352'], ['seat_left', 'Heated seat, driver', '430 401 652 401 634 510 490 516 362 480 400 440'],
+    ['windscreen_heat', 'Heated windscreen', '656 401 805 401 786 510 638 510'], ['fan-', 'Fan slower', '809 401 943 401 943 510 790 510'],
+    ['fan+', 'Fan faster', '947 401 1082 401 1099 510 947 510'], ['wheel', 'Heated steering wheel', '1086 401 1230 401 1250 510 1103 510'],
+    ['seat_right', 'Heated seat, passenger', '1234 401 1450 401 1480 440 1520 478 1390 516 1254 510']];
+  const light = (id, x, y, w = 33, h = 13) => `<rect class="led" data-l="${id}" x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="3"/>`;
+  const btn = (what, name, inner) => `<g class="b" data-do="${what}" role="button" tabindex="0" aria-label="${name}"><title>${name}</title>${inner}</g>`;
+  const dial = (side, x, what, name) => `<g class="dial" data-side="${side}"><title>Turn (drag or scroll): temperature. Click: ${name}</title><circle cx="${x}" cy="306" r="200"/>
+    <g data-t="${side}" transform="translate(${x - 94} 260)"></g>${btn(what, name, `<circle class="face" cx="${x}" cy="306" r="150"/>`)}</g>`;
+  box.querySelector('div').innerHTML = `<svg viewBox="0 0 1880 588" role="group" aria-label="Climate control panel">
+    <defs><linearGradient id="cl" x2="0" y2="1"><stop stop-color="#fff05a"/><stop offset="1" stop-color="#ffc400"/></linearGradient></defs>
+    <image href="climate.webp" width="1880" height="588"/>
+    ${KEYS.map(([what, name, pts]) => btn(what, name, `<polygon class="face" points="${pts}"/>`)).join('')}
+    ${dial('left', 231, 'power', 'climate control on or off')}${dial('right', 1660, 'dual', 'DUAL (two temperatures)')}
+    ${Object.entries(LED).map(([k, [x, y]]) => light(k, x, y)).join('')}
+    ${[1, 2, 3, 4, 5, 6, 7].map(i => `<rect class="led fan" data-f="${i}" x="${943 + (i - 4) * 42 - 12}" y="371" width="24" height="10" rx="2"/>`).join('')}
+  </svg>`;
+  // seven-segment digits, 30 x 60, a little slanted; segments a b c d e f g
+  const SEG = ['5 0 27 0 22 7 10 7', '30 2 30 28 26 31 23 26 23 9', '30 32 30 58 23 51 23 36 26 32', '5 60 27 60 22 53 10 53', '2 32 5 32 9 36 9 51 2 58', '2 2 9 9 9 26 5 31 2 28', '6 30 10 26.5 22 26.5 26 30 22 33.5 10 33.5'];
+  const SHAPE = { 0: 'abcdef', 1: 'bc', 2: 'abged', 3: 'abgcd', 4: 'fgbc', 5: 'afgcd', 6: 'afgedc', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg', L: 'fed', O: 'abcdef', H: 'fbgec', I: 'bc' };
+  const digits = (text, unit) => {
+    let x = text.length > 2 ? 34 : 50, out = '';
+    for (const ch of text) { if (ch === '.') { out += `<circle cx="${x - 2}" cy="57" r="3.6"/>`; x += 8; continue; }
+      out += `<g transform="translate(${x} 0)">${[...SHAPE[ch]].map(k => `<polygon points="${SEG[k.charCodeAt(0) - 97]}"/>`).join('')}</g>`; x += 38; }
+    return `<g transform="translate(4 9) skewX(-4)">${out}</g>${unit ? `<text x="152" y="31">°${unit}</text>` : ''}`;
+  };
+  const svg = box.querySelector('svg');
+  const show = c => {
+    if (box.hidden !== !c) { box.hidden = !c; document.body.classList.toggle('hasclim', !!c); place(); }
+    if (!c) return;
+    const deg = v => v <= 15 ? 'LO' : v >= 30 ? 'HI' : c.celsius ? v.toFixed(1) : String(Math.round(v * 1.8 + 32));
+    $('#clim .val').textContent = c.power ? `${deg(c.left)}° / ${deg(c.dual ? c.right : c.left)}° · fan ${c.auto ? 'auto' : c.fan}` : 'off';
+    for (const s of ['left', 'right']) { const v = deg(s === 'right' && !c.dual ? c.left : c[s]);
+      svg.querySelector(`[data-t=${s}]`).innerHTML = c.power ? digits(v, /\d/.test(v) && (c.celsius ? 'C' : 'F')) : ''; }
+    const own = ['rear_defrost', 'windscreen_heat', 'wheel'];                 // these also work with the climate control off
+    svg.querySelectorAll('[data-l]').forEach(l => { const k = l.dataset.l, m = k.match(/^(seat_left|seat_right|auto)(\d)$/);
+      l.classList.toggle('on', m ? c[m[1]] >= +m[2] && (m[1] !== 'auto' || c.power) : !!c[k] && (c.power || own.includes(k))); });
+    svg.querySelectorAll('[data-f]').forEach(l => l.classList.toggle('on', c.power && c.fan >= +l.dataset.f));
+  };
+  let busy = false;
+  const load = async () => { if (busy) return; busy = true; try { show((await (await fetch('/api/can')).json()).climate); } catch (e) {} busy = false; };
+  const press = async (what, n = 1) => { log('climate ' + what); try { await post('/api/climate', { do: what, n }); } catch (e) {} setTimeout(load, 350); setTimeout(load, 800); };
+  svg.querySelectorAll('.b').forEach(b => {
+    b.addEventListener('click', () => { if (!b.closest('.dial')) press(b.dataset.do); });
+    b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); press(b.dataset.do); } });
+  });
+  svg.querySelectorAll('.dial').forEach(d => {                              // drag round the centre: 15 degrees = half a degree; click: its button
+    const side = d.dataset.side; let from = null, last = 0, acc = 0, moved = false, wait = 0, timer;
+    const ang = e => { const r = d.querySelector('circle').getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 180 / Math.PI; };
+    const step = n => { wait += n; clearTimeout(timer); timer = setTimeout(() => { if (wait) press(side + (wait > 0 ? '+' : '-'), Math.abs(wait)); wait = 0; }, 120); };
+    d.addEventListener('pointerdown', e => { from = [e.clientX, e.clientY]; moved = false; acc = 0; d.setPointerCapture(e.pointerId); });
+    d.addEventListener('pointermove', e => {
+      if (!from) return;
+      if (!moved) { if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) >= 5) { moved = true; last = ang(e); } return; }
+      let a = ang(e), t = a - last; if (t > 180) t -= 360; if (t < -180) t += 360; last = a; acc += t;
+      while (acc >= 15) { acc -= 15; step(1); } while (acc <= -15) { acc += 15; step(-1); }
+    });
+    d.addEventListener('pointerup', () => { if (from && !moved) press(d.querySelector('.b').dataset.do); from = null; });
+    d.addEventListener('pointercancel', () => { from = null; });
+    d.addEventListener('wheel', e => { e.preventDefault(); step(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+  });
+  // The closed column is centred: keep that distance, so that the unit does not jump up.
+  const place = () => { const l = $('#left'), free = l.clientHeight - $('#unit').offsetHeight - box.querySelector('summary').offsetHeight - $('#console').offsetHeight - 26;
+    l.style.setProperty('--unit-top', Math.max(0, free / 2) + 'px'); };
+  addEventListener('resize', place);
+  const fold = () => { place(); const y = $('#left').scrollTop; document.body.classList.toggle('climopen', box.open); $('#left').scrollTop = box.open ? y : 0; try { localStorage.setItem('climate', box.open ? '1' : ''); } catch (e) {} };
+  try { box.open = !!localStorage.getItem('climate'); } catch (e) {}
+  fold(); box.addEventListener('toggle', () => { fold(); load(); if (box.open) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+  load(); setInterval(() => { if (!document.hidden) load(); }, 1000);
+})();
 
 /* ---------- car state ---------- */
 function showState(st) {

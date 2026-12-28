@@ -36,7 +36,7 @@ IPC_PORTS = (0, 4, 8, 24, 28, 33, 34, 38, 63)
 
 # AsBuilt: the VMCU owns the vehicle configuration and the CCPU (VS_DiagService) reads it at boot as OIDs on port 38.
 sys.path.insert(0, os.path.join(here, 'web'))
-import hostipc, features, radio
+import climate, hostipc, features, radio
 import asbuilt                                            # config/asbuilt.json store (shared with the web UI)
 _OIDMAP = {}
 def oid_fields():
@@ -95,12 +95,17 @@ def settings_save():
 def car_units():
     CAN_DATA[0x2FD] = dec8([0, 0, (0 if SETTINGS['metric'] else 0x80) | (0 if SETTINGS['celsius'] else 0x40), 0, 0, 0, 0, 0])
     CAN_DATA[0x430] = dec8([0x40 if SETTINGS['metric'] else 0, 0, 0, 0, 0, 0, 0, 0])
+# Climate control module (climate.py), if the unit was started with it (Features page): SYNC and the Unit page both press its
+# buttons, SYNC gets the result in 0x360 / 0x361.
+CLIMATE = climate.Climate(os.path.join(here, 'out', 'climate.json')) if features.load()['climate'] else None
+def climate_frames():
+    if CLIMATE: CAN_DATA.update(CLIMATE.frames(SETTINGS['celsius'])); AHU['push'] = True
 UNIT_RQ = {0x7A: 'metric', 0x7B: 'celsius'}
 def units_tx(cid):
     k = UNIT_RQ.get(cid)
     if not k or time.time() - SETTINGS.get('_rq_' + k, 0) < 0.5: return      # one request is sent twice
     SETTINGS['_rq_' + k] = time.time(); SETTINGS[k] = not SETTINGS[k]
-    car_units(); settings_save(); print(f'[vmcu] cluster: {k} -> {SETTINGS[k]}', flush=True)
+    car_units(); climate_frames(); settings_save(); print(f'[vmcu] cluster: {k} -> {SETTINGS[k]}', flush=True)
 def car_3b3():
     # BodyInfo_3 in DBC byte order (opendbc ford_lincoln_base_pt.dbc BO_ 947): Ignition_Status 7|4, Key_In_Ignition_Stat
     # 11, DrStatDrv_B_Actl 61, Delay_Accy 57. Sent byte-reversed like every record (dec8). Up to synemu3 v0.5 this frame
@@ -270,6 +275,7 @@ def ahu_send(frames):
 def dec8(b): return bytes(reversed(b))              # decoded byte order -> record byte order
 def ahu_tx(cid, data):
     if cid in UNIT_RQ: units_tx(cid)
+    if cid == 0x365 and data and CLIMATE and CLIMATE.signal(data[0]): climate_frames()
     if 0xC0 <= cid <= 0xC3 and data: AHU['req'][cid] = data[0]
     if cid in (0xFA, 0xFB, 0xFC, 0xFE) and data: AHU.setdefault('tu', {})[cid] = data[0]
     if cid == 0x120 and data and data[0] == 1: tuner_cmd(AHU.get('tu', {}))
@@ -353,24 +359,32 @@ def tuner_state():
 # coding 0 (an ID-0 frame reads as key "0" released and the HMI never sees the key go up). IDs (HMI_AL -> HMI key):
 # 1-9 digits, 20 radio, 23 menu, 24 sound, 25 phone, 26 nav, 31 power, 50/51 seek down/up, 52 eject, 55 info,
 # 58 mute, 76 play, 77 pause, 79 source, 80 display, 95 home, 102 play/pause.
-ICP = {'id': 0, 'cod': 0, 'vol': 0, 'rot': 0, 'idle_at': 0.0, 'knob_at': 0.0}
+ICP = {'id': 0, 'cod': 0, 'vol': 0, 'rot': 0, 'idle_at': 0.0, 'knob_at': 0.0, 'next_at': 0.0}
+# Key events wait here and go out one by one, 0.1 s apart: a quick click brings "down" and "up" in one go, and the frame
+# would only ever show the release, so SYNC never saw the key.
+ICP_KEYS = []                                          # (time, id, 1 down / 0 up)
+def icp_due(): return bool(ICP_KEYS) and time.time() >= ICP['next_at']
 def icp_frame():
     v = max(-7, min(8, ICP['vol'])) + 7; r = max(-7, min(8, ICP['rot'])) + 7
     CAN_DATA[0x002] = dec8([0, ICP['id'], 0, 0, 0, ICP['cod'], 0, r << 4 | v]); AHU['push'] = True
 def icp_cmd(k, v):
     a = v.split()
     if k == 'icp':                                     # "icp 24 down" / "icp 24 up"
-        ICP['id'] = int(a[0]); ICP['cod'] = 1 if a[1] == 'down' else 0
-        ICP['idle_at'] = 0 if a[1] == 'down' else time.time() + 0.4
+        ICP_KEYS.append((time.time(), int(a[0]), 1 if a[1] == 'down' else 0)); return
     else:                                              # "knob vol 2" / "knob tune -1"
         ICP['vol' if a[0] == 'vol' else 'rot'] = int(a[1]); ICP['knob_at'] = time.time() + 0.3
     icp_frame()
 def icp_tick():
     now = time.time()
+    while ICP_KEYS and now - ICP_KEYS[0][0] > 3: ICP_KEYS.pop(0)      # nobody listened (the unit was off or asleep)
+    if icp_due():
+        _, ICP['id'], ICP['cod'] = ICP_KEYS.pop(0); ICP['next_at'] = now + 0.1
+        ICP['idle_at'] = 0 if ICP['cod'] else now + 0.4; icp_frame()
     if ICP['idle_at'] and now >= ICP['idle_at']: ICP['id'] = 0; ICP['idle_at'] = 0; icp_frame()
     if ICP['knob_at'] and now >= ICP['knob_at']: ICP['vol'] = ICP['rot'] = 0; ICP['knob_at'] = 0; icp_frame()
 def ahu_tick():
     icp_tick()
+    if CLIMATE and CLIMATE.tick(): climate_frames()
     if AHU['steps']:
         if ahu_due(): ahu_send(AHU['steps']); AHU.pop('push')
     elif AHU['clear_at'] and time.time() >= AHU['clear_at']:   # back to idle so the next answer is a change again
@@ -512,7 +526,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--echo', action='store_true'); ap.add_argument('--pm-state', type=int, default=0); ap.add_argument('--ign', choices=IGN, default='run'); a = ap.parse_args()
     settings_load(); car_units()
     CAR['ign'] = a.ign; CAR['accy'] = 0; car_3b3(); car_109(); car_park(); set_power('on'); pm_tid = [0x40]
-    icp_frame(); tuner_frames()                         # faceplate idle; emulated radio: on, FM 100.0 "DEMO FM"
+    climate_frames(); icp_frame(); tuner_frames()                         # faceplate idle; emulated radio: on, FM 100.0 "DEMO FM"
     rtc = {'ofs': 0.0, 'next': 0}                       # VMCU RTC = host clock + ofs (web UI 'clock' sets ofs)
     last_state = 0
     open(os.path.join(here, 'out', 'vmcu_ign.cur'), 'w').write(a.ign)
@@ -692,7 +706,7 @@ def main():
         if link_up and not asleep and RADIO.stations and TUNER['band'] == 'FM':
             if RADIO.tick(AHU.get('on', False)): tuner_frames()
             while RADIO.messages: send_data(33, RADIO.messages.pop(0))
-        if link_up and subscribed and not asleep and not sender.behind(28) and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
+        if link_up and subscribed and not asleep and not sender.behind(28) and (time.time() - last_can >= 0.5 or AHU.pop('push', False) or ahu_due() or icp_due()):   # push live CAN frames (RECV_SIGNAL_ARRAY_INDICATE)
             last_can = time.time(); car_clock(time.time() + rtc['ofs']); ahu_tick()
             known = {i & 0xffff for i in subscribed}       # emulated nodes (AHU/ACU) and web overrides: frames the CCPU only
             sids = sorted({i for i in subscribed if frame(i & 0xffff) is not None} |   # polled once; push them on I-CAN
@@ -735,6 +749,10 @@ def main():
                     elif k == 'clock':                         # 'host' or unix seconds
                         rtc['ofs'] = 0.0 if v == 'host' else float(v) - time.time(); rtc['next'] = 0
                     elif k in ('icp', 'knob'): icp_cmd(k, v)
+                    elif k == 'climate':                       # "climate ac" | "climate left+ 3" (steps)
+                        what, _, n = v.partition(' ')
+                        if not CLIMATE or not CLIMATE.panel(what, int(n or 1)): continue
+                        climate_frames()
                     elif k == 'radio':                         # "radio load" (new choice of stations) | "radio 92600"
                         if v == 'load': RADIO.set(radio.load()['stations'])
                         else: RADIO.tune(int(v))
@@ -756,7 +774,7 @@ def main():
             write_can_state({'t': last_state, 'link': link_up, 'last_rx': last_rx, 'asbuilt': asbuilt_at[0], 'power': P['s'], 'rtc': int(time.time() + rtc['ofs']),
                              'subscribed': sorted('%03X' % (i & 0xffff) for i in subscribed if i >> 24 == 1),
                              'polled': sorted('%03X' % i for i in CANLOG['polled']),
-                             'radio': tuner_state()})
+                             'radio': tuner_state(), 'climate': CLIMATE and {**CLIMATE.shown(), 'celsius': SETTINGS['celsius']}})
         v = take('vmcu_ign')                               # runtime ignition change (web UI): off|acc|run|start
         if v is not None:
             v = v.strip()

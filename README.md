@@ -117,6 +117,10 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 
 - **USB stick:** choose a `.zip`; its files become a FAT32 flash drive in the unit's USB port (music, software
   updates, mods). Your zip is never changed.
+- **Climate control:** open **Climate control** under the unit for the car's buttons: temperatures, fan, air direction, A/C, defrost,
+  heated seats, windscreen and steering wheel. SYNC's Climate screen and this panel show and change the same settings. With the
+  10" portrait screen SYNC only shows the temperatures (Ford's Climate screen for it is an unfinished draft). Switch it off on the
+  **Features** page if your car's SYNC has no Climate screen.
 - **Radio:** the car's radio is a separate module, so its "broadcast" plays in your browser while SYNC has a demo
   station on. Put your own `.mp3`, `.ogg`, `.m4a` or `.wav` files in `media/` (on Windows `app\media`; a name
   containing `fm` or `dab` is used for that station).
@@ -187,6 +191,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
 | Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |
 | Wi-Fi | ⚠️ open networks | A model of the WiLink 8 chip, bridged to your computer's network |
+| Climate control | ✅ | Two zones, with heated seats, windscreen and steering wheel. Only for the CGEA 1.3 generation of cars, which the default AsBuilt is (not CGEA 1.2 or C1MCA). No rear zone, no cooled seats; what AUTO and Max do is our own simple version |
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio, or FM stations you choose; no presets for them |
 | Instrument cluster | ⚠️ centre display | Turn, distance, roads, track and caller from SYNC drawn on the Unit page; no dials, warning lights or compass |
 | Android Auto | ⚠️ wired, macOS and Linux | A phone on your computer's USB is passed to the unit (QEMU `usb-host`, needs libusb); SYNC's own Android Auto runs with it |
