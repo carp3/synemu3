@@ -113,7 +113,7 @@
   <span class="brand">synemu3</span>
   <span class="chip" title="Power state of the unit">SYNC <b id="s-vm">–</b></span>
   <span class="chip" title="Screen frames per second">Screen <b id="s-fps">–</b></span>
-  <nav><a href="/" class="on">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
+  <nav><a href="/" class="on">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
 </header>
 <main>
  <div id="left">
@@ -623,8 +623,10 @@ async function radioLoad() {
   let c; try { c = await (await fetch('/api/can')).json(); } catch (e) { return; }
   if (!rTracks.length) { try { rTracks = await (await fetch('/api/media')).json(); } catch (e) {} }
   const r = c.radio || {}, on = !!(r.on && c.link);
-  $('#r-st').textContent = on ? (r.name + ' (' + r.band + ')') : 'off';
-  const want = rTracks.find(f => f.toLowerCase().includes(r.band === 'DAB' ? 'dab' : 'fm')) || rTracks[0];
+  $('#r-st').textContent = !on ? 'off' : r.chosen ? (r.freq / 1000).toFixed(2).replace(/0$/, '') + ' ' + r.name : r.name + ' (' + r.band + ')';
+  // a chosen station plays the file named after its frequency (93.5), PI code or name; between stations it is silent
+  const own = r.chosen && r.pi ? rTracks.find(f => [(r.freq / 1000).toFixed(1), r.pi, r.name].some(k => k && f.toLowerCase().includes(k.toLowerCase()))) : null;
+  const want = r.chosen && !r.pi ? null : own || rTracks.find(f => f.toLowerCase().includes(r.band === 'DAB' ? 'dab' : 'fm')) || rTracks[0];
   $('#r-note').style.color = rTracks.length ? '' : '#c80';
   if (!rTracks.length) $('#r-note').textContent = 'No track in media/ yet: put an .mp3/.ogg there (see README, "Radio").';
   if (on && rSpk && want) {

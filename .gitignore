@@ -6,6 +6,7 @@
 /src/shim/out/
 /config/asbuilt.json
 /config/features.json
+/config/radio.json
 /config/maps_licence.txt
 /config/apim_db.json
 /media/*
