@@ -27,7 +27,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
    is derived from IDEmu's GPL part; don't copy code from the rest of IDEmu (PolyForm Noncommercial).
 5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188) and `NU5T-14G381-AE` (SYNC 3.4.26057), Europe with
    navigation, 8" display, are supported and tested (`prepare.py` `FIRMWARES`). The other screen types ("Screen types" below) were tested
-   with AD on a Mac, without maps and Android Auto. Don't claim more in the docs.
+   on a Mac (6.5" with AD only) and 10" portrait briefly on Windows, without maps and Android Auto. Don't claim more in the docs.
 
 ## Layout
 
