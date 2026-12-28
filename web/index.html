@@ -112,7 +112,7 @@
 <header id="top">
   <span class="brand">synemu3</span>
   <span class="chip" title="Power state of the unit">SYNC <b id="s-vm">–</b></span>
-  <span class="chip" title="Screen frames per second">Screen <b id="s-fps">–</b></span>
+  <span class="chip" title="Size of the picture the unit draws, and frames per second">Screen <b id="s-size"></b> <b id="s-fps">–</b></span>
   <nav><a href="/" class="on">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
 </header>
 <main>
@@ -273,7 +273,8 @@ async function frameLoop() {
     } catch (e) { next = null; $('#nosignal').style.display = ''; seq = 0; await new Promise(t => setTimeout(t, 1000)); }
   }
 }
-setInterval(() => { const t = performance.now(); $('#s-fps').textContent = (frames * 1000 / (t - lastFpsT)).toFixed(1) + ' fps'; frames = 0; lastFpsT = t; }, 1000);
+setInterval(() => { const t = performance.now(); $('#s-fps').textContent = (frames * 1000 / (t - lastFpsT)).toFixed(1) + ' fps'; frames = 0; lastFpsT = t;
+  $('#s-size').textContent = $('#nosignal').style.display === 'none' ? cv.width + ' × ' + cv.height + ',' : ''; }, 1000);
 frameLoop();
 
 /* ---------- touch: the canvas is letterboxed (object-fit: contain) ---------- */
