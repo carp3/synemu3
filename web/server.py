@@ -28,7 +28,7 @@ START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.W
          else ['bash', os.path.join(ROOT, 'start.sh')])
 from wifi_ap import AccessPoint, load_access_points, save_access_points
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import usbdisk, fmods, disk, qfiles
+import usbdisk, fmods, disk, qfiles, phone_driver
 
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
@@ -208,14 +208,22 @@ def phone_state(devices=False):
         except OSError: st['devices'] = []
     return st
 def PHONE_OK():
-    # Windows: with WinUSB, SYNC never switched the phone to Android Auto; UsbDk 1.0.22 refused to take a phone over
-    # ("Redirector startup failed", Windows 11 26H2) while it took a webcam. Off there until that is solved.
-    if os.name == 'nt': return False
     try: return open(os.path.join(OUT, 'usbhost_ok')).read().strip() == '1'
     except OSError: return None                   # written by run.py at start
 def phone_connect(bus, port):
-    if not PHONE_OK(): raise OSError('not available here' + (' (Windows)' if os.name == 'nt' else ''))
+    if not PHONE_OK(): raise OSError('not available here')
+    d = None
+    if os.name == 'nt':
+        d = next((d for d in phone_list() if (d['bus'], d['port']) == (int(bus), port)), None)
+        if d is None: raise OSError('The phone is gone. Press \u21bb and try again.')
+        # WinUSB cannot reset the phone, so one that is in accessory mode keeps its old session and SYNC drops it at once.
+        # Refused before anything is disconnected: Android Auto may be running.
+        if d['vid'] == '18d1' and '2d00' <= d['pid'] <= '2d05':
+            raise OSError('The phone is still in Android Auto mode. To start again, unplug it, plug it in, press \u21bb and Connect.')
     phone_disconnect(); usb_eject(pad=False); pad_unplug()
+    # Windows' drivers keep QEMU away from the phone (tools/phone_driver.py). Lend it before QEMU has the device: a phone
+    # hung when Windows changed its driver while QEMU tried to open it.
+    if d: phone_driver.borrow(int(d['vid'], 16), int(d['pid'], 16))
     out = hmp(f'device_add usb-host,hostbus={int(bus)},hostport={port},id=phone,port=1')
     # On macOS libusb has no kernel-driver query: QEMU prints "libusb_kernel_driver_active: -5" and goes on.
     if not phone_plugged(): raise OSError(out or 'device_add failed')

@@ -101,6 +101,9 @@ ELP_WLAN_READY = 1 << 1
 DATA_FIFO = 0xC00018
 RX_SLOTS = 32
 RX_BLOCK_SIZE = 256
+# At most 31 unread frames: the driver compares positions modulo 32, so a completely full ring looks empty to it and it never reads again.
+RX_FULL = (RX_SLOTS - 1) * RX_BLOCK_SIZE
+RX_WAITING = 512                             # frames kept while the receive FIFO is full; more are dropped
 RX_CLASS_BEACON = 4                        # beacon or probe response
 RX_CLASS_MANAGEMENT = 1
 RX_CLASS_DATA = 2
@@ -143,6 +146,8 @@ class Chip:
         self.rx_count = 0
         self.rx_descriptors = [0] * RX_SLOTS
         self.rx_fifo = bytearray()
+        self.rx_waiting = deque()            # Ethernet frames that did not fit
+        self.rx_dropped = 0
         self.tx_fifo = bytearray()
         self.tx_offset = 0                   # bytes of the current group of packets already taken (transmit)
         self.tx_index = 0
@@ -373,7 +378,7 @@ class Chip:
         self.queue_receive(frame, RX_CLASS_BEACON, 0, RX_SCAN_RESULT)
 
     def queue_receive(self, frame, packet_class, link_id, status=0):
-        if len(self.rx_fifo) >= RX_SLOTS * RX_BLOCK_SIZE:
+        if len(self.rx_fifo) >= RX_FULL:
             return False
         now = time.monotonic_ns() // 1000
         length = RX_DESCRIPTOR.size + len(frame)
@@ -458,7 +463,25 @@ class Chip:
         destination = ethernet[:6]
         if not self.associated or (destination != self.station and not destination[0] & 1):
             return
-        if self.queue_receive(self.ap.downlink(ethernet, self.next_sequence()), RX_CLASS_DATA, self.link_id):
+        if len(self.rx_waiting) < RX_WAITING:
+            self.rx_waiting.append(ethernet)
+        else:
+            self.rx_dropped += 1
+            if self.rx_dropped in (1, 10, 100, 1000):
+                log('receive queue full, frames dropped:', self.rx_dropped)
+        self.refill()
+
+    def refill(self):
+        """Move waiting frames into the receive FIFO. Without the queue a burst larger than the FIFO (5 full frames)
+        was cut off, and TCP had to wait for its retransmission timer."""
+        if not self.associated:
+            self.rx_waiting.clear()
+        moved = False
+        while self.rx_waiting and len(self.rx_fifo) < RX_FULL and self.queue_receive(self.ap.downlink(self.rx_waiting[0], self.next_sequence()),
+                                                     RX_CLASS_DATA, self.link_id):
+            self.rx_waiting.popleft()
+            moved = True
+        if moved:
             interrupt = INTR_DATA
             if not self.elp & ELP_WLAN_READY:
                 self.elp = ELP_WAKE | ELP_WLAN_READY
@@ -485,6 +508,7 @@ class Chip:
             if a == DATA_FIFO:
                 out = bytes(self.rx_fifo[:n]).ljust(n, b'\0')
                 del self.rx_fifo[:n]
+                self.refill()
             elif a == INTR_CLEAR and n > 4:   # firmware status block: interrupt cause, then counters
                 out = struct.pack('<I', self.reg_read(a)) + self.fw_status(n - 4)
             elif n == 4 and a >= REGS:
@@ -564,6 +588,9 @@ def control(chip):
         return
     for line in lines:
         word = line.split()
+        if word == ['state']:                # is the receive side moving?
+            log(f'state: receive FIFO {len(chip.rx_fifo)} bytes, {len(chip.rx_waiting)} frames waiting, count {chip.rx_count}, '
+                f'pending {chip.pending:#x}, mask {chip.mask & 0xffffffff:#x}, line {chip.line}, sent {chip.released_packets.hex()}')
         if len(word) >= 2 and word[0] == 'event' and chip.running:
             chip.events.append((int(word[1], 0), bytes.fromhex(''.join(word[2:]))))
             chip.publish_event()
