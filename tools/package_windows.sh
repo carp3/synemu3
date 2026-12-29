@@ -27,6 +27,16 @@ rm -f "$A/src/shim/prebuilt/libagnsT.so.1"     # never built without firmware; e
 curl -fsSL -o dist/py.zip "https://www.python.org/ftp/python/$PYVER/python-$PYVER-embed-amd64.zip"
 unzip -q dist/py.zip -d "$A/python"
 rm -f "$A"/python/python*._pth                 # normal sys.path (script folder first), like a regular install
+cat > "$A/python/sitecustomize.py" <<'PY'
+# SPDX-License-Identifier: GPL-2.0-or-later
+# An installed Python 3.12 names its folders in the registry, and this one searches them too. Files of another 3.12.x crash it
+# ("import ctypes": access violation). Keep only our own folder and PYTHONPATH; Python adds the script's folder afterwards.
+import os, sys
+_own = os.path.normcase(sys.prefix)
+_env = {os.path.normcase(os.path.abspath(p)) for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p}
+sys.path[:] = [p for p in sys.path if not p or os.path.normcase(os.path.abspath(p)) in _env
+               or (os.path.normcase(os.path.abspath(p)) + os.sep).startswith(_own + os.sep)]
+PY
 cat > "$P/sync3-start.bat" <<'BAT'
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-or-later
