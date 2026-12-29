@@ -479,7 +479,8 @@ Pick the lowest layer that is still simple, in this order:
 
 ### Android Auto (Unit page Phone card)
 
-- `qemu/build.sh` builds QEMU with libusb when `pkg-config` finds it; `run.py` writes `out/usbhost_ok`. `web/server.py`
+- `qemu/build.sh` builds QEMU with libusb when `pkg-config` finds it (`install.sh` asks for it and rebuilds a QEMU without
+  `usb-host`; up to v0.18 it did neither); `run.py` writes `out/usbhost_ok`. `web/server.py`
   lists host devices from the monitor's `info usbhost` (phones: known vendor IDs; Apple left out) and plugs one with
   `device_add usb-host,hostbus=B,hostport=P,id=phone,port=1`: by port, not ID, because the phone comes back with other IDs.
   On macOS QEMU prints `libusb_kernel_driver_active: -5` and carries on; check `info qtree` instead.

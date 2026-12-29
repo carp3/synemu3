@@ -67,6 +67,15 @@ into `out/`. Run it again after updating synemu3.
 On Linux the unit's screen also opens in its own window (`GLHOST_SHOW=0` leaves it out); without a desktop a virtual
 X server (Xvfb) is used. The start-up animation needs FFmpeg's libavcodec (58 or newer), which the installer offers.
 
+For Android Auto on Linux, your user must be allowed to use the phone's USB device. If Connect fails, add a rule for Google
+(`18d1`, every phone in Android Auto mode) and for your phone's maker (here Samsung, `04e8`; `lsusb` shows yours), then plug
+the phone in anew:
+
+```bash
+printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="%s", TAG+="uaccess"\n' 18d1 04e8 | sudo tee /etc/udev/rules.d/60-synemu3-phone.rules
+sudo udevadm control --reload
+```
+
 The Linux version also runs on Windows in WSL: see [docs/windows-wsl.md](docs/windows-wsl.md).
 
 ## Running
@@ -110,7 +119,7 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Phone (Android Auto):** plug an Android phone into your computer, pick it under Phone and press Connect. SYNC
   switches it to Android Auto by itself (the phone asks for permission the first time). The phone takes the unit's
   only USB port: the stick and the gamepad are unplugged meanwhile. macOS: close apps that use the phone (Android File
-  Transfer). Linux: your user needs access to the device (a udev rule). Windows: press Yes when
+  Transfer). Linux: your user needs access to the device (a udev rule, see *Installing*). Windows: press Yes when
   Windows asks for administrator rights: the phone is lent to the emulator with Windows' own generic USB driver. When you
   plug it in anew, it works with your PC as before. "UsbDk Runtime Libraries" must not be installed. On a slow PC, touches can
   take many seconds, and it is best to connect the phone only once SYNC's clock is right and it reacts to taps: connected

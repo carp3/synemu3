@@ -38,7 +38,7 @@ if [[ $OS == Darwin ]]; then
     if command -v $t >/dev/null; then ok "$t"; else bad "$t"; missing=1; fi
   done
 
-  BREW_PKGS=(glib pixman dtc pkgconf ninja lld libslirp)
+  BREW_PKGS=(glib pixman dtc pkgconf ninja lld libslirp libusb)
   need_brew=()
   if command -v brew >/dev/null; then
     for p in "${BREW_PKGS[@]}"; do
@@ -62,7 +62,7 @@ else
   # tool:package pairs, then pkg-config module:package pairs
   TOOLS=(curl:curl patch:patch sha256sum:coreutils cc:gcc clang:clang ld.lld:lld ninja:ninja-build pkg-config:pkg-config
          bzip2:bzip2 Xvfb:xvfb)
-  MODS=(glib-2.0:libglib2.0-dev pixman-1:libpixman-1-dev slirp:libslirp-dev libpulse:libpulse-dev
+  MODS=(glib-2.0:libglib2.0-dev pixman-1:libpixman-1-dev slirp:libslirp-dev libusb-1.0:libusb-1.0-0-dev libpulse:libpulse-dev
         gl:libgl-dev x11:libx11-dev xi:libxi-dev)
   need_apt=()
   python3 -c 'import venv, ensurepip' 2>/dev/null && ok "python3 venv" || { bad "python3 venv"; need_apt+=(python3-venv); }
@@ -106,8 +106,10 @@ else
 fi
 
 echo
+# up to v0.18 this script did not ask for libusb: such a QEMU has no usb-host, and no phone can be connected (Android Auto)
+usb_host() { bin/qemu-system-arm -device help 2>/dev/null | grep '"usb-host"' >/dev/null; }
 if [[ -x bin/qemu-system-arm && -x bin/qemu-img && -x bin/qemu-io &&
-      ! qemu/synemu3-qemu-11.1.2.patch -nt bin/qemu-system-arm && ! qemu/build.sh -nt bin/qemu-system-arm ]]; then
+      ! qemu/synemu3-qemu-11.1.2.patch -nt bin/qemu-system-arm && ! qemu/build.sh -nt bin/qemu-system-arm ]] && usb_host; then
   ok "QEMU already built (delete bin/qemu-system-arm to rebuild)"
 else
   echo "Building QEMU (downloads the QEMU 11.1.2 source from download.qemu.org, about 140 MB, plus a few small Python build packages from PyPI; takes a few minutes)"
