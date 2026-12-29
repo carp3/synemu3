@@ -485,13 +485,18 @@ Pick the lowest layer that is still simple, in this order:
   and Android Auto never started; Disconnect and Connect did not help ("This is same device ... which got device error"
   from `MM_GalService`). `usb_host_auto_check()` in the QEMU patch now closes the handle when the device on that port
   has another address, and opens the new one on a later scan.
-- Not on Windows (`PHONE_OK()` is false there). With libusb's WinUSB backend QEMU opened the phone (a Pixel 6 Pro,
-  MTP), but SYNC never switched it to Android Auto (not investigated). With UsbDk 1.0.22 (2020) installed, libusb used
-  it, and UsbDk took a webcam and a card reader over but refused the phone at once ("Redirector startup failed", also
-  from `UsbDkController -r` elevated, on two ports, with "No data transfer" and with the MTP driver disabled; Windows 11
-  26H2). The QEMU patch still asks libusb for UsbDk (`LIBUSB_OPTION_USE_USBDK` in `hw/usb/host-libusb.c`). With UsbDk,
-  QEMU's `info usbhost` opens each device to read its name, which takes it from Windows for a moment (Windows chimes):
-  the Phone card lists devices only on its refresh button.
+- Windows: two drivers were in the way. In file transfer mode the MTP driver (`WUDFWpdMtp`) holds the phone: libusb opens it,
+  but every control transfer fails (`LIBUSB_ERROR_NOT_FOUND`), so SYNC's accessory request never arrived. And Windows has
+  no driver for the phone in accessory mode (18d1:2d00, or interface 0 of 2d01). `tools/phone_driver.py` assigns WinUSB from
+  Windows' own `winusb.inf` to both, by hardware ID (its names are translated) and after setting the device class (only
+  drivers of the device's class are offered). `phone_connect()` calls it before `device_add`; needs administrator rights.
+  The normal mode's device is then uninstalled, so the MTP driver returns at the next plug-in. A phone still in accessory mode is refused:
+  WinUSB cannot reset it, and SYNC dropped its old session within milliseconds. Tested with a OnePlus 12.
+- UsbDk 1.0.22 (2020), the other way, took a webcam and a card reader over but refused a Pixel 6 Pro ("Redirector startup
+  failed", Windows 11 26H2). The QEMU patch still asks libusb for UsbDk (`LIBUSB_OPTION_USE_USBDK`). With it, `info usbhost`
+  opens each device to read its name, which takes it from Windows for a moment: the Phone card lists only on its refresh button.
+- The Windows package has no `python312._pth`, so its Python also searches the folders of an installed Python 3.12 (registry);
+  another 3.12.x there crashed `import ctypes`. `python/sitecustomize.py` (package_windows.sh) removes them.
 - SYNC's `usblauncher_otg` sends every USB device that is not on its `AOA` blacklist (`rules_otg.lua`: Apple, SanDisk,
   Kingston, hubs) the Android accessory request. The phone drops off, comes back as 18d1:2d00..2d05 on the same port,
   and `MM_GalService` runs Android Auto (video through `mm-renderer`, our H.264 decoder). The Android Auto tile in Settings
