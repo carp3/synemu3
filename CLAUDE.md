@@ -27,7 +27,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
    is derived from IDEmu's GPL part; don't copy code from the rest of IDEmu (PolyForm Noncommercial).
 5. Only firmware `NU5T-14G381-AD` (SYNC 3.4.23188) and `NU5T-14G381-AE` (SYNC 3.4.26057), Europe with
    navigation, 8" display, are supported and tested (`prepare.py` `FIRMWARES`). The other screen types ("Screen types" below) were tested
-   on a Mac (6.5" with AD only) and 10" portrait briefly on Windows, without maps and Android Auto. Don't claim more in the docs.
+   on a Mac (6.5" with AD only) and 10" portrait briefly on Windows, there with Android Auto (picture only looked at), without maps. Don't claim more in the docs.
 
 ## Layout
 
@@ -585,6 +585,14 @@ Pick the lowest layer that is still simple, in this order:
 - The HMI picks its design from brand, visual design and splash (`/fordhmi/themeMappingConfig`), not from the panel: with only the
   panel changed it draws the 800x480 design in the top left. 8 is Ford 10" portrait, 7 Lincoln 10" landscape; there is no Ford
   landscape and no 4" design. A welcome animation of the right size exists for few vehicles only (18 and 11 portrait, 17).
+- The HMI starts with the design it saved at its last shutdown (`theme`, `animationTheme`, `vehicleBrand` in
+  `/fs/rwdata/ALPersistence/SourceSettings.ini`), not with the AsBuilt, and changes it while it runs. On a slow Windows PC that
+  scrambled the home screen (first drawings, `eglSwapBuffers 3` in `glhost.log`, in the old size), and Android Auto did not appear
+  in such a start. It saves the new design only if it has run with it: a first start cut short 60 s after the AsBuilt request (as up
+  to v0.18.2) saved the old one again. So `restart()` in `web/server.py` waits for the HMI's pictures before the second start, and
+  `/api/features/apply` uses it when `screen` or `climate` changed. The Mac never showed the scrambled screen.
+  Changing `features.json` by hand still means one start. `synemu.py` (Windows) appends to the logs, `start.sh` begins
+  them anew: look only at what the new start wrote.
 - Video buffers carry padding; `dce.c` tells `screen.c` the size of the picture (`synemu_video`). Guessing it from the window (up
   to v0.14) left a green edge when window and video differ in size.
 - Qt copies icons out of its atlas with `glCopyTexImage2D` and BGRA as internal format, which desktop GL refuses: glhost uses

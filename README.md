@@ -146,7 +146,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Screen** (on the Features page): 8", 6.5", 10" portrait (800 × 1280) or 10" landscape (1280 × 800). SYNC then shows its own
   design for that screen. The AsBuilt values this needs (brand, visual design, welcome animation) are set by themselves when the
   unit starts; your saved AsBuilt is not changed and counts again with the 8" screen. SYNC has the 10" portrait design for
-  Ford only and the 10" landscape design for Lincoln only.
+  Ford only and the 10" landscape design for Lincoln only. The unit restarts twice after a change of the screen or of climate
+  control, so that SYNC has stored it before it draws its home screen.
 - **Wi-Fi:** set up virtual open access points. Connect on the SYNC screen (Settings › Wi-Fi) to put the unit on the
   internet through your computer. WPA2 is not done yet.
 - **CAN / car:** the messages between the unit and the car, gear and speed, and what the unit sends to the cluster.

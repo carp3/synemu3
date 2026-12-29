@@ -649,19 +649,30 @@ def restart_once():
     threading.Thread(target=run, daemon=True).start()
 
 def restart():
-    """apply a saved AsBuilt: full restart (QEMU, glhost, vmcu.py) so the firmware re-reads it from the VMCU.
-    Two passes: on the first boot the unit learns the new config about 45 s in (VS_DiagService OID request) and stores
-    it (DPS, persistent out/state.qcow2); a running HMI that gets its config changed under it can crash
-    (ViewManager::widgetLoaded race), so once it is stored we restart again and the HMI starts with it."""
-    ASB_DIRTY[0] = False; WAKING[0] = time.time()
+    """apply a saved AsBuilt or another screen: full restart (QEMU, glhost, vmcu.py) so the firmware re-reads the AsBuilt.
+    Two passes: SYNC asks for the AsBuilt early in the first one (VS_DiagService OID request) and stores it (DPS, persistent
+    out/state.qcow2), but the HMI starts with the design it saved at its last shutdown (theme in ALPersistence/
+    SourceSettings.ini) and changes it while it runs, which can crash it (ViewManager::widgetLoaded race) or scramble its
+    home screen. It saves the new design only if it has run with it: so wait for its pictures, then restart again."""
+    ASB_DIRTY[0] = False; WAKING[0] = time.time(); APPLYING[0] = 'restarting (1/2)'
+    logs = [os.path.join(OUT, 'logs', n) for n in ('vmcu.log', 'glhost.log')]
     def run():
-        APPLYING[0] = 'restarting (1/2)'; boot_unit(); t = time.time()
-        while time.time() - t < 240:                     # wait for the AsBuilt OID request, then for DPS to be written
+        # synemu.py (Windows) adds to the logs, start.sh starts new ones
+        old = [os.path.getsize(p) if hostipc.WINDOWS and os.path.exists(p) else 0 for p in logs]
+        def seen(n, test):
             try:
-                if any('DATA port 38 msg 0x02' in l and len(l) > 400 for l in open(os.path.join(OUT, 'logs', 'vmcu.log'), errors='replace')):
-                    APPLYING[0] = 'storing AsBuilt'; time.sleep(60); break
-            except OSError: pass
-            time.sleep(2)
+                with open(logs[n], errors='replace') as f:
+                    f.seek(old[n]); return any(test(l) for l in f)
+            except OSError: return False
+        def wait(n, test, limit):
+            while time.time() - t < limit:
+                if seen(n, test): return True
+                time.sleep(2)
+        boot_unit(); t = time.time()
+        if wait(0, lambda l: 'DATA port 38 msg 0x02' in l and len(l) > 400, 240):
+            APPLYING[0] = 'storing AsBuilt'
+            wait(1, lambda l: 'eglSwapBuffers 3 ' in l, 900)                   # the HMI draws
+            time.sleep(min(max(60, time.time() - t), 300))                     # and settles: longer on a slow computer
         APPLYING[0] = 'restarting (2/2)'; boot_unit(); APPLYING[0] = ''
     threading.Thread(target=run, daemon=True).start()
 
@@ -1026,7 +1037,11 @@ class H(BaseHTTPRequestHandler):
             if req.get('gib') not in features.IMAGES_SIZES: return self.send(400, b'{"error":"Unknown size."}')
             features.save_images(req['gib']); return self.send(200, json.dumps(disk_state()).encode())
         if u.path == '/api/features/apply':
-            restart_once(); return self.send(200, json.dumps(features_state()).encode())
+            new, run = features.load(), features.running()
+            if APPLYING[0]: pass
+            elif any(new[k] != run[k] for k in ('screen', 'climate')): restart()   # both change the AsBuilt: see restart()
+            else: restart_once()
+            return self.send(200, json.dumps(features_state()).encode())
         if u.path == '/api/wifi' and not features_state()['running']['wifi']:
             return self.send(409, b'{"error":"Wi-Fi is switched off. Turn it on in Features."}')
         if u.path == '/api/wifi':
