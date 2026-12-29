@@ -15,6 +15,9 @@ import ctypes as C, os, re, sys, tempfile, time
 from ctypes import wintypes as W
 
 GUID_TEXT = '{6F1D6F0B-3C0E-4B0B-9C55-5A3E1D2C8A10}'     # interface class of our own: libusb needs one to find the device
+# What drives a phone in Windows: file transfer (MTP), WinUSB (USB debugging) or nothing. Other devices are never taken from Windows:
+# some phone makers also sell keyboards and card readers.
+PHONE_DRIVERS = {'WUDFWPDMTP', 'WINUSB', ''}
 WANTED = re.compile(r'USB\\VID_18D1&PID_(2D00|2D0[145]&MI_00)\\', re.I)
 
 
@@ -128,6 +131,8 @@ def lend(vid, pid, say):
         with Devices() as d:
             found = d.find(parts) or d.find(whole)
             if not found: raise OSError('the phone is not there')
+            if not any(v.upper() in PHONE_DRIVERS for _, _, v in found):
+                raise OSError('it does not look like a phone in file transfer mode (Windows driver: %s)' % ', '.join(sorted({v for _, _, v in found})))
             for dev, ident, service in found:
                 if vid == 0x18d1 and 0x2d00 <= pid <= 0x2d05: continue            # it has switched already: only the loop below
                 if service.upper() != 'WINUSB': lent.append(ident); d.assign(dev)

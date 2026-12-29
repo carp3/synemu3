@@ -112,7 +112,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   only USB port: the stick and the gamepad are unplugged meanwhile. macOS: close apps that use the phone (Android File
   Transfer). Linux: your user needs access to the device (a udev rule). Windows: press Yes when
   Windows asks for administrator rights: the phone is lent to the emulator with Windows' own generic USB driver. When you
-  plug it in anew, it works with your PC as before.
+  plug it in anew, it works with your PC as before. "UsbDk Runtime Libraries" must not be installed. A slow PC runs it, but
+  touches can take many seconds.
 
   ![Android Auto on the emulated unit: Google Maps at the Eiffel Tower next to the phone's media card playing Beethoven's Moonlight Sonata; the Phone card on the right shows the Pixel connected](docs/screenshots/android-auto.png)
 

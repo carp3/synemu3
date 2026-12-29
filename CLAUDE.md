@@ -177,6 +177,9 @@ Pick the lowest layer that is still simple, in this order:
 - Known issue: on the Mac, flood pings (`ping -f` from the unit) hang the whole unit within two minutes, with or without
   the driver changes: both CPUs spin with interrupts masked, the VMCU link drops ("Failed to send watch dog message").
   Not investigated. Test Wi-Fi under load with TCP instead.
+- Receive: the ring takes 31 frames, not 32 (full looks empty to the driver, and Wi-Fi hung). What does not fit is dropped. Keeping it
+  in a queue and refilling the ring as the driver reads gave 4 MB/s instead of 1-2, but io-pkt died after 3-10 MB (SIGSEGV at address 8
+  under the driver's receive path: a NULL mbuf; `/fs/rwdata/dumps`) and SYNC rebooted the unit (Mac and Windows). Not solved.
 - Connecting from the HMI: Settings › Wi-Fi › View available networks asks the supplicant to scan and lists the
   results; tapping an open network connects and runs DHCP. The network is saved and reconnects at the next boot.
   The unit then asks whether to send usage data to Ford; answer No when testing.
@@ -491,10 +494,12 @@ Pick the lowest layer that is still simple, in this order:
   Windows' own `winusb.inf` to both, by hardware ID (its names are translated) and after setting the device class (only
   drivers of the device's class are offered). `phone_connect()` calls it before `device_add`; needs administrator rights.
   The normal mode's device is then uninstalled, so the MTP driver returns at the next plug-in. A phone still in accessory mode is refused:
-  WinUSB cannot reset it, and SYNC dropped its old session within milliseconds. Tested with a OnePlus 12.
+  WinUSB cannot reset it, and SYNC dropped its old session within milliseconds. Tested with a OnePlus 12 and a Pixel 6 Pro.
 - UsbDk 1.0.22 (2020), the other way, took a webcam and a card reader over but refused a Pixel 6 Pro ("Redirector startup
   failed", Windows 11 26H2). The QEMU patch still asks libusb for UsbDk (`LIBUSB_OPTION_USE_USBDK`). With it, `info usbhost`
   opens each device to read its name, which takes it from Windows for a moment: the Phone card lists only on its refresh button.
+- With UsbDk installed QEMU prefers it to WinUSB, and `info usbhost` hung for half a minute with a phone plugged in: `usbdk()` in
+  `web/server.py` refuses then. Only devices that look like a phone get another driver (`android`, `PHONE_DRIVERS`).
 - The Windows package has no `python312._pth`, so its Python also searches the folders of an installed Python 3.12 (registry);
   another 3.12.x there crashed `import ctypes`. `python/sitecustomize.py` (package_windows.sh) removes them.
 - SYNC's `usblauncher_otg` sends every USB device that is not on its `AOA` blacklist (`rules_otg.lua`: Apple, SanDisk,

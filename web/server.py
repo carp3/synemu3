@@ -192,11 +192,15 @@ def phone_where():
 def phone_plugged():
     w = phone_where()
     return None if w is None else bool(w)
+def usbdk():
+    """UsbDk is installed (Windows): QEMU then uses it instead of WinUSB, and with a phone plugged in the device list hangs"""
+    return os.name == 'nt' and os.path.exists(os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'UsbDkHelper.dll'))
 def phone_state(devices=False):
     # devices: the host's USB devices (info usbhost). Only on request: libusb enumerates them, and on Windows that
     # disturbed a phone in use (it chimed as if plugged in again) when the page asked every few seconds.
     w = phone_where()
-    st = {'plugged': None if w is None else bool(w), 'at': w or None, 'usbhost': PHONE_OK(), 'windows': os.name == 'nt'}
+    st = {'plugged': None if w is None else bool(w), 'at': w or None, 'usbhost': PHONE_OK(), 'windows': os.name == 'nt',
+          'usbdk': usbdk()}
     # QEMU keeps a usb-host device that it cannot open (a phone in use elsewhere, the moment the
     # phone re-enumerates) and attaches it once it can; only then does 'info usb' list it
     if w:
@@ -204,7 +208,7 @@ def phone_state(devices=False):
         try: st['attached'] = any('ID: phone' in l and 'Product USB Host Device' not in l for l in hmp_all('info usb'))
         except OSError: st['attached'] = None
     if devices:
-        try: st['devices'] = phone_list() if st['usbhost'] else []
+        try: st['devices'] = phone_list() if st['usbhost'] and not st['usbdk'] else []
         except OSError: st['devices'] = []
     return st
 def PHONE_OK():
@@ -212,10 +216,12 @@ def PHONE_OK():
     except OSError: return None                   # written by run.py at start
 def phone_connect(bus, port):
     if not PHONE_OK(): raise OSError('not available here')
+    if usbdk(): raise OSError('Uninstall "UsbDk Runtime Libraries" in Windows first, then restart the unit.')
     d = None
     if os.name == 'nt':
         d = next((d for d in phone_list() if (d['bus'], d['port']) == (int(bus), port)), None)
         if d is None: raise OSError('The phone is gone. Press \u21bb and try again.')
+        if not d['android']: raise OSError('This does not look like an Android phone.')      # its Windows driver is replaced
         # WinUSB cannot reset the phone, so one that is in accessory mode keeps its old session and SYNC drops it at once.
         # Refused before anything is disconnected: Android Auto may be running.
         if d['vid'] == '18d1' and '2d00' <= d['pid'] <= '2d05':
