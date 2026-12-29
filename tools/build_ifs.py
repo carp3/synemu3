@@ -76,6 +76,11 @@ ENV=/dev/shmem/ser4.rc on -t /dev/ser4 /bin/ksh -l &
 #### panel number (features.py SCREENS; 8 = SDM8_SHARP, 8" 800x480) -> what disp_rsrmgr reports to clients;
 #### graphics.conf symlink + DM_detection_ntfy -> what screen and the boot script wait for.
 ln -sP /usr/lib/graphics/omap5430ES2_0/graphics_@G@.conf /usr/lib/graphics/omap5430ES2_0/graphics.conf
+#### synemu3: programs that search /usr/lib before /proc/boot (mods with their own LD_LIBRARY_PATH) must get our libraries too:
+#### the PowerVR ones there need the real GPU. Links in the path manager's memory; no file changes.
+for l in libscreen.so.1 libEGL.so.1 libGLESv2.so.1 libdce.so.1 libmemmgr.so.1; do
+  [ -f /proc/boot/$l ] && ln -sP /proc/boot/$l /usr/lib/$l
+done
 (
   waitfor /dev/disp_rm 120
   echo > /tmp/DM_detection_ntfy
@@ -137,7 +142,8 @@ shim = here / 'src' / 'shim' / 'out'
 adds = {}
 if (shim / 'libscreen.so.1').exists() and '--no-shim' not in sys.argv:
     # HLE graphics: these shadow the PowerVR libscreen/libEGL/libGLESv2 in /usr/lib
-    # because /proc/boot comes first in every LD_LIBRARY_PATH the boot script sets.
+    # because /proc/boot comes first in every LD_LIBRARY_PATH the boot script sets; for other programs
+    # configure_console.sh (above) links the names in /usr/lib to them.
     for n in ('libscreen.so.1', 'libEGL.so.1', 'libGLESv2.so.1'):
         adds['proc/boot/' + n] = (shim / n).read_bytes()
     # the panel's size, behind the marker in libscreen.so.1 (src/shim/scr.h)

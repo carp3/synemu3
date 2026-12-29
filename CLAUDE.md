@@ -70,7 +70,8 @@ Pick the lowest layer that is still simple, in this order:
    GPIO. Model the registers the driver uses, not the whole chip.
 3. **Library replacement (`src/shim`)** for complex coprocessors that would take too long to model (PowerVR
    GPU, IVA-HD video, TILER, WiLink GNSS). Replace the user-space library under the same soname. `build_ifs.py`
-   adds it to `/proc/boot`, which comes first in every `LD_LIBRARY_PATH`. Forward the work to the host over the
+   adds it to `/proc/boot`, which comes first in every `LD_LIBRARY_PATH` of the firmware (mods set their own, so
+   `build_ifs.py` also links the names in `/usr/lib` to ours at boot). Forward the work to the host over the
    GL bridge.
 4. **Binary patch** only for a check that can't be satisfied otherwise (for example, display detection over an
    unmodelled I²C path). Keep it small, checked and commented.
