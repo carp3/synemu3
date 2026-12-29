@@ -500,6 +500,7 @@ Pick the lowest layer that is still simple, in this order:
   opens each device to read its name, which takes it from Windows for a moment: the Phone card lists only on its refresh button.
 - With UsbDk installed QEMU prefers it to WinUSB, and `info usbhost` hung for half a minute with a phone plugged in: `usbdk()` in
   `web/server.py` refuses then. Only devices that look like a phone get another driver (`android`, `PHONE_DRIVERS`).
+  v0.18 refused phones with Samsung's own driver (`dg_ssudbus`); since v0.18.1-rc1 they are accepted, not tested here with one.
 - The Windows package has no `python312._pth`, so its Python also searches the folders of an installed Python 3.12 (registry);
   another 3.12.x there crashed `import ctypes`. `python/sitecustomize.py` (package_windows.sh) removes them.
 - SYNC's `usblauncher_otg` sends every USB device that is not on its `AOA` blacklist (`rules_otg.lua`: Apple, SanDisk,

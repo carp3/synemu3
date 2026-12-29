@@ -16,8 +16,9 @@ from ctypes import wintypes as W
 
 GUID_TEXT = '{6F1D6F0B-3C0E-4B0B-9C55-5A3E1D2C8A10}'     # interface class of our own: libusb needs one to find the device
 # What drives a phone in Windows: file transfer (MTP), WinUSB (USB debugging) or nothing. Other devices are never taken from Windows:
-# some phone makers also sell keyboards and card readers.
-PHONE_DRIVERS = {'WUDFWPDMTP', 'WINUSB', ''}
+# some phone makers also sell keyboards and card readers. The last two are Samsung's own driver (it comes with Smart Switch) for the
+# whole phone; the parts below it have names like USB\VID_04E8&PID_6860&MS_COMP_MTP&..., not MI_00.
+PHONE_DRIVERS = {'WUDFWPDMTP', 'WINUSB', '', 'DG_SSUDBUS', 'SSUDBUS2'}
 WANTED = re.compile(r'USB\\VID_18D1&PID_(2D00|2D0[145]&MI_00)\\', re.I)
 
 
@@ -126,13 +127,15 @@ def lend(vid, pid, say):
     """administrator: WinUSB for the phone vid:pid until it has switched to accessory mode"""
     base = 'USB' + r'\\' + 'VID_%04X&PID_%04X' % (vid, pid)
     parts, whole = re.compile(base + r'&MI_\d\d\\', re.I), re.compile(base + r'\\', re.I)
+    every = re.compile(base + r'[&\\]', re.I)
     lent = []
     try:
         with Devices() as d:
             found = d.find(parts) or d.find(whole)
             if not found: raise OSError('the phone is not there')
-            if not any(v.upper() in PHONE_DRIVERS for _, _, v in found):
-                raise OSError('it does not look like a phone in file transfer mode (Windows driver: %s)' % ', '.join(sorted({v for _, _, v in found})))
+            drivers = {v for _, _, v in found + d.find(every)}         # a maker's own driver can have the file transfer part below it
+            if not any(v.upper() in PHONE_DRIVERS for v in drivers):
+                raise OSError('Windows does not use it as a phone (driver: %s). Choose file transfer on the phone and try again.' % ', '.join(sorted(drivers)))
             for dev, ident, service in found:
                 if vid == 0x18d1 and 0x2d00 <= pid <= 0x2d05: continue            # it has switched already: only the loop below
                 if service.upper() != 'WINUSB': lent.append(ident); d.assign(dev)
@@ -181,7 +184,7 @@ def borrow(vid, pid):
         time.sleep(0.2)
         with open(path, encoding='utf-8') as f: said = f.read()
         if said.startswith('ready'): return
-        if said.endswith('\n'): raise OSError(said.strip())
+        if said.endswith('\n'): raise OSError(said.strip().replace('error: ', '', 1))
     raise OSError('Windows did not finish assigning the driver')
 
 
