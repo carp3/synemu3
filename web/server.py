@@ -1022,7 +1022,7 @@ class H(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError) as e: return self.send(503, json.dumps({'error': f'No gamepad ({e}).'}).encode())
             return self.send(200, b'{}')
         if u.path == '/api/features':
-            allowed = ('sound', 'wifi', 'climate') + (('lite',) if features.HAS_MODES else ())
+            allowed = ('sound', 'wifi', 'climate', 'bluetooth') + (('lite',) if features.HAS_MODES else ())
             ch = {k: req[k] for k in allowed if isinstance(req, dict) and isinstance(req.get(k), bool)}
             if isinstance(req, dict) and req.get('screen') in features.SCREENS: ch['screen'] = req['screen']
             if not ch: return self.send(400, b'{"error":"Nothing to change."}')

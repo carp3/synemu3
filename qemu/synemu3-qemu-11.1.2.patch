@@ -20,7 +20,7 @@
  arm_common_ss.add(when: 'CONFIG_STRONGARM', if_true: files('strongarm.c'))
  arm_common_ss.add(when: 'CONFIG_SX1', if_true: files('omap_sx1.c'))
  arm_common_ss.add(when: 'CONFIG_VERSATILE', if_true: files('versatilepb.c'))
-+arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c', 'omap5-wlan.c', 'omap5-audio.c'))
++arm_common_ss.add(when: 'CONFIG_OMAP5_UEVM', if_true: files('omap5-uevm.c', 'omap5-wlan.c', 'omap5-audio.c', 'omap5-bt.c'))
  arm_common_ss.add(when: 'CONFIG_VEXPRESS', if_true: files('vexpress.c'))
  
  arm_common_ss.add(files('boot.c'))
@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,1047 @@
+@@ -0,0 +1,1051 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -1039,6 +1039,7 @@
 +void omap5_gpio_set(int bank, int bit, int level);
 +void omap5_wlan_init(MemoryRegion *sysmem, qemu_irq *pic, BusState *mmc3_bus);
 +void omap5_audio_init(void);
++void omap5_bt_init(MemoryRegion *sysmem, qemu_irq irq);
 +void omap5_gpio_set(int bank, int bit, int level)
 +{
 +    OmapGpio *s; uint32_t old, now;
@@ -1273,6 +1274,9 @@
 +
 +    /* sound: McBSP streams played through the sDMA model (omap5-audio.c) */
 +    omap5_audio_init();
++
++    /* UART5 (SPI 105): Bluetooth (omap5-bt.c) */
++    omap5_bt_init(sysmem, pic[105]);
 +
 +    /* USB OTG SS (DWC3 + xHCI) at 0x4a030000, SPI 92 (QNX irq 124): io-usb-otg runs hcd-omap5-xhci there.
 +     * Flash drives are plugged in at run time from the monitor (device_add usb-storage,...,port=1; web/server.py).
@@ -3645,3 +3649,235 @@
      atexit(os_undo_timer_resolution);
  }
  
+--- a/hw/arm/omap5-bt.c
++++ b/hw/arm/omap5-bt.c
+@@ -0,0 +1,229 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * synemu3: UART5 of the OMAP5 board, the line to the Bluetooth half of the WiLink 8 chip.
++ *
++ * The firmware's driver (devc-seromap_hci-pasa) speaks HCI over it (H4: a type byte, then the packet). The bytes go to
++ * the chardev of the fifth -serial option; bluetooth.py is on the other end. Without that option there is no UART5.
++ *
++ * QEMU's 16550 (hw/char/serial.c) has 16-byte FIFOs and no OMAP registers: the driver's receive trigger of 60 bytes
++ * (TLR) is lost there, and it takes an interrupt every few bytes, too slow for music. So this is a model of what the
++ * driver uses of the OMAP UART: 64-byte receive FIFO, trigger levels, receive timeout. Sending takes no time. There is
++ * no line speed, no DMA and no flow control: the chardev waits while enough data is here.
++ * Behind the FIFO is a store of received data that fills it up at once, without waiting for QEMU's main loop. A line
++ * speed was tried and made music worse: many more interrupts.
++ */
++#include "qemu/osdep.h"
++#include "qemu/fifo8.h"
++#include "qemu/timer.h"
++#include "qapi/error.h"
++#include "chardev/char-fe.h"
++#include "hw/core/sysbus.h"
++#include "hw/core/irq.h"
++#include "system/address-spaces.h"
++#include "system/system.h"
++
++void omap5_bt_init(MemoryRegion *sysmem, qemu_irq irq);
++
++#define BT_FIFO 64
++#define BT_STORE 4096                       /* received data; the FIFO is its first 64 bytes */
++#define BT_RX_TIMEOUT_NS 100000             /* data below the trigger level is reported after this (guest time) */
++
++typedef struct OmapBtUart {
++    MemoryRegion mmio;
++    CharFrontend chr;
++    qemu_irq irq;
++    Fifo8 rx;
++    QEMUTimer *timeout;
++    bool rx_timed_out, tx_empty_irq;
++    uint8_t ier, lcr, mcr, efr, dll, dlh, fcr, spr, tcr, tlr, xonoff[4];
++    uint8_t reg[0x100];                      /* the others (MDR1, SCR, SYSC, ...): stored */
++} OmapBtUart;
++
++static bool bt_mode_b(OmapBtUart *s) { return s->lcr == 0xbf; }
++static bool bt_dlab(OmapBtUart *s) { return s->lcr & 0x80; }
++static bool bt_tcr_tlr(OmapBtUart *s) { return (s->efr & 0x10) && (s->mcr & 0x40); }
++
++static unsigned bt_level(OmapBtUart *s) { return MIN(fifo8_num_used(&s->rx), BT_FIFO); }
++
++static unsigned bt_trigger(OmapBtUart *s)
++{
++    static const uint8_t by_fcr[] = { 8, 16, 56, 60 };
++    return s->tlr >> 4 ? (s->tlr >> 4) * 4 : by_fcr[s->fcr >> 6];
++}
++
++/* IIR bits 5..0 of the most urgent interrupt; 1: none */
++static uint8_t bt_pending(OmapBtUart *s)
++{
++    if (s->ier & 1) {
++        if (bt_level(s) >= bt_trigger(s)) {
++            return 0x04;
++        }
++        if (s->rx_timed_out && !fifo8_is_empty(&s->rx)) {
++            return 0x0c;
++        }
++    }
++    return (s->ier & 2) && s->tx_empty_irq ? 0x02 : 0x01;
++}
++
++static void bt_update(OmapBtUart *s)
++{
++    qemu_set_irq(s->irq, bt_pending(s) != 1);
++}
++
++/* Less data than the trigger level, just arrived or left by the driver: it gets its interrupt from the timer. */
++static void bt_watch_rest(OmapBtUart *s)
++{
++    if (!fifo8_is_empty(&s->rx) && !s->rx_timed_out && bt_level(s) < bt_trigger(s)
++        && !timer_pending(s->timeout)) {
++        timer_mod(s->timeout, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BT_RX_TIMEOUT_NS);
++    }
++}
++
++static void bt_timeout(void *opaque)
++{
++    OmapBtUart *s = opaque;
++    s->rx_timed_out = true;
++    bt_update(s);
++}
++
++/* More data is taken when half of the store is free. */
++static int bt_can_receive(void *opaque)
++{
++    OmapBtUart *s = opaque;
++    return fifo8_num_used(&s->rx) <= BT_STORE / 2 ? fifo8_num_free(&s->rx) : 0;
++}
++
++static void bt_receive(void *opaque, const uint8_t *buf, int size)
++{
++    OmapBtUart *s = opaque;
++    fifo8_push_all(&s->rx, buf, MIN(size, fifo8_num_free(&s->rx)));
++    if (bt_level(s) >= bt_trigger(s)) {
++        s->rx_timed_out = false;
++        timer_del(s->timeout);
++    }
++    bt_watch_rest(s);
++    bt_update(s);
++}
++
++static uint8_t bt_take(OmapBtUart *s)
++{
++    uint8_t v = 0;
++    if (!fifo8_is_empty(&s->rx)) {
++        v = fifo8_pop(&s->rx);
++        if (fifo8_is_empty(&s->rx)) {
++            s->rx_timed_out = false;
++            timer_del(s->timeout);
++        }
++        if (fifo8_num_used(&s->rx) == BT_STORE / 2) {
++            qemu_chr_fe_accept_input(&s->chr);
++        }
++        bt_watch_rest(s);
++        bt_update(s);
++    }
++    return v;
++}
++
++static uint64_t bt_read(void *opaque, hwaddr off, unsigned size)
++{
++    OmapBtUart *s = opaque;
++    uint8_t v;
++
++    switch (off) {
++    case 0x00: return bt_dlab(s) ? s->dll : bt_take(s);
++    case 0x04: return bt_dlab(s) ? s->dlh : s->ier;
++    case 0x08:
++        if (bt_mode_b(s)) {
++            return s->efr;
++        }
++        v = bt_pending(s);
++        if (v == 0x02) {                                   /* reading it acknowledges "transmitter empty" */
++            s->tx_empty_irq = false;
++            bt_update(s);
++        }
++        return v | 0xc0;                                   /* FIFOs enabled */
++    case 0x0c: return s->lcr;
++    case 0x10: return bt_mode_b(s) ? s->xonoff[0] : s->mcr;
++    case 0x14: return bt_mode_b(s) ? s->xonoff[1] : 0x60 | !fifo8_is_empty(&s->rx);   /* transmitter always empty */
++    case 0x18: return bt_tcr_tlr(s) ? s->tcr : bt_mode_b(s) ? s->xonoff[2] : 0xb0;    /* MSR: CTS, DSR, DCD */
++    case 0x1c: return bt_tcr_tlr(s) ? s->tlr : bt_mode_b(s) ? s->xonoff[3] : s->spr;
++    case 0x44: return 0;                                   /* SSR: transmit FIFO not full */
++    case 0x58: return 1;                                   /* SYSS: reset done */
++    case 0x64: return bt_level(s);                         /* RXFIFO_LVL */
++    case 0x68: return 0;                                   /* TXFIFO_LVL */
++    default: return off < sizeof(s->reg) ? s->reg[off] : 0;
++    }
++}
++
++static void bt_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
++{
++    OmapBtUart *s = opaque;
++    uint8_t v = val;
++
++    switch (off) {
++    case 0x00:
++        if (bt_dlab(s)) {
++            s->dll = v;
++            break;
++        }
++        qemu_chr_fe_write_all(&s->chr, &v, 1);
++        s->tx_empty_irq = true;
++        break;
++    case 0x04:
++        if (bt_dlab(s)) {
++            s->dlh = v;
++            break;
++        }
++        if (v & ~s->ier & 2) {                             /* just enabled, and the transmitter is empty */
++            s->tx_empty_irq = true;
++        }
++        s->ier = v;
++        break;
++    case 0x08:
++        if (bt_mode_b(s)) {
++            s->efr = v;
++            break;
++        }
++        s->fcr = v;
++        if (v & 2) {                                       /* clear the receive FIFO */
++            fifo8_drop(&s->rx, bt_level(s));
++            s->rx_timed_out = false;
++            timer_del(s->timeout);
++            bt_watch_rest(s);
++            qemu_chr_fe_accept_input(&s->chr);
++        }
++        break;
++    case 0x0c: s->lcr = v; break;
++    case 0x10: *(bt_mode_b(s) ? &s->xonoff[0] : &s->mcr) = v; break;
++    case 0x14: if (bt_mode_b(s)) { s->xonoff[1] = v; } break;
++    case 0x18: *(bt_tcr_tlr(s) ? &s->tcr : &s->xonoff[2]) = v; break;
++    case 0x1c: *(bt_tcr_tlr(s) ? &s->tlr : bt_mode_b(s) ? &s->xonoff[3] : &s->spr) = v; break;
++    default: if (off < sizeof(s->reg)) { s->reg[off] = v; } break;
++    }
++    bt_update(s);
++}
++
++static const MemoryRegionOps bt_ops = {
++    .read = bt_read, .write = bt_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 1, .valid.max_access_size = 4,
++    .impl.min_access_size = 1, .impl.max_access_size = 4,
++};
++
++void omap5_bt_init(MemoryRegion *sysmem, qemu_irq irq)
++{
++    Chardev *chr = serial_hd(4);
++    OmapBtUart *s;
++
++    if (!chr) {
++        return;
++    }
++    s = g_new0(OmapBtUart, 1);
++    s->irq = irq;
++    fifo8_create(&s->rx, BT_STORE);
++    s->timeout = timer_new_ns(QEMU_CLOCK_VIRTUAL, bt_timeout, s);
++    qemu_chr_fe_init(&s->chr, chr, &error_abort);
++    qemu_chr_fe_set_handlers(&s->chr, bt_can_receive, bt_receive, NULL, NULL, s, NULL, true);
++    memory_region_init_io(&s->mmio, NULL, &bt_ops, s, "omap5.uart5", 0x1000);
++    memory_region_add_subregion_overlap(sysmem, 0x48066000, &s->mmio, 1);
++}

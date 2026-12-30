@@ -10,7 +10,9 @@ HERE=$PWD
 mkdir -p out/logs
 [[ -f out/state.qcow2 && ! -f out/state.new ]] || NEW=1          # new unit (run.py creates and marks its state)
 (./glhost.sh > out/logs/glhost.log 2>&1 &)
-if python3 -I features.py get wifi; then (python3 -u "$HERE/wilink.py" ${WILINK_TRACE:+--trace} > out/logs/wilink.log 2>&1 &); fi; sleep 2
+if python3 -I features.py get wifi; then (python3 -u "$HERE/wilink.py" ${WILINK_TRACE:+--trace} > out/logs/wilink.log 2>&1 &); fi
+# SYNEMU_BT=own: you run bluetooth.py yourself, as root with --adapter N
+if [[ $SYNEMU_BT != own ]] && python3 -I features.py get bluetooth; then (python3 -u "$HERE/bluetooth.py" > out/logs/bluetooth.log 2>&1 &); fi; sleep 2
 (python3 -I "$HERE/run.py" > out/qemu.out 2>&1 &); sleep 1
 (python3 -u "$HERE/vmcu.py" "$@" > out/logs/vmcu.log 2>&1 &)
 echo started

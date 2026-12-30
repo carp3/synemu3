@@ -4,6 +4,7 @@
 
   sound       off: the unit's audio drivers are not started (tools/build_ifs.py), QEMU opens no sound device
   wifi        off: no Wi-Fi chip model (wilink.py), no driver in the unit, no network in QEMU
+  bluetooth   off: no Bluetooth chip (bluetooth.py); the unit's driver waits for one in vain
   lite        one virtual CPU with instruction pacing on Windows and Linux
   images_gb   room for apps and mods (/fs/images) a new unit gets, in GB (tools/disk.py; the stock 1 or 4/8/16)
   climate     the car has a climate control module (climate.py) and SYNC its Climate screen: AsBuilt (web/asbuilt.py)
@@ -25,7 +26,7 @@ MENU = [('sound', 'Sound', 'the unit plays through your speakers and hears your 
 # The older Windows pacing override keeps its original timing and takes precedence.
 LEGACY_PACED = os.name == 'nt' and os.environ.get('SYNEMU_WINDOWS_PACED') == '1'
 HAS_MODES = (os.name == 'nt' or sys.platform.startswith('linux')) and not LEGACY_PACED
-NAMES = ('sound', 'wifi', 'navigation', 'climate') + (('lite',) if HAS_MODES else ())
+NAMES = ('sound', 'wifi', 'navigation', 'climate', 'bluetooth') + (('lite',) if HAS_MODES else ())
 MODES = ('Normal', 'Lite')
 # Screen types. panel: the number disp_rsrmgr reports for it (index in its type-name table); graphics: which of the firmware's
 # graphics_*.conf; theme, brand: AsBuilt "Visual Design Variants" (DE02 byte 2) and "Brand" (DE00 byte 5 bits 7-6), which
@@ -58,7 +59,7 @@ def read(path):
 def load():
     """Normal by default, with sound, Wi-Fi and any installed maps."""
     maps = has_maps()
-    f = {'sound': True, 'wifi': True, 'navigation': maps, 'climate': True, 'screen': SCREEN_DEFAULT, **read(FILE)}
+    f = {'sound': True, 'wifi': True, 'navigation': maps, 'climate': True, 'bluetooth': True, 'screen': SCREEN_DEFAULT, **read(FILE)}
     if HAS_MODES: f.setdefault('lite', False)
     f['navigation'] = f['navigation'] and maps                 # without maps it only shows "Navigation malfunction"
     return f
@@ -67,7 +68,7 @@ def load():
 def running():
     """what the unit was last started with"""
     current = read(RUN)
-    if current: current.setdefault('screen', SCREEN_DEFAULT); current.setdefault('climate', False)   # units started before there was a choice
+    if current: current.setdefault('screen', SCREEN_DEFAULT); current.setdefault('climate', False); current.setdefault('bluetooth', False)   # units started before there was a choice
     if current and HAS_MODES: current.setdefault('lite', False)  # units started before Lite existed
     return {**load(), **current}
 

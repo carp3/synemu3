@@ -111,7 +111,7 @@ def stop(hard=False, web=False):
             print(f'unit powered off after {int(time.time() - t0)}s' if done else 'no power-off: hard stop')
             if done: discard_new(False)
     if up('qemu'): quit_qemu(d['qemu'])
-    for n in ('qemu', 'glhost', 'vmcu', 'wilink') + (('web',) if web else ()):
+    for n in ('qemu', 'glhost', 'vmcu', 'wilink', 'bluetooth') + (('web',) if web else ()):
         if up(n):
             if hostipc.WINDOWS:                          # with its children (run.py waits for QEMU there)
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(d[n])], capture_output=True)
@@ -142,6 +142,7 @@ def start(vmcu_args):
           GLHOST_W='800', GLHOST_H='480'))
     if features.load()['wifi']:
         spawn('wilink', [PY, '-u', os.path.join(ROOT, 'wilink.py')] + (['--trace'] if os.environ.get('WILINK_TRACE') else []))
+    if features.load()['bluetooth']: spawn('bluetooth', [PY, '-u', os.path.join(ROOT, 'bluetooth.py')])
     time.sleep(2)
     spawn('qemu', [PY, '-I', os.path.join(ROOT, 'run.py')], log=os.path.join(OUT, 'qemu.out'))
     time.sleep(1)
