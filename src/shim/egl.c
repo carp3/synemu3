@@ -6,7 +6,7 @@
 #include "scr.h"
 
 extern const struct gl_entry { const char *name; void *fn; } gb_gl_entries[];
-void glFinish(void);
+void glFinish(void); void glViewport(u32, u32, u32, u32); void glScissor(u32, u32, u32, u32);
 
 enum {
     EGL_SUCCESS = 0x3000, EGL_NONE = 0x3038, EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_CONFIG_ID = 0x3028,
@@ -15,11 +15,12 @@ enum {
     EGL_CONTEXT_CLIENT_TYPE = 0x3097, EGL_CONTEXT_CLIENT_VERSION = 0x3098, EGL_CONDITION_SATISFIED = 0x30F6,
 };
 
-typedef struct { int window; sobj_t *win; u32 w, h; } surface_t;
+typedef struct { int window; sobj_t *win; u32 w, h, slot; } surface_t;      /* slot: the context that drew its last picture */
 
 static void *current_display, *current_context;
 static surface_t *draw_surface, *read_surface;
-static u32 context_handles = 0x100, swaps;
+static u32 context_handles = 0x100, swaps, windows;
+int scr_multi;                                      /* this process had two GL windows at a time */
 
 void *eglGetDisplay(void *native) { return (void *)1; }
 u32 eglInitialize(void *d, s32 *major, s32 *minor) { if (major) *major = 1; if (minor) *minor = 4; return 1; }
@@ -27,7 +28,8 @@ u32 eglTerminate(void *d) { return 1; }
 u32 eglReleaseThread(void) { return 1; }
 u32 eglBindAPI(u32 api) { return 1; }
 u32 eglQueryAPI(void) { return EGL_OPENGL_ES_API; }
-u32 eglGetError(void) { return EGL_SUCCESS; }
+static u32 egl_error = EGL_SUCCESS;
+u32 eglGetError(void) { u32 e = egl_error; egl_error = EGL_SUCCESS; return e; }
 u32 eglWaitClient(void) { glFinish(); return 1; }
 u32 eglWaitGL(void) { glFinish(); return 1; }
 u32 eglWaitNative(s32 engine) { return 1; }
@@ -75,8 +77,30 @@ u32 eglGetConfigs(void *d, void **cfgs, s32 size, s32 *num)
 }
 u32 eglChooseConfig(void *d, const s32 *attrs, void **cfgs, s32 size, s32 *num) { return eglGetConfigs(d, cfgs, size, num); }
 
-void *eglCreateContext(void *d, void *cfg, void *share, const s32 *attrs) { return (void *)++context_handles; }
-u32 eglDestroyContext(void *d, void *ctx) { if (ctx == current_context) current_context = 0; return 1; }
+static void context_gone(gb_ctx_t *c)
+{
+    u32 *p;
+    if (!c->slot) return;                           /* the first one keeps the objects of all */
+    gb_lock(); gb_as(0); p = gb_put(GB_GONE, 2); p[0] = (u32)getpid(); p[1] = c->slot; gb_flush(); gb_unlock();
+    free(c);
+}
+void *eglCreateContext(void *d, void *cfg, void *share, const s32 *attrs)
+{
+    const s32 *a;                       /* the chip (SGX544) has OpenGL ES 2: its driver refuses contexts of a later version */
+    for (a = attrs; a && a[0] != 0x3038 /* EGL_NONE */; a += 2) if (a[0] == EGL_CONTEXT_CLIENT_VERSION && a[1] > 2) { egl_error = 0x3005 /* EGL_BAD_CONFIG */; return 0; }
+    if (gb_separate) {
+        gb_ctx_t *c = gb_ctx_new();
+        if (c) { scr_multi = 1; gb_lock(); gb_as(c->slot); gb_put(GB_WINDOWS, 0); gb_unlock(); }
+        return c;
+    }
+    return (void *)++context_handles;
+}
+u32 eglDestroyContext(void *d, void *ctx)
+{
+    if (gb_separate) { gb_ctx_t *c = (gb_ctx_t *)ctx; if (c) { if (c->threads) c->dead = 1; else context_gone(c); } return 1; }
+    if (ctx == current_context) current_context = 0;
+    return 1;
+}
 u32 eglQueryContext(void *d, void *ctx, s32 attr, s32 *value)
 {
     if (!value) return 1;
@@ -94,13 +118,15 @@ static surface_t *new_surface(int window, sobj_t *win, u32 w, u32 h)
 {
     surface_t *s = (surface_t *)calloc(1, sizeof(surface_t));
     if (!s) return NULL;
-    s->window = window; s->win = win; s->w = w; s->h = h;
+    s->window = window; s->win = win; s->w = w; s->h = h; s->slot = (u32)-1;
     if (window) scr_win_size(win, &s->w, &s->h);
     return s;
 }
 void *eglCreateWindowSurface(void *d, void *cfg, void *win, const s32 *attrs)
 {
     surface_t *s = new_surface(1, (sobj_t *)win, 0, 0);
+    if (s && ++windows == 2 && !scr_multi) { scr_multi = 1; gb_lock(); gb_put(GB_WINDOWS, 0); gb_flush(); gb_unlock(); }
+    if (s && win) ((sobj_t *)win)->gl = 1;
     if (s) gb_logv("eglCreateWindowSurface", (u32)win, s->w, s->h);
     return s;
 }
@@ -116,13 +142,14 @@ void *eglCreatePbufferSurface(void *d, void *cfg, const s32 *attrs)
 void *eglCreatePixmapSurface(void *d, void *cfg, void *pixmap, const s32 *attrs) { return new_surface(0, NULL, 1, 1); }
 
 /* tell the host where a window surface is; w = 0 removes it from the display */
-static void send_swap(u32 w, u32 h, sobj_t *win)
+static void send_swap(u32 w, u32 h, sobj_t *win, u32 slot)
 {
     s32 g[5] = {0, 0, 0, 0, 255};                  /* x, y, z order, visible, global alpha */
     u32 *p;
     const u32 *rep;
     if (win && w) scr_win_geom(win, g);
     gb_lock();
+    gb_as(slot);
     p = gb_put(GB_SWAP, 10);
     p[0] = w; p[1] = h; p[2] = (u32)win;
     p[3] = g[0]; p[4] = g[1]; p[5] = g[2]; p[6] = g[3]; p[7] = g[4];
@@ -134,7 +161,7 @@ static void send_swap(u32 w, u32 h, sobj_t *win)
 u32 eglDestroySurface(void *d, void *sv)
 {
     surface_t *s = (surface_t *)sv;
-    if (s && s->window) send_swap(0, 0, NULL);
+    if (s && s->window) { if (windows) windows--; send_swap(0, 0, s->win, s->slot); }
     if (s == draw_surface) draw_surface = 0;
     if (s == read_surface) read_surface = 0;
     free(s);
@@ -157,20 +184,40 @@ u32 eglQuerySurface(void *d, void *sv, s32 attr, s32 *value)
 }
 u32 eglMakeCurrent(void *d, void *draw, void *read, void *ctx)
 {
+    if (gb_separate) {
+        gb_ctx_t *was = gb_ctx(), *c = (gb_ctx_t *)ctx;
+        int had = was->threads;
+        if (had && was != c) { was->threads = 0; was->draw = was->read = 0; gb_ctx_set(NULL); if (was->dead) context_gone(was); }
+        if (c) {
+            surface_t *s = (surface_t *)draw;
+            c->threads = 1; c->display = d; c->draw = draw; c->read = read;
+            gb_ctx_set(c);
+            if (c->used == 1 && s) { c->used = 2; if (s->window) scr_win_size(s->win, &s->w, &s->h); glViewport(0, 0, s->w, s->h); glScissor(0, 0, s->w, s->h); }
+        }
+        return 1;
+    }
     current_display = d; current_context = ctx;
     draw_surface = (surface_t *)draw; read_surface = (surface_t *)read;
     return 1;
 }
-void *eglGetCurrentContext(void) { return current_context; }
-void *eglGetCurrentDisplay(void) { return current_display; }
-void *eglGetCurrentSurface(s32 which) { return which == EGL_READ ? (void *)read_surface : (void *)draw_surface; }
+static gb_ctx_t *mine(void) { gb_ctx_t *c = gb_ctx(); return c->threads ? c : NULL; }
+void *eglGetCurrentContext(void) { return gb_separate ? (void *)mine() : current_context; }
+void *eglGetCurrentDisplay(void) { return gb_separate ? (mine() ? mine()->display : 0) : current_display; }
+void *eglGetCurrentSurface(s32 which)
+{
+    if (gb_separate) { gb_ctx_t *c = mine(); return !c ? 0 : which == EGL_READ ? c->read : c->draw; }
+    return which == EGL_READ ? (void *)read_surface : (void *)draw_surface;
+}
 
 u32 eglSwapBuffers(void *d, void *sv)
 {
     surface_t *s = (surface_t *)sv;
     if (s && s->window) {
+        u32 slot = gb_ctx()->slot;
+        if (s->slot != (u32)-1 && slot != s->slot) send_swap(0, 0, s->win, s->slot);      /* drawn by another context so far */
+        s->slot = slot;
         scr_win_size(s->win, &s->w, &s->h);
-        send_swap(s->w, s->h, s->win);
+        send_swap(s->w, s->h, s->win, slot);
     } else {
         glFinish();                                 /* off-screen surface: nothing to show */
     }

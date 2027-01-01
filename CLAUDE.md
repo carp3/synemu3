@@ -83,6 +83,11 @@ Pick the lowest layer that is still simple, in this order:
 - Protocol: `src/shim/gbproto.h`. Records are `GB_HDR(op, words)`; each batch starts with `GB_CLIENT(pid)`.
   Plain GL calls come from the `GB_PLAIN_CALLS` X-macro. To add a call or service: add an op in `gbproto.h`,
   encode it in the shim (`gb_call` for a reply, queued otherwise), and handle it in `glhost.c`.
+- A program that draws from several threads calls `gb_contexts()` (`dlsym` in libscreen.so.1): then each EGL context has its own GL state and
+  its own context on the host (`GB_CLIENT pid context`). Without the call everything is as before. Each GL window keeps its own picture
+  (`GB_WINSTATE` names the window).
+- The lock of the window table holds the owner's pid; a program that ended while holding it loses it to the next one.
+- `eglCreateContext` refuses OpenGL ES 3 (`EGL_BAD_CONFIG`), like the unit's chip.
 - glhost keeps a context, the GL objects and the window of 15 guest processes and cannot see one end. The shim reports
   it: a new process (`setup()` in `gb.c`), one that draws (every 128 swaps) and the window manager (`wt_reap()` in
   `screen.c`, which also closes the windows of crashed programs) ask for the list (`GB_CLIENTS`) and send `GB_GONE` for
@@ -177,7 +182,11 @@ Pick the lowest layer that is still simple, in this order:
   still let ends pass under load.
 - Known issue: on the Mac, flood pings (`ping -f` from the unit) hang the whole unit within two minutes, with or without
   the driver changes: both CPUs spin with interrupts masked, the VMCU link drops ("Failed to send watch dog message").
-  Not investigated. Test Wi-Fi under load with TCP instead.
+  Perhaps the missing barriers (see "Speed"): without them 1 of 4 runs of two minutes hung
+  (2027-01-01), with them 0 of 4. Too few to be sure.
+- A packet is reported as sent 3 ms after the model took it (`report_sent()`), as a real chip needs its time to send. The driver takes a
+  packet off its send queue only after handing it over; reported at once, its memory was freed and used again too early, io-pkt crashed
+  on a null pointer under load (many short connections) and the unit restarted.
 - Receive: the ring takes 31 frames, not 32 (full looks empty to the driver, and Wi-Fi hung). What does not fit is dropped. Keeping it
   in a queue and refilling the ring as the driver reads gave 4 MB/s instead of 1-2, but io-pkt died after 3-10 MB (SIGSEGV at address 8
   under the driver's receive path: a NULL mbuf; `/fs/rwdata/dumps`) and SYNC rebooted the unit (Mac and Windows). Not solved.
@@ -268,6 +277,9 @@ Pick the lowest layer that is still simple, in this order:
 
 ### Speed (TCG)
 
+- QNX 6.5 uses only the old barrier instructions (CP15 c7,c10,4 and 5). QEMU ignores them by default; on Apple silicon, with one thread
+  per CPU, the kernel's spin locks then leak and the unit crashes now and then (`Shutdown[1,0]`, pc fe07880c). The patch makes them
+  real barriers (`target/arm/tcg/translate.c`).
 - Almost all of a start is spent emulating the two ARM cores, one host thread each. More host cores don't help.
 - `mc->minimum_page_bits = 12` in `omap5-uevm.c`: without it QEMU uses 1 KiB pages, and flushing one 4 KiB page of
   the guest empties the whole TLB. This alone made a start about a quarter shorter.
@@ -515,6 +527,8 @@ Pick the lowest layer that is still simple, in this order:
   (`ProjectionTouchReq` -> `MM_ProjectionService` -> `MM_GalService`, which reads no Screen events). So the shim sends a
   stroke that starts on the HMI's window (`HMI_*`) only to that queue, and Screen events only to other windows (FMods
   games). Sent both ways, buttons were pressed twice and stayed pressed.
+  Since then every touch goes to the queue, as on the car, with the finger's number in byte 32; only the first finger's strokes also become
+  Screen events, for a program's own window (synkit3, Qt and FMods programs read those).
 - Sound from the phone was heard on Linux (a Galaxy S25). The assistant hears the host's microphone since PR #8 (see
   "Sound": capture used to be three quarters silence; and `vmcu.py`'s audio head unit hands the sound back afterwards).
   The host microphone is in use only while SYNC records: at idle no sDMA channel reads a McBSP receive register (checked

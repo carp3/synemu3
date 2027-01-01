@@ -16,32 +16,40 @@
 #define CHUNK (2u << 20)                         /* largest data piece in one record */
 
 static u32 next_name[GB_K_COUNT];
-static u32 unit, tex2d[32], array_buf, element_buf, cur_fbo, cur_rbo, cur_prog;
-static u32 unpack_align = 4, pack_align = 4;
-
-typedef struct { u32 on, size, type, norm, stride, buffer; const u8 *ptr; } attrib_t;
-static attrib_t attr[16];
+/* the calling thread's context (gb.h) */
+#define unit (gb_ctx()->unit)
+#define tex2d (gb_ctx()->tex2d)
+#define array_buf (gb_ctx()->array_buf)
+#define element_buf (gb_ctx()->element_buf)
+#define cur_fbo (gb_ctx()->cur_fbo)
+#define cur_rbo (gb_ctx()->cur_rbo)
+#define cur_prog (gb_ctx()->cur_prog)
+#define unpack_align (gb_ctx()->unpack_align)
+#define pack_align (gb_ctx()->pack_align)
+#define ATTR attrib_t *attr = gb_ctx()->attr
 
 typedef struct { u32 name, size; u8 *data; } shadow_t;   /* element array buffer contents */
-static shadow_t *shadows; static u32 nshadows;
+static shadow_t *shadows[1024]; static u32 nshadows;      /* blocks of 64: what a thread has a pointer to never moves */
+static volatile int shadow_lock;
 
 static shadow_t *shadow(u32 name, int create)
 {
-    u32 i;
+    u32 i; shadow_t *r = NULL, *hole = NULL;
     if (!name) return NULL;
-    for (i = 0; i < nshadows; i++)
-        if (shadows[i].name == name) return &shadows[i];
-    if (!create) return NULL;
-    for (i = 0; i < nshadows; i++)
-        if (!shadows[i].name) break;
-    if (i == nshadows) {
-        shadow_t *n = (shadow_t *)realloc(shadows, (nshadows + 64) * sizeof(shadow_t));
-        if (!n) return NULL;
-        memset(n + nshadows, 0, 64 * sizeof(shadow_t));
-        shadows = n; nshadows += 64;
+    while (__atomic_exchange_n(&shadow_lock, 1, __ATOMIC_ACQUIRE)) sched_yield();
+    for (i = 0; i < nshadows && !r; i++) {
+        shadow_t *s = &shadows[i / 64][i % 64];
+        if (s->name == name) r = s;
+        else if (!s->name && !hole) hole = s;
     }
-    shadows[i].name = name;
-    return &shadows[i];
+    if (!r && create) {
+        if (!hole && nshadows < 65536 && (shadows[nshadows / 64] = (shadow_t *)calloc(64, sizeof(shadow_t)))) {
+            hole = shadows[nshadows / 64]; nshadows += 64;
+        }
+        if (hole) { hole->name = name; r = hole; }
+    }
+    __atomic_store_n(&shadow_lock, 0, __ATOMIC_RELEASE);
+    return r;
 }
 
 static u32 type_bytes(u32 type)
@@ -128,8 +136,8 @@ void glBindBuffer(u32 target, u32 name)
 void glBindFramebuffer(u32 t, u32 name) { u32 v[2] = {t, name}; cur_fbo = name; plain(GB_P_glBindFramebuffer, 2, v); }
 void glBindRenderbuffer(u32 t, u32 name) { u32 v[2] = {t, name}; cur_rbo = name; plain(GB_P_glBindRenderbuffer, 2, v); }
 void glUseProgram(u32 name) { u32 v[1] = {name}; cur_prog = name; plain(GB_P_glUseProgram, 1, v); }
-void glEnableVertexAttribArray(u32 i) { u32 v[1] = {i}; if (i < 16) attr[i].on = 1; plain(GB_P_glEnableVertexAttribArray, 1, v); }
-void glDisableVertexAttribArray(u32 i) { u32 v[1] = {i}; if (i < 16) attr[i].on = 0; plain(GB_P_glDisableVertexAttribArray, 1, v); }
+void glEnableVertexAttribArray(u32 i) { ATTR; u32 v[1] = {i}; if (i < 16) attr[i].on = 1; plain(GB_P_glEnableVertexAttribArray, 1, v); }
+void glDisableVertexAttribArray(u32 i) { ATTR; u32 v[1] = {i}; if (i < 16) attr[i].on = 0; plain(GB_P_glDisableVertexAttribArray, 1, v); }
 void glPixelStorei(u32 pname, u32 value)
 {
     u32 v[2] = {pname, value};
@@ -360,6 +368,7 @@ void glVertexAttrib4fv(u32 i, const u32 *v) { glVertexAttrib4f(i, v[0], v[1], v[
 /* ---- vertex arrays and drawing ---- */
 void glVertexAttribPointer(u32 i, s32 size, u32 type, u32 norm, s32 stride, const void *ptr)
 {
+    ATTR;
     u32 *p;
     if (i >= 16) return;
     attr[i].size = size; attr[i].type = type; attr[i].norm = norm; attr[i].stride = stride;
@@ -373,6 +382,7 @@ void glVertexAttribPointer(u32 i, s32 size, u32 type, u32 norm, s32 stride, cons
 
 static int client_arrays(void)
 {
+    ATTR;
     u32 i;
     for (i = 0; i < 16; i++)
         if (attr[i].on && !attr[i].buffer && attr[i].ptr) return 1;
@@ -382,6 +392,7 @@ static int client_arrays(void)
 /* copy vertices 0 .. last of every enabled client-side array */
 static void send_client_arrays(u32 last)
 {
+    ATTR;
     u32 i, *p;
     for (i = 0; i < 16; i++) {
         attrib_t *a = &attr[i];
@@ -657,6 +668,7 @@ void glGetBufferParameteriv(u32 t, u32 pn, s32 *v)
 }
 void glGetVertexAttribiv(u32 i, u32 pn, s32 *v)
 {
+    ATTR;
     *v = 0;
     if (i >= 16) return;
     switch (pn) {
@@ -668,7 +680,7 @@ void glGetVertexAttribiv(u32 i, u32 pn, s32 *v)
     case 0x889F: *v = attr[i].buffer; break;
     }
 }
-void glGetVertexAttribPointerv(u32 i, u32 pn, const void **v) { *v = i < 16 ? attr[i].ptr : NULL; }
+void glGetVertexAttribPointerv(u32 i, u32 pn, const void **v) { ATTR; *v = i < 16 ? attr[i].ptr : NULL; }
 void glGetShaderPrecisionFormat(u32 shader, u32 prec, s32 *range, s32 *precision)
 {
     if (prec >= 0x8DF3) { range[0] = 31; range[1] = 30; *precision = 0; }   /* int types */

@@ -215,7 +215,19 @@ static wtab_t *wt(void) {
     if ((int)WT == -1) WT = 0;
     return WT;
 }
-static void wt_lock(wtab_t *t) { int n = 0; while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE)) { if (++n > 4) usleep(200); else sched_yield(); } }
+/* The lock holds its owner's process id. A program that was ended while it had the lock never gives it back, and then every
+   program that draws would wait forever, the car's screens too: the next one takes it over */
+static void wt_lock(wtab_t *t) {
+    int n = 0, me = getpid(), o;
+    for (;;) {
+        o = 0;
+        if (__atomic_compare_exchange_n(&t->lock, &o, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+        if (++n <= 4) { sched_yield(); continue; }
+        usleep(200);
+        if ((n & 511) == 0 && o != me && kill(o, 0) != 0 && *__get_errno_ptr() == 3 /* ESRCH */ &&
+            __atomic_compare_exchange_n(&t->lock, &o, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { L("window table: its owner has ended", o, 0, 0); return; }
+    }
+}
 static void wt_unlock(wtab_t *t) { __atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE); }
 /* publish (or update) one of our windows */
 static void wt_publish(sobj_t *o, int closing) {
@@ -357,40 +369,52 @@ static int topmost_at(wtab_t *t, s32 x, s32 y) {
  * HMI_AL drives the HMI with these (fordhmi took Screen touches as well, so both at once pressed buttons twice) and
  * hands them to the phone projection (Android Auto: MM_ProjectionService -> MM_GalService), which reads no Screen
  * events: with Screen touches only, Android Auto ignored every tap. */
-extern int mq_open(const char *, int, ...); extern int mq_send(int, const char *, u32, u32);
-static void touch_to_hmi(s32 ty, s32 x, s32 y) {
+extern void *dlopen(const char *, int), *dlsym(void *, const char *);   /* the queue is libmq's (/dev/mq); libc's functions of the same names look elsewhere */
+/* Like the car's touch driver (devi-synaptics-controller, controller_send_pasa_touch): 40 bytes per finger and change. Byte 4 and 36: x,
+ * 6 and 38: y, 12: 4 press, 8 move, 2 release, 32: which finger (0 to 9), all else 0; priority 16. The driver sends nothing to Screen,
+ * and the car's graphics.conf loads no touch module: every program that wants touches there reads the queue. */
+static void touch_to_hmi(s32 ty, s32 x, s32 y, u32 finger) {
     static int q = -1; u8 m[40];
-    if (q < 0 && ty == 200) q = mq_open("/HMI_SERVICE", 0x81 /* O_WRONLY | O_NONBLOCK */);   /* HMI_AL creates it */
+    static int (*mq_open)(const char *, int, ...), (*mq_send)(int, const char *, u32, u32);
+    if (!mq_send) { void *l = dlopen("libmq.so.1", 1); if (!l) return; mq_open = dlsym(l, "mq_open"); mq_send = dlsym(l, "mq_send"); if (!mq_open || !mq_send) { mq_send = 0; return; } }
+    if (q < 0) q = mq_open("/HMI_SERVICE", 0x81 /* O_WRONLY | O_NONBLOCK */);   /* HMI_AL creates it */
     if (q < 0) return;
     memset(m, 0, sizeof(m));
     m[4] = x; m[5] = x >> 8; m[6] = y; m[7] = y >> 8;
     m[12] = ty == 200 ? 4 : ty == 201 ? 8 : 2;
+    m[32] = finger < 10 ? finger : 0;
     m[36] = x; m[37] = x >> 8; m[38] = y; m[39] = y >> 8;
     mq_send(q, (const char *)m, sizeof(m), 16);
 }
+/* The emulator's own addition: a stroke of the first finger that starts on a program's own window (not on the SYNC HMI's) also goes to
+ * that window as Screen events, which many programs for the unit read (synkit3, Qt). The HMI gets the queue only: with both it
+ * pressed buttons twice and some stayed pressed. */
+static void touch_to_window(wtab_t *t, s32 ty, s32 x, s32 y) {
+    s32 slot; tev_t *q;
+    if (ty == 200 || t->cap_slot <= 0) t->cap_slot = topmost_at(t, x, y) + 1;
+    slot = t->cap_slot - 1;
+    if (ty == 202) t->cap_slot = 0;
+    if (slot < 0 || (t->w[slot].id[0] == 'H' && t->w[slot].id[1] == 'M' && t->w[slot].id[2] == 'I' && t->w[slot].id[3] == '_')) return;
+    q = &t->tev[t->tseq % NTEV];
+    q->seq = ++t->tseq; q->pid = t->w[slot].pid; q->handle = t->w[slot].handle;
+    q->type = 100 + (ty - 200);                    /* SCREEN_EVENT_MTOUCH_TOUCH / MOVE / RELEASE */
+    q->x = x; q->y = y; q->wx = x - t->w[slot].x; q->wy = y - t->w[slot].y;
+}
+static int t_active;                      /* a finger was there just now: look more often, as a panel reports some 100 times a second */
 static void touch_poll(void) {
     wtab_t *t = wt(); const u32 *rep; u32 len, i, ev[64 * 4], n;
-    if (!t || (t_polled++ & 1)) return;
+    if (!t || (!t_active && (t_polled++ & 1))) return;
+    wt_lock(t);                      /* over both steps: several processes come here, and the order must stay */
     gb_lock(); gb_put(GB_INPUT, 0); len = gb_call(&rep); n = len / 16; if (n > 64) n = 64; memcpy(ev, rep, n * 16); gb_unlock();
-    if (!n) return;
-    wt_lock(t);
+    u32 seen = 0;
+    if (n) t_active = 75; else if (t_active) t_active--;
     for (i = 0; i < n; i++) {
-        u32 *e = ev + i * 4; s32 ty = e[0], x = e[1], y = e[2], slot; tev_t *q;
-        if (ty < 200 || ty > 202) continue;
-        if (ty == 200 || t->cap_slot <= 0) t->cap_slot = topmost_at(t, x, y) + 1;
-        slot = t->cap_slot - 1;
-        /* The SYNC HMI's window (and Android Auto under it) gets the stroke like on the car: only through the touch
-         * driver's queue. Sent both ways, HMI_AL and Screen each pressed the button and some stayed pressed. */
-        if (slot < 0 || (t->w[slot].id[0] == 'H' && t->w[slot].id[1] == 'M' && t->w[slot].id[2] == 'I' && t->w[slot].id[3] == '_')) {
-            touch_to_hmi(ty, x, y);
-            if (ty == 202) t->cap_slot = 0;
-            continue;
-        }
-        q = &t->tev[t->tseq % NTEV];
-        q->seq = ++t->tseq; q->pid = t->w[slot].pid; q->handle = t->w[slot].handle;
-        q->type = 100 + (ty - 200);                    /* SCREEN_EVENT_MTOUCH_TOUCH / MOVE / RELEASE */
-        q->x = x; q->y = y; q->wx = x - t->w[slot].x; q->wy = y - t->w[slot].y;
-        if (ty == 202) t->cap_slot = 0;
+        u32 *e = ev + i * 4, f = e[3] < 10 ? e[3] : 0, k;
+        if (e[0] < 200 || e[0] > 202) continue;
+        if (e[0] == 201) { for (k = i + 1; k < n && !(ev[k * 4 + 3] == e[3] && ev[k * 4] >= 200 && ev[k * 4] <= 202); k++) { } if (k < n && ev[k * 4] == 201) continue; }   /* a panel reports where the finger is now, not where it was in between */
+        if (seen >> f & 1) { usleep(4000); seen = 0; }     /* and it scans some 100 times a second: never two reports of one finger at once */
+        seen |= 1u << f; touch_to_hmi(e[0], e[1], e[2], f);
+        if (!f) touch_to_window(t, e[0], e[1], e[2]);
     }
     wt_unlock(t);
 }
@@ -444,19 +468,20 @@ int screen_create_window_buffers(void *w, int n) {
 int screen_destroy_window_buffers(void *w) { return 0; }
 int screen_share_window_buffers(void *w, void *share) { return 0; }
 void scr_raster_update(sobj_t *o);
+extern int scr_multi; static void gl_update(sobj_t *o);
 int screen_set_window_property_iv(void *w, u32 pn, const s32 *v) {
     sobj_t *o = (sobj_t *)w; seti(o, pn, v);
     if (o && o->remote) {
         wtab_t *t = wt(); wt_remote_set(o, pn); T("wm set", o->remote - 1, pn, v ? v[0] : 0);
         if (t && (pn == P_VISIBLE || pn == P_ZORDER)) {   /* tell the compositor now: the owner may not draw again soon */
             swin_t *sw = &t->w[o->remote - 1]; u32 *p;
-            gb_lock(); p = gb_put(GB_WINSTATE, 3); p[0] = (u32)sw->pid; p[1] = (u32)sw->zorder; p[2] = (u32)sw->visible;
+            gb_lock(); p = gb_put(GB_WINSTATE, 4); p[0] = (u32)sw->pid; p[1] = (u32)sw->zorder; p[2] = (u32)sw->visible; p[3] = sw->handle;
             gb_flush(); gb_unlock();
         }
         return 0;
     }
     if (pn == P_VISIBLE || pn == P_ZORDER || pn == P_TYPE || pn == P_POSITION || pn == P_SIZE) wt_publish(o, 0);
-    if (pn == P_VISIBLE || pn == P_POSITION || pn == P_ZORDER || pn == P_SIZE || pn == P_GLOBAL_ALPHA) scr_raster_update(o);
+    if (pn == P_VISIBLE || pn == P_POSITION || pn == P_ZORDER || pn == P_SIZE || pn == P_GLOBAL_ALPHA) { scr_raster_update(o); gl_update(o); }
     if (pn == P_SIZE || pn == P_BUFFER_SIZE || pn == P_USAGE || pn == P_FORMAT || pn == P_ZORDER || pn == P_VISIBLE
         || pn == P_SOURCE_SIZE || pn == P_SOURCE_POSITION || pn == P_POSITION)
         T("screen_set_window_property_iv", pn, v ? v[0] : 0, (v && pcount(pn) > 1) ? v[1] : 0);
@@ -487,6 +512,12 @@ int screen_read_window(void *w, void *buf, int count, const int *rects, int flag
 /* Raster (CPU) windows: send the posted buffer (source viewport) to the host, which composites it
  * over the GL surface at the window's position/size/zorder. */
 static u32 nposts;
+/* one of several GL windows of this process was moved, shown or hidden: the host must not wait for its next frame */
+static void gl_update(sobj_t *o) {
+    s32 g[5]; u32 *p; if (!scr_multi || !o || !o->gl) return;
+    scr_win_geom(o, g); gb_lock(); p = gb_put(GB_WINSTATE, 7);
+    p[0] = (u32)getpid(); p[1] = (u32)g[2]; p[2] = (u32)g[3]; p[3] = (u32)o; p[4] = (u32)g[0]; p[5] = (u32)g[1]; p[6] = (u32)g[4]; gb_flush(); gb_unlock();
+}
 u32 synemu_video[2];                 /* width and height of the last picture this process decoded (dce.c) */
 /* The host has room for 16 raster windows and frees none: a new window takes over the id of a destroyed one */
 static u32 old_rid[16], nold;
@@ -648,7 +679,7 @@ int screen_get_event(void *ctx, void *ev, u64 timeout) {
     touch_poll();
     if (e && touch_next_event(e)) return 0;
     /* No input yet: wait (bounded) and report SCREEN_EVENT_NONE. */
-    if (timeout == 0) {} else if (timeout < 20000000ULL) usleep((u32)(timeout / 1000)); else usleep(20000);
+    if (timeout == 0) {} else if (timeout < 20000000ULL) usleep((u32)(timeout / 1000)); else if (!t_active) usleep(20000); else { u32 k; for (k = 0; k < 5; k++) { usleep(4000); if (k < 4) touch_poll(); } }
     if (e && wm_next_event((sobj_t *)ctx, e)) return 0;
     if (e && touch_next_event(e)) return 0;
     if (e) { e->iv[P_TYPE][0] = 0; e->set[P_TYPE] = 1; }

@@ -11,13 +11,40 @@
 #define WIN_PHYS    0x7e000000ULL
 #define REG_SEND    0                  /* write: batch length in bytes (the call returns when the reply is there) */
 #define REG_REPLY   2                  /* read: reply length in bytes */
-#define QUEUE_WORDS ((GB_HALF - 64) / 4 - 2)
+#define QUEUE_WORDS ((GB_HALF - 64) / 4 - 3)
 
 static volatile u32 *regs;
 static u32 *win, *queue, qlen;         /* qlen in words */
 static volatile int *xlock, *xowner;   /* cross-process lock in the window */
 static volatile int local_lock;        /* threads of this process */
 static int ready, offline, reserved;
+static u32 head_slot, last_slot;       /* the context of the first and of the last record in the queue */
+static int as = -1;
+
+int gb_separate;
+static int key;
+static gb_ctx_t first = {.unpack_align = 4, .pack_align = 4};
+static u32 slots;
+void gb_contexts(void) { if (!gb_separate && !pthread_key_create(&key, NULL)) gb_separate = 1; }
+gb_ctx_t *gb_ctx(void)
+{
+    gb_ctx_t *c;
+    if (!gb_separate) return &first;
+    c = (gb_ctx_t *)pthread_getspecific(key);
+    return c ? c : &first;
+}
+gb_ctx_t *gb_ctx_new(void)
+{
+    gb_ctx_t *c;
+    if (!first.used) { first.used = 1; return &first; }
+    c = (gb_ctx_t *)calloc(1, sizeof *c);
+    if (!c) return NULL;
+    c->used = 1; c->unpack_align = c->pack_align = 4;
+    c->slot = __atomic_add_fetch(&slots, 1, __ATOMIC_RELAXED);
+    return c;
+}
+void gb_ctx_set(gb_ctx_t *c) { pthread_setspecific(key, c); }
+void gb_as(u32 slot) { as = (int)slot; }
 
 static void reap(void);
 
@@ -101,6 +128,7 @@ void gb_unlock(void)
         reserved = 0;
         xrelease();
     }
+    as = -1;
     __atomic_store_n(&local_lock, 0, __ATOMIC_RELEASE);
 }
 
@@ -115,10 +143,15 @@ static void send_queue(void)
     }
     if (!reserved)
         xacquire();
-    win[0] = GB_HDR(GB_CLIENT, 1);
-    win[1] = (u32)getpid();
-    memcpy(win + 2, queue, qlen * 4);
-    bytes = (qlen + 2) * 4;
+    if (head_slot) {
+        win[0] = GB_HDR(GB_CLIENT, 2); win[1] = (u32)getpid(); win[2] = head_slot;
+        memcpy(win + 3, queue, qlen * 4);
+        bytes = (qlen + 3) * 4;
+    } else {
+        win[0] = GB_HDR(GB_CLIENT, 1); win[1] = (u32)getpid();
+        memcpy(win + 2, queue, qlen * 4);
+        bytes = (qlen + 2) * 4;
+    }
     qlen = 0;
     regs[REG_SEND] = bytes;
     if (!reserved)
@@ -127,9 +160,16 @@ static void send_queue(void)
 
 u32 *gb_put(u32 op, u32 words)
 {
-    u32 *p;
-    if (qlen + 1 + words > QUEUE_WORDS)
+    u32 *p, slot = as >= 0 ? (u32)as : gb_ctx()->slot;
+    if (qlen + 5 + words > QUEUE_WORDS)
         send_queue();
+    if (!qlen) {
+        head_slot = slot;
+    } else if (slot != last_slot) {                /* another context's turn */
+        queue[qlen] = GB_HDR(GB_CLIENT, 2); queue[qlen + 1] = (u32)getpid(); queue[qlen + 2] = slot;
+        qlen += 3;
+    }
+    last_slot = slot;
     if (offline && 1 + words > QUEUE_WORDS)
         words = 0;
     p = queue + qlen;

@@ -40,7 +40,7 @@ enum { GB_K_TEXTURE, GB_K_BUFFER, GB_K_FRAMEBUFFER, GB_K_RENDERBUFFER, GB_K_PROG
 enum {
     GB_NONE = 0,
     /* bridge / system */
-    GB_CLIENT,          /* pid */
+    GB_CLIENT,          /* pid [context]: a program with separate EGL contexts (gb_contexts) also gives the context's number */
     GB_LOG,             /* len, a, b, c, text */
     GB_INPUT,           /* -> n x {type, code, value, unit} */
     GB_GPS,             /* -> valid, lat*1e7, lon*1e7, utc seconds, milliseconds */
@@ -77,9 +77,10 @@ enum {
     GB_READ_PIXELS,     /* x y w h fmt type row_bytes -> rows */
     GB_FB_STATUS,       /* target -> status */
     GB_ATTACHED,        /* program, max -> n, shader names */
-    GB_WINSTATE,        /* pid z visible: the window manager changed another process's GL window (no redraw needed) */
+    GB_WINSTATE,        /* pid z visible [window x y alpha]: the window manager changed another process's GL window (no redraw needed) */
     GB_CLIENTS,         /* -> pid of every process the host keeps a context for */
-    GB_GONE,            /* pid: that process has ended, free its objects, context and window */
+    GB_GONE,            /* pid [context]: that process has ended, free its objects, contexts and windows; or only that context */
+    GB_WINDOWS,         /* this process has several GL windows from now on: keep a picture for each */
     GB_PLAIN_BASE = 64  /* GB_PLAIN_BASE + index in GB_PLAIN_CALLS */
 };
 

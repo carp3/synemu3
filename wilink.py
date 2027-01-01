@@ -91,6 +91,7 @@ ACX_EVENT_MAILBOX_MASK = 0x11
 ACX_MEM_MAP = 0x04
 PACKET_RAM = 0xB02000
 TX_BLOCKS = 128
+TX_AIR_TIME = 0.003                      # seconds from taking a packet to reporting it as sent (Chip.report_sent)
 RX_BLOCKS = 128
 
 # SDIO function 2 host window: partition registers and the sleep (ELP) register
@@ -151,6 +152,7 @@ class Chip:
         self.tx_offset = 0                   # bytes of the current group of packets already taken (transmit)
         self.tx_index = 0
         self.tx_results = bytearray(TX_RESULT_SLOTS)
+        self.sent = deque()                  # packets on the air: when to report, result, blocks, access category, link
         self.released_blocks = 0
         self.released_packets = bytearray(4)
         self.released_links = bytearray(16)
@@ -415,14 +417,29 @@ class Chip:
             del self.tx_fifo[:end]
             self.tx_offset = self.tx_offset + end if control & TX_UNPADDED else 0
             success = self.transmit_frame(frame, link_id)
-            self.tx_results[self.tx_index] = (packet_id & 0x7f) | (0 if success else 0x80)
+            self.sent.append((time.monotonic() + TX_AIR_TIME, (packet_id & 0x7f) | (0 if success else 0x80), blocks,
+                              AC_FOR_TID[tid & 7], link_id))
+
+    def report_sent(self):
+        """Report the packets whose time on the air is over; returns the seconds until the next one, or None.
+
+        A real chip needs a while to send, and the driver relies on it: it hands a packet over and only then takes it
+        off its own send queue. Reported at once, the other CPU freed the packet in between, its memory was used for a
+        received one, and the driver cleared the link of that one while it waited in io-pkt's queue: the queue lost
+        packets but not their count, io-pkt crashed on a null pointer in ip_input, and the unit restarted."""
+        now, done = time.monotonic(), False
+        while self.sent and self.sent[0][0] <= now:
+            _, result, blocks, ac, link_id = self.sent.popleft()
+            self.tx_results[self.tx_index] = result
             self.tx_index = (self.tx_index + 1) % TX_RESULT_SLOTS
             self.released_blocks = (self.released_blocks + blocks) & 0xffffffff
-            ac = AC_FOR_TID[tid & 7]
             self.released_packets[ac] = (self.released_packets[ac] + 1) & 0xff
             if link_id < len(self.released_links):
                 self.released_links[link_id] = (self.released_links[link_id] + 1) & 0xff
+            done = True
+        if done:
             self.raise_intr(INTR_DATA)
+        return max(0, self.sent[0][0] - now) if self.sent else None
 
     def transmit_frame(self, frame, link_id):
         control, _, receiver, sender, address3, _ = HEADER.unpack_from(frame)
@@ -590,9 +607,11 @@ def serve(name, net_name, trace):
             while True:
                 ethernet.connect()
                 uplink = ethernet.sock
+                wait = chip.report_sent()
                 read_sockets = [c, uplink] if uplink else [c]
                 write_sockets = [uplink] if uplink and ethernet.outgoing else []
-                readable, writable, _ = select.select(read_sockets, write_sockets, [], 1.0)
+                readable, writable, _ = select.select(read_sockets, write_sockets, [],
+                                                      1.0 if wait is None else wait)
                 if uplink in writable:
                     ethernet.flush()
                 if uplink in readable and ethernet.sock:

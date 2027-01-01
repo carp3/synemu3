@@ -88,8 +88,13 @@ static float as_float(u32 v)
 /* ------------------------------------------------------------------------------------------------------------
  * Guest clients
  * ------------------------------------------------------------------------------------------------------------ */
+/* A process with several GL windows (GB_WINDOWS): each keeps its own picture. A swap trades the texture just drawn for the
+ * window's previous one. Processes with one window do without: they show the texture they draw into. */
+typedef struct { u32 id; GLuint tex; int fw, fh, x, y, w, h, z, alpha, opaque, visible; } GlWin;
+#define MAX_WINS 12
 typedef struct {
-    int used, pid;
+    int used, pid, slot;                          /* slot: which of the process's contexts; the objects of all are with 0 */
+    int multi; GlWin win[MAX_WINS];
     void *ctx;                                   /* CGLContextObj on macOS */
     GLuint *names[GB_K_COUNT];
     u32 ncap[GB_K_COUNT];
@@ -98,9 +103,10 @@ typedef struct {
     int fw, fh;
     int shown, visible, x, y, w, h, z, alpha, opaque;
     int logged;
+    u32 one;                                     /* the only window's id, before there are several */
 } Client;
 
-#define MAX_CLIENTS 16
+#define MAX_CLIENTS 48
 static Client clients[MAX_CLIENTS], *cl = &clients[0];   /* clients[0]: batches without GB_CLIENT */
 static int need_present;
 
@@ -182,6 +188,45 @@ static void surface_size(Client *c, int w, int h)
     fprintf(stderr, "[glhost] pid %d: surface %dx%d\n", c->pid, w, h);
 }
 
+/* the texture the client draws into: a new one, or a window's old one, of the size of the frame buffer. The client's own
+ * bindings stay as they are: it does not know about this. */
+static void draw_into(Client *c, GLuint tex, int fw, int fh)
+{
+    GLint fb = 0, t = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &fb); glGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+    if (!tex) glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (fw != c->fw || fh != c->fh) {
+        GLint pbo = 0;
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo); glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, c->fw, c->fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    c->color = tex;
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, c->fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, tex, 0);
+    glBindTexture(GL_TEXTURE_2D, t); glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+}
+static GlWin *find_win(Client *c, u32 id, int make)
+{
+    int i;
+    for (i = 0; i < MAX_WINS; i++) if (c->win[i].id == id && id) return &c->win[i];
+    if (make) for (i = 0; i < MAX_WINS; i++) if (!c->win[i].id) { GLuint t = c->win[i].tex; int fw = c->win[i].fw, fh = c->win[i].fh;
+        memset(&c->win[i], 0, sizeof c->win[i]); c->win[i].tex = t; c->win[i].fw = fw; c->win[i].fh = fh; c->win[i].id = id; return &c->win[i]; }
+    return NULL;
+}
+/* the window's new picture is what the client has just drawn */
+static void take_picture(Client *c, GlWin *w)
+{
+    GLuint old = w->tex; int fw = w->fw, fh = w->fh;
+    w->tex = c->color; w->fw = c->fw; w->fh = c->fh;
+    draw_into(c, old, old ? fw : 0, old ? fh : 0);
+}
+
 /* make the client's GL context current (created on first use) */
 static void enter_client(void)
 {
@@ -245,7 +290,7 @@ static void free_client(Client *c, const char *why)
     int k, shown = c->shown && c->visible;
     u32 i;
     fprintf(stderr, "[glhost] GL process %d %s\n", c->pid, why);
-    if (c->ctx) {
+    if (c->ctx || c->ncap[GB_K_TEXTURE] || c->ncap[GB_K_BUFFER] || c->ncap[GB_K_PROGRAM]) {
         make_current(c->ctx);
         for (k = 0; k < GB_K_COUNT; k++)
             for (i = 1; i < c->ncap[k]; i++) {
@@ -261,6 +306,7 @@ static void free_client(Client *c, const char *why)
             }
         for (i = 0; i < 16; i++) if (c->attr_vbo[i]) glDeleteBuffers(1, &c->attr_vbo[i]);
         if (c->index_vbo) glDeleteBuffers(1, &c->index_vbo);
+        for (i = 0; i < MAX_WINS; i++) if (c->win[i].tex) { if (c->win[i].id && c->win[i].visible) shown = 1; glDeleteTextures(1, &c->win[i].tex); }
         if (c->fbo) {
             glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
             glDeleteFramebuffersEXT(1, &c->fbo);
@@ -268,7 +314,7 @@ static void free_client(Client *c, const char *why)
             glDeleteRenderbuffersEXT(1, &c->depth);
         }
         make_current(main_ctx);
-        if (c->ctx != main_ctx) {
+        if (c->ctx && c->ctx != main_ctx) {
 #ifdef __APPLE__
             CGLDestroyContext(c->ctx);
 #elif defined(_WIN32)
@@ -283,18 +329,25 @@ static void free_client(Client *c, const char *why)
     if (cl == c) cl = &clients[0];
     if (shown) need_present = 1;
 }
-static void client_gone(int pid)
+static void raster_gone(int pid);
+static void client_gone(int pid, int slot)
 {
     int i;
-    for (i = 1; i < MAX_CLIENTS; i++)
-        if (clients[i].used && clients[i].pid == pid && &clients[i] != cl) free_client(&clients[i], "has ended");
+    if (slot > 0) {
+        for (i = 1; i < MAX_CLIENTS; i++)
+            if (clients[i].used && clients[i].pid == pid && clients[i].slot == slot && &clients[i] != cl) free_client(&clients[i], "has closed a context");
+        return;
+    }
+    raster_gone(pid);
+    for (i = 1; i < MAX_CLIENTS; i++) if (clients[i].used && clients[i].pid == pid && clients[i].slot && &clients[i] != cl) free_client(&clients[i], "has ended (context)");
+    for (i = 1; i < MAX_CLIENTS; i++) if (clients[i].used && clients[i].pid == pid && &clients[i] != cl) free_client(&clients[i], "has ended");
 }
 
-static void select_client(int pid)
+static void select_client(int pid, int slot)
 {
     int i, free_slot = -1;
     for (i = 1; i < MAX_CLIENTS; i++) {
-        if (clients[i].used && clients[i].pid == pid) { cl = &clients[i]; return; }
+        if (clients[i].used && clients[i].pid == pid && clients[i].slot == slot) { cl = &clients[i]; return; }
         if (free_slot < 0 && !clients[i].used) free_slot = i;
     }
     if (free_slot < 0) {
@@ -304,16 +357,24 @@ static void select_client(int pid)
     }
     cl = &clients[free_slot];
     memset(cl, 0, sizeof *cl);
-    cl->used = 1; cl->pid = pid; cl->visible = 1; cl->alpha = 255;
-    fprintf(stderr, "[glhost] new GL process %d\n", pid);
+    cl->used = 1; cl->pid = pid; cl->slot = slot; cl->visible = 1; cl->alpha = 255;
+    fprintf(stderr, slot ? "[glhost] GL process %d: another context, %d\n" : "[glhost] new GL process %d\n", pid, slot);
+}
+/* who has the names: textures, buffers, programs and renderbuffers belong to all contexts of a process, framebuffers to one */
+static Client *owner(int kind)
+{
+    Client *me = cl, *r;
+    if (!cl->slot || kind == GB_K_FRAMEBUFFER) return cl;
+    select_client(me->pid, 0); r = cl; cl = me;
+    return r;
 }
 
 /* guest name -> host name */
 static void name_set(int kind, u32 guest, GLuint host)
 {
-    u32 cap;
+    u32 cap; Client *cl;
     if (kind < 0 || kind >= GB_K_COUNT || guest >= (1u << 22)) return;
-    cap = cl->ncap[kind];
+    cl = owner(kind); cap = cl->ncap[kind];
     if (guest >= cap) {
         u32 n = cap ? cap : 1024;
         while (n <= guest) n *= 2;
@@ -325,9 +386,11 @@ static void name_set(int kind, u32 guest, GLuint host)
 }
 static GLuint name_get(int kind, u32 guest)
 {
+    Client *o;
     if (kind == GB_K_FRAMEBUFFER && guest == 0) return cl->fbo;    /* the default framebuffer = window surface */
-    if (!guest || kind < 0 || kind >= GB_K_COUNT || guest >= cl->ncap[kind]) return 0;
-    return cl->names[kind][guest];
+    if (!guest || kind < 0 || kind >= GB_K_COUNT) return 0;
+    o = owner(kind);
+    return guest < o->ncap[kind] ? o->names[kind][guest] : 0;
 }
 #define TEX(g) name_get(GB_K_TEXTURE, g)
 #define BUF(g) name_get(GB_K_BUFFER, g)
@@ -403,19 +466,28 @@ static char *translate_shader(const char *src, u32 n, GLint *out_len)
 /* ------------------------------------------------------------------------------------------------------------
  * CPU-drawn windows (GB_RASTER)
  * ------------------------------------------------------------------------------------------------------------ */
-typedef struct { u32 id; GLuint tex; int x, y, w, h, z, visible, alpha, opaque, ready; } Raster;
+typedef struct { u32 id; GLuint tex; int x, y, w, h, z, visible, alpha, opaque, ready, pid; } Raster;
 static Raster rasters[16];
 
+/* the process has ended: its CPU-drawn windows go too, as on the real Screen */
+static void raster_gone(int pid)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (rasters[i].id && rasters[i].pid == pid) {
+        if (rasters[i].tex) { make_current(main_ctx); glDeleteTextures(1, &rasters[i].tex); }
+        memset(&rasters[i], 0, sizeof(Raster)); need_present = 1;
+    }
+}
 static Raster *raster_slot(u32 id)
 {
     int i, free_slot = -1;
     for (i = 0; i < 16; i++) {
-        if (rasters[i].id == id) return &rasters[i];
+        if (rasters[i].id == id && rasters[i].pid == cl->pid) return &rasters[i];      /* the id is an address in that process */
         if (free_slot < 0 && !rasters[i].id) free_slot = i;
     }
     if (free_slot < 0) return NULL;
     memset(&rasters[free_slot], 0, sizeof(Raster));
-    rasters[free_slot].id = id;
+    rasters[free_slot].id = id; rasters[free_slot].pid = cl->pid;
     return &rasters[free_slot];
 }
 static unsigned char clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
@@ -521,7 +593,9 @@ static float ny(int y) { return 1 - y * 2.0f / disp_h; }
 
 static void compose(void)
 {
-    int order[MAX_CLIENTS + 16], n = 0, i, j;
+    /* what is shown: the window of client i (i < MAX_CLIENTS), then raster windows, then windows of clients that have several */
+    enum { FIRST_WIN = MAX_CLIENTS + 16 };
+    int order[FIRST_WIN + MAX_CLIENTS * MAX_WINS], n = 0, i, j;
     enter_main();
     if (!comp_fbo || comp_w != disp_w || comp_h != disp_h) {
         if (!comp_fbo) { glGenFramebuffersEXT(1, &comp_fbo); glGenTextures(1, &comp_tex); }
@@ -551,10 +625,15 @@ static void compose(void)
      * drawn opaque, the GL windows above it blended (premultiplied alpha, like Screen). order[] holds client
      * indexes, and raster indexes + MAX_CLIENTS. */
     for (i = 0; i < MAX_CLIENTS; i++)
-        if (clients[i].shown && clients[i].visible && clients[i].color) order[n++] = i;
+        if (!clients[i].multi && clients[i].shown && clients[i].visible && clients[i].color) order[n++] = i;
+    for (i = 0; i < MAX_CLIENTS * MAX_WINS; i++) {
+        Client *c = &clients[i / MAX_WINS]; GlWin *w = &c->win[i % MAX_WINS];
+        if (c->used && c->multi && w->id && w->visible && w->tex && w->w) order[n++] = FIRST_WIN + i;
+    }
     for (i = 0; i < 16; i++)
         if (rasters[i].id && rasters[i].ready && rasters[i].visible) order[n++] = MAX_CLIENTS + i;
-#define WZ(k) ((k) < MAX_CLIENTS ? clients[k].z : rasters[(k) - MAX_CLIENTS].z)
+#define GW(k) (&clients[((k) - FIRST_WIN) / MAX_WINS].win[((k) - FIRST_WIN) % MAX_WINS])
+#define WZ(k) ((k) < MAX_CLIENTS ? clients[k].z : (k) < FIRST_WIN ? rasters[(k) - MAX_CLIENTS].z : GW(k)->z)
     for (i = 1; i < n; i++)
         for (j = i; j > 0 && WZ(order[j]) < WZ(order[j - 1]); j--) {
             int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
@@ -562,6 +641,7 @@ static void compose(void)
     {   /* log the stacking when it changes: pid (GL) or R<id> (raster), z, bottom first */
         static char last[512]; char cur[512]; int l = 0;
         for (i = 0; i < n && l < 480; i++)
+            if (order[i] >= FIRST_WIN) l += snprintf(cur + l, sizeof cur - l, " %d/%x:%d", clients[(order[i] - FIRST_WIN) / MAX_WINS].pid, GW(order[i])->id, WZ(order[i])); else
             l += order[i] < MAX_CLIENTS ? snprintf(cur + l, sizeof cur - l, " %d:%d", clients[order[i]].pid, WZ(order[i]))
                                         : snprintf(cur + l, sizeof cur - l, " R%x:%d", rasters[order[i] - MAX_CLIENTS].id, WZ(order[i]));
         cur[l] = 0;
@@ -569,10 +649,11 @@ static void compose(void)
     }
 #undef WZ
     for (i = 0; i < n; i++) {
-        if (order[i] < MAX_CLIENTS) {
-            Client *c = &clients[order[i]];
+        if (order[i] < MAX_CLIENTS || order[i] >= FIRST_WIN) {
+            GlWin one, *c = order[i] >= FIRST_WIN ? GW(order[i]) : &one;
+            if (c == &one) { Client *k = &clients[order[i]]; one = (GlWin){0, k->color, k->fw, k->fh, k->x, k->y, k->w, k->h, k->z, k->alpha, k->opaque, 1}; }
             float a = (c->alpha < 0 ? 0 : c->alpha > 255 ? 255 : c->alpha) / 255.0f;
-            glBindTexture(GL_TEXTURE_2D, c->color);
+            glBindTexture(GL_TEXTURE_2D, c->tex);
             if (i == 0) glBlendFunc(GL_ONE, GL_ZERO);
             else if (c->opaque) {                    /* its pixels' alpha means nothing: only the window's own alpha */
                 glBlendColor(0, 0, 0, a);
@@ -704,7 +785,7 @@ static void input_line(const char *line)
     if (sscanf(line, "%u %u %u %u", &type, &a, &b, &unit) < 3) return;
     if (type >= 110 && type <= 112) {
         static const u32 map[] = {GB_EV_TOUCH_DOWN, GB_EV_TOUCH_MOVE, GB_EV_TOUCH_UP};
-        push_event(map[type - 110], a, b, 0);
+        push_event(map[type - 110], a, b, unit < 10 ? unit : 0);      /* UNIT: which finger */
     } else {
         push_event(type, a, b, unit);
     }
@@ -1076,8 +1157,22 @@ static void swap(const u32 *a)
             glutReshapeWindow(disp_w * h / disp_h, h);
         }
     }
-    cl->shown = a[0] && a[1];
-    if (cl->shown) surface_size(cl, a[0], a[1]);
+    if (cl->multi) {
+        GlWin *w = find_win(cl, a[2], a[0] && a[1]);
+        cl->shown = 0;
+        if (w && !(a[0] && a[1])) w->id = 0;             /* gone; its texture waits for the next window */
+        else if (w) {
+            w->x = cl->x; w->y = cl->y; w->w = a[0]; w->h = a[1]; w->z = cl->z; w->alpha = cl->alpha; w->opaque = cl->opaque; w->visible = cl->visible;
+            if (cl->fw < (int)a[0] || cl->fh < (int)a[1]) { GLint fb = 0, t = 0, v[4];      /* larger than anything before: right from its next picture on */
+                glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &fb); glGetIntegerv(GL_TEXTURE_BINDING_2D, &t); glGetIntegerv(GL_VIEWPORT, v);
+                surface_size(cl, cl->fw > (int)a[0] ? cl->fw : (int)a[0], cl->fh > (int)a[1] ? cl->fh : (int)a[1]);
+                glBindTexture(GL_TEXTURE_2D, t); glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb); glViewport(v[0], v[1], v[2], v[3]); }
+            take_picture(cl, w);
+        }
+    } else {
+    cl->shown = a[0] && a[1]; cl->one = cl->shown ? a[2] : 0;
+    if (cl->shown && (cl->fw < (int)a[0] || cl->fh < (int)a[1])) surface_size(cl, a[0], a[1]);   /* a smaller window uses a corner of it: making it smaller would lose the picture just drawn */
+    }
     if (cl->logged++ < 3)
         fprintf(stderr, "[glhost] pid %d: window %ux%u at %d,%d z %d%s%s, display %dx%d\n", cl->pid, a[0], a[1],
                 cl->x, cl->y, cl->z, cl->visible ? "" : " (hidden)", cl->opaque ? " opaque" : "", disp_w, disp_h);
@@ -1101,13 +1196,13 @@ static void execute(u32 *w, u32 bytes)
         }
         w += 1 + n;
         switch (op) {
-        case GB_CLIENT: select_client((int)a[0]); continue;
+        case GB_CLIENT: select_client((int)a[0], n >= 2 ? (int)a[1] : 0); continue;
         case GB_CLIENTS: {
             u32 pids[MAX_CLIENTS], k = 0; int i;
-            for (i = 1; i < MAX_CLIENTS; i++) if (clients[i].used && &clients[i] != cl) pids[k++] = clients[i].pid;
+            for (i = 1; i < MAX_CLIENTS; i++) if (clients[i].used && !clients[i].slot && &clients[i] != cl && k < 32) pids[k++] = clients[i].pid;
             reply_data(pids, k * 4);
             continue; }
-        case GB_GONE: if (n >= 1) client_gone((int)a[0]); continue;
+        case GB_GONE: if (n >= 1) client_gone((int)a[0], n >= 2 ? (int)a[1] : 0); continue;
         case GB_GPS: gps(); continue;
         case GB_INPUT: {
             u32 k = nevents > 64 ? 64 : nevents;
@@ -1129,11 +1224,20 @@ static void execute(u32 *w, u32 bytes)
         if (op >= GB_PLAIN_BASE && op < GB_PLAIN_BASE + GB_P_COUNT) { plain_call(op - GB_PLAIN_BASE, a); continue; }
         switch (op) {
         case GB_SWAP: swap(a); break;
+        case GB_WINDOWS:             /* the picture shown so far becomes the first window's own */
+            if (cl == &clients[0] || cl->multi) break;
+            cl->multi = 1;
+            if (cl->shown && cl->one) { GlWin *w = find_win(cl, cl->one, 1); w->x = cl->x; w->y = cl->y; w->w = cl->w; w->h = cl->h; w->z = cl->z; w->alpha = cl->alpha; w->opaque = cl->opaque; w->visible = cl->visible; take_picture(cl, w); }
+            cl->shown = 0;
+            break;
         case GB_WINSTATE: {          /* the window manager showed, hid or restacked a process's GL window */
             int i;
             if (n < 3) break;
             for (i = 1; i < MAX_CLIENTS; i++)
-                if (clients[i].used && clients[i].pid == (int)a[0]) {
+                if (clients[i].used && clients[i].pid == (int)a[0] && clients[i].multi) {
+                    GlWin *w = n >= 4 ? find_win(&clients[i], a[3], 0) : NULL;
+                    if (w) { w->z = (int)a[1]; w->visible = (int)a[2]; if (n >= 7) { w->x = (int)a[4]; w->y = (int)a[5]; w->alpha = (int)(a[6] & 0xff); } enter_main(); present(); }
+                } else if (clients[i].used && clients[i].pid == (int)a[0]) {
                     clients[i].z = (int)a[1]; clients[i].visible = (int)a[2];
                     enter_main(); present();
                 }
@@ -1257,8 +1361,9 @@ static void execute(u32 *w, u32 bytes)
             r[0] = count;
             for (i = 0; i < (u32)count; i++) {          /* host -> guest names */
                 r[1 + i] = 0;
-                for (g = 1; g < cl->ncap[GB_K_PROGRAM]; g++)
-                    if (cl->names[GB_K_PROGRAM][g] == ids[i]) { r[1 + i] = g; break; }
+                Client *o = owner(GB_K_PROGRAM);
+                for (g = 1; g < o->ncap[GB_K_PROGRAM]; g++)
+                    if (o->names[GB_K_PROGRAM][g] == ids[i]) { r[1 + i] = g; break; }
             }
             reply_data(r, 4 + 4 * count);
             break; }
