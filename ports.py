@@ -60,7 +60,7 @@ def problem(proto, port):
         try: s.bind(('127.0.0.1', port))
         except OSError as e:
             if e.errno in (errno.EACCES, errno.EPERM) or getattr(e, 'winerror', 0) == 10013:
-                return (f'This computer reserves port {port}.' if sys.platform == 'win32' else
+                return (f'Port {port} is used by another program on this computer, or Windows reserves it.' if sys.platform == 'win32' else
                         f'This computer does not let normal programs listen on port {port} (ports below 1024 are reserved).')
             return f'Port {port} is already used by another program on this computer.'
     return None

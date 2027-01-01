@@ -154,7 +154,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   *Port forwarding:* reach a program in the unit, such as an SSH server or your own app, from your computer. The page lists
   the ports that are open in the unit and suggests a free port of your computer for each (22 becomes 8022, since ports below 1024 are
   usually reserved). Only your computer can connect, the unit must be on Wi-Fi, and SYNC's own firewall lets in TCP ports
-  22, 23, 80, 443, 8080 and 5353–5354 only.
+  22, 23, 80, 443, 8080 and 5353–5354 only. For example, with the OpenSSH mod (by bigunclemax) installed and port 8022
+  forwarded to 22: `ssh -i client_ed25519 -p 8022 root@127.0.0.1`; `scp` takes the port as `-P 8022`.
 - **CAN / car:** the messages between the unit and the car, gear and speed, and what the unit sends to the cluster.
 - **AsBuilt:** the unit's configuration (APIM 7D0). Import a Forscan/UCDS `.ab` file, edit, export and apply (the
   unit restarts twice to store it). Kept in `config/asbuilt.json`.
