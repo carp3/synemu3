@@ -40,6 +40,23 @@ Stop the unit with `./stop.sh` before you close the last Ubuntu window, run `wsl
 GALLIUM_DRIVER=llvmpipe ./start.sh
 ```
 
+## Bluetooth (experimental)
+
+The Windows package cannot use your computer's Bluetooth adapter; the Linux version in WSL can, handed over by
+[usbipd-win](https://github.com/dorssel/usbipd-win). Windows itself has no Bluetooth in the meantime.
+
+1. Install usbipd-win in Windows. `usbipd list` shows the adapter and its bus ID, for example `2-10`. In PowerShell as
+   administrator, once: `usbipd bind --busid 2-10`.
+2. In Ubuntu: `sudo modprobe vhci-hcd; sudo modprobe btusb`.
+3. In PowerShell: `usbipd attach --wsl --busid 2-10`. `/sys/class/bluetooth/hci0` must appear in Ubuntu. An Intel adapter also
+   needs its firmware files in `/lib/firmware/intel`; `sudo dmesg` names the missing one.
+4. If it runs, stop Ubuntu's own service: `sudo systemctl stop bluetooth`.
+5. `SYNEMU_BT=own ./start.sh`, and in a second window `sudo python3 bluetooth.py --adapter 0`.
+6. Afterwards give the adapter back to Windows: `usbipd detach --busid 2-10`.
+
+Pairing, reconnecting after a restart of the unit and music worked with a Galaxy S25 on the laptop above, but **the music breaks
+up there**: after some minutes a third of the time was silent. That laptop is too slow for it.
+
 ## Limits
 
 - WSL doesn't see the computer's USB devices by itself. Android Auto worked in a test with a phone handed over by

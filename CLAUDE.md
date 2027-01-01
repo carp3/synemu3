@@ -41,8 +41,9 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
 | `.github/workflows/linux.yml` | Linux build check (Ubuntu): QEMU, `glhost` (freeglut, GLX, libavcodec at run time), guest libraries |
-| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`) plus small SD/SDHCI, xHCI, tick timer and speed fixes |
+| `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`, the Bluetooth UART in `omap5-bt.c`) plus small SD/SDHCI, xHCI, tick timer and speed fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
+| `bluetooth.py` | the Bluetooth chip behind UART5: alone, or with a Linux adapter of the host |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
@@ -212,6 +213,24 @@ Pick the lowest layer that is still simple, in this order:
   driver race that the model's instant TX completions make likely; finding it means reading the driver. To reproduce:
   open network, a guest program that writes to a TCP socket on 10.0.2.2 as fast as it can, `slay` it after 0.5-1.5 s,
   then ping; stalls within a few tries.
+
+### Bluetooth (`bluetooth.py`, `omap5-bt.c`)
+
+- UART5 (0x48066000, SPI 105) carries HCI (H4) between `devc-seromap_hci-pasa` and the chip, over `out/bt.sock`. The driver resets
+  the chip, asks for its ROM version (0xFE1F), sends TI's patch script (about 75 commands of group 0x3F; only a Command
+  Complete counts) and then makes `/dev/serbt5`, which `BtStack` opens. It does not try again: `bluetooth.py` must be up before the unit.
+- The driver sets a receive trigger of 60 bytes through TLR, which QEMU's 16550 does not have, hence our own UART. After an interrupt
+  it can leave a few bytes below the trigger in the FIFO: the timeout must run for those too, or long events never complete.
+- Commands SYNC gets no Command Complete for leave it waiting. An adapter's "unknown command" is passed on as done.
+- At start SYNC calls the phones it knows. When one does not answer, it asks for the version of that failed connection and does
+  nothing more (not even become visible) until it gets one. An adapter gives the failure the handle 0xFFFF and refuses the
+  question, so `bluetooth.py` gives it the handle 0 and answers itself.
+- The line also carries TI's GPS channel (type 9) and sleep bytes (0x30-0x33).
+- With an adapter: Linux's HCI user channel, exclusive, so bluetoothd must be stopped. If the adapter no longer answers a reset
+  (seen once on an Intel 9560 after several starts), reload `btusb`.
+- On a slow computer (i5-8365U in WSL) music breaks up after some minutes, for a third of the time; with the speed changes
+  of PRs #9 and #16 it had 1.4 s of gaps in 300 s. Tried without success: a line speed in the UART, and leaving out late music.
+- Missing: sound of calls (the chip's PCM lines, a McBSP).
 
 ### USB (DWC3 / xHCI)
 

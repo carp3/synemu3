@@ -18,7 +18,7 @@ SETBITS = {0x52000088: 0xffffffff,  # ISS_CLKSTAT: camera subsystem clocks runni
            0x4A096804: 2, 0x4809A130: 0x26, 0x4A008F00: 0x100, 0x4A004400: 0x100,
            0x4A084C04: 2, 0x48070090: 1, 0x48072090: 1, 0x48060090: 1, 0x4807A090: 1, 0x4807C090: 1,
            0x4A00232C: 0x400,  # dvfsmgr-omap5 polls this (ABB/LDO ready)
-           0x48066014: 0x60,   # UART5 (BT HCI, not emulated) LSR: THRE+TEMT
+           **({} if FEAT['bluetooth'] else {0x48066014: 0x60}),   # UART5 (Bluetooth) not modelled: LSR says THRE+TEMT
            0x4A009500: 0x700,  # CM_GFX_CLKSTCTRL clock activity (pvrsrv waits for 0x702)
 }
 # Read-as-zero bits: self-clearing soft-reset bits of GP timers (TIOCP_CFG bit 0)
@@ -170,6 +170,8 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-chardev', f'socket,id=s0,{hostipc.qemu_addr("shell")},server=on,wait=off,logfile={logs/"shell.log"}', '-serial', 'chardev:s0',
        '-serial', f'file:{logs/"console.log"}',
        '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{shell2},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
+       # UART5: the Bluetooth chip (bluetooth.py)
+       *(['-chardev', f'socket,id=bt,{hostipc.qemu_addr("bt")},server=on,wait=off', '-serial', 'chardev:bt'] if FEAT['bluetooth'] else []),
        # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
        '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
        # gamepad the Unit page drives from the keyboard (web/server.py moves it out of the one USB port for the stick)

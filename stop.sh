@@ -13,6 +13,7 @@ QEMU_PAT="$HERE/out/shell.sock"          # unique to the QEMU started by run.py 
 VMCU_PAT="$HERE/vmcu.py"
 GL_PAT="$HERE/bin/glhost"
 WL_PAT="$HERE/wilink.py"
+BT_PAT="$HERE/bluetooth.py"
 running() { pgrep -f "$1" >/dev/null; }
 pkill -f "$HERE/firstboot.py" && rm -f out/setup_status   # start.sh waiting for a new unit: no longer wanted
 if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
@@ -35,7 +36,7 @@ if [[ "$1" != "--hard" ]] && running "$VMCU_PAT" && running "$QEMU_PAT"; then
     else echo "unit powered off after ${t}s"; fi
   fi
 fi
-pkill -f "$QEMU_PAT"; pkill -f "$GL_PAT"; pkill -f "$VMCU_PAT"; pkill -f "$WL_PAT"; sleep 2
+pkill -f "$QEMU_PAT"; pkill -f "$GL_PAT"; pkill -f "$VMCU_PAT"; pkill -f "$WL_PAT"; pkill -f "$BT_PAT" 2>/dev/null; sleep 2   # bluetooth.py --adapter runs as root and stays
 # A new unit keeps its state only once it has run for a while (firstboot.py settle) or after a clean power-off (vmcu.py);
 # both remove out/state.new. A first boot cut short leaves /fs/rwdata half set up and the unit black at every later start.
 if [[ -f out/state.new ]]; then rm -f out/state.qcow2 out/state.new; echo "first boot was cut short: the next start begins anew"; fi
