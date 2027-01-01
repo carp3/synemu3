@@ -32,6 +32,8 @@
   .value .wide { grid-column: 2 / 5; }
   .buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   @media (max-width: 560px) { .values { margin-left: 0; } .value { grid-template-columns: 1fr 84px 44px; } .value > label, .value > .name { grid-column: 1 / 4; } .value .wide { grid-column: 1 / 4; } }
+  select { width: 100%; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  .info p, .info li { color: var(--dim); } .info p { margin: 8px 0; } .info ul { margin: 8px 0; padding-left: 20px; } .info code { background: var(--bg); }
   /* top bar, the same on every page */
   #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
   #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
@@ -48,9 +50,20 @@
   <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/network">Network</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/i2c" class="on">I2C</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
 </header>
 <main>
-  <p>Chips on the unit's I2C buses that run in Python. Without them the unit has simpler built-in ones.
-    Switching a chip on or off takes effect when the unit restarts; values change at once.</p>
+  <p>I2C connects small chips, such as sensors, to SYNC's processor. Here you can change what they report, while SYNC runs.
+    A chip that is off has a fixed built-in stand-in: the car stands still and there is no fault.</p>
   <div id="chips"></div>
+  <section class="chip info">
+    <b>Your own chips, simulated or real</b>
+    <p>A chip is a small Python file. Copy an example from <code>i2c_chips/examples/</code> into <code>i2c_chips/</code>, give it a name
+      that ends in <code>.local.py</code>, set the address in it, and refresh this page: the chip is in the list above.</p>
+    <ul>
+      <li><code>simulated_chip.py</code>: a made-up sensor, with a slider on this page.</li>
+      <li><code>real_chip.py</code>: a real chip, connected to this computer with a USB adapter (CH341A) or a Linux I2C bus. SYNC and your
+        own apps use it as if it were inside the unit. Experimental: not tested with real chips yet.</li>
+    </ul>
+    <p><a href="https://github.com/carp3/synemu3/blob/main/docs/i2c.md" target="_blank" rel="noopener">Guide: adapters, wiring, addresses, apps</a></p>
+  </section>
   <button id="apply" disabled>Restart the unit</button>
   <p id="status" role="status"></p>
 </main>
@@ -92,6 +105,11 @@ function card(chip) {
     if (v.read_only) {
       const out = el('span', { className: 'wide' }); me.fields[v.name] = x => out.textContent = `${x} ${v.unit}`;
       list.append(el('div', { className: 'value' }, el('span', { className: 'name', textContent: v.label }), out));
+    } else if (v.choices.length) {
+      const pick = el('select', { id }, ...v.choices.map(([n, text]) => el('option', { value: n, textContent: `${text} (${n})` })));
+      pick.onchange = () => edit(v.name, +pick.value);
+      me.fields[v.name] = x => { if (![...pick.options].some(o => +o.value === x)) pick.append(el('option', { value: x, textContent: `other (${x})` })); pick.value = x; };
+      list.append(el('div', { className: 'value' }, el('label', { htmlFor: id, textContent: v.label }), el('span', { className: 'wide' }, pick)));
     } else if (v.kind === 'switch') {
       const c = el('input', { type: 'checkbox', id }); c.onchange = () => edit(v.name, c.checked); me.fields[v.name] = x => c.checked = x;
       list.append(el('div', { className: 'value' }, el('label', { htmlFor: id, textContent: v.label }), el('span', { className: 'wide' }, c)));
@@ -133,7 +151,7 @@ let last = { chips: [] };
 function status() {
   const s = $('#status'), bad = problem || last.error;
   s.dataset.error = bad ? 'true' : 'false';
-  s.textContent = bad || (last.applying ? 'The unit is restarting (this takes a few minutes).' : last.restart_needed ? 'Saved. Restart the unit to apply the change.'
+  s.textContent = bad || (last.applying ? 'The unit is restarting (this takes a few minutes).' : last.stopped ? 'The program behind these chips (i2c.py) has ended, so the built-in ones answer instead. out/logs/i2c.log says why; a restart of the unit starts it again.' : last.restart_needed ? 'Saved. Restart the unit to apply the change.'
     : last.unit_on ? '' : 'The unit is not running.');
   $('#apply').disabled = !!last.applying || !last.restart_needed;
 }

@@ -6,12 +6,11 @@ config/i2c.json says which are fitted, each with its options:
 
   {"accelerometer": {}, "passthrough": {"adapter": "ch341", "bus": 4, "addr": "0x10"}}
 
-No file: no chips, and nothing changes. run.py gives their addresses to the board model (OMAP5_I2C_PLUGIN), which
-passes their transfers to this program. All other addresses stay register files in the board model. Bus numbers are
-those of the OMAP5: QNX /dev/i2cN is bus N+1.
+No file: no chips, and nothing changes. This program tells the board model their addresses, and gets their transfers.
+Changes to the file, and to i2c_chips/*.local.py, count at once. All other addresses stay register files in the board
+model, and so do these when this program ends. Bus numbers are those of the OMAP5: QNX /dev/i2cN is bus N+1.
 
   i2c.py            serve the chips (start.sh, synemu.py)
-  i2c.py claims     print the addresses, exit status 1 if there are none
   i2c.py values     print what can be set, with starting values, ranges and units
   i2c.py set CHIP NAME VALUE    change one while the unit runs: i2c.py set gyro z 12.5
 
@@ -22,9 +21,10 @@ Messages, both ways: type, bus, address, flags (bytes), sequence, length (16-bit
   'W' write, 'R' read (length = bytes wanted, no data); flags bit 0: a stop follows
   'A' done (with the data of a read), 'N' not acknowledged: with the bus and sequence of the request
   'G' GPIO input: bus = bank, address = bit, flags = level
+  'C' this program takes over the address (flags 1) or gives it back (0); all are given back when the connection ends
 
 A chip has 100 ms to answer. Work that takes longer belongs in a thread: raise Nack until it is done."""
-import importlib.util, json, os, socket, struct, sys, threading, time, traceback
+import glob, importlib.util, json, os, socket, struct, sys, threading, time, traceback
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path: sys.path.insert(0, ROOT)
 import hostipc
@@ -39,10 +39,11 @@ class Nack(Exception):
 
 class Value:
     """Something about a chip that can be set; its type is that of the default (bool, int or float).
-    at_start: SYNC reads it only when it starts, so a change needs a restart of the unit."""
-    def __init__(self, default, low=None, high=None, unit='', read_only=False, at_start=False, label=''):
+    at_start: SYNC reads it only when it starts, so a change needs a restart of the unit.
+    choices: {number: text} for a list on the I2C page; other numbers in the range stay possible."""
+    def __init__(self, default, low=None, high=None, unit='', read_only=False, at_start=False, label='', choices=None):
         self.default = default; self.low = low; self.high = high; self.unit = unit
-        self.read_only = read_only; self.at_start = at_start; self.label = label
+        self.read_only = read_only; self.at_start = at_start; self.label = label; self.choices = choices or {}
 
     def parse(self, value):
         text = str(value).lower()
@@ -138,11 +139,13 @@ def config(conf=None):
 
 
 def module(name):
-    """i2c_chips/<name>.local.py (not in git) or else i2c_chips/<name>.py"""
+    """i2c_chips/<name>.local.py (not in git; read again when it changes) or else i2c_chips/<name>.py"""
     full = 'i2c_chips.' + name; path = os.path.join(ROOT, 'i2c_chips', name + '.local.py')
-    if full in sys.modules or not os.path.exists(path): return importlib.import_module(full)
+    if not os.path.exists(path): return importlib.import_module(full)
+    date = os.stat(path).st_mtime_ns
+    if getattr(sys.modules.get(full), 'date', None) == date: return sys.modules[full]
     spec = importlib.util.spec_from_file_location(full, path); mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod); sys.modules[full] = mod
+    spec.loader.exec_module(mod); mod.date = date; sys.modules[full] = mod
     return mod
 
 
@@ -153,7 +156,7 @@ def load(conf=None):
         chip = module(name.partition(':')[0]).CHIP(**options)
         key = chip.bus, chip.addr
         if key in chips: raise ValueError(f'{name}: {key[0]}:{key[1]:02x} is taken')
-        chip.name = name; chips[key] = chip
+        chip.name = name; chip.fixed = {k: v for k, v in options.items() if k not in chip.values}; chips[key] = chip
     return chips
 
 
@@ -171,6 +174,17 @@ class Host:
         with self.lock:
             if self.conn: self.conn.sendall(HEAD.pack(kind[0], a, b, c, seq, len(data)) + data)
 
+    def claim(self, key, on): self.send(b'C', *key, on)
+
+    def fit(self, chips):
+        """these chips from now on; those that are the same as before keep their state"""
+        def same(a, b): return a and (a.name, type(a), a.fixed) == (b.name, type(b), b.fixed)
+        with self.busy:
+            old = self.chips; self.chips = {key: old[key] if same(old.get(key), chip) else chip for key, chip in chips.items()}
+            for chip in self.chips.values(): chip.host = self
+            for key in old.keys() - self.chips.keys(): self.claim(key, 0)
+            for key in self.chips.keys() - old.keys(): self.claim(key, 1)
+
     def transfer(self, kind, bus, addr, flags, n, data):
         """the answer to a request: (b'A' or b'N', data)"""
         chip = self.chips.get((bus, addr))
@@ -187,7 +201,11 @@ class Host:
             traceback.print_exc(); return b'N', b''
 
     def serve(self, conn):
-        with self.lock: self.conn = conn
+        with self.busy:
+            with self.lock: self.conn = conn
+            try:
+                for key in self.chips: self.claim(key, 1)
+            except OSError: pass                  # gone again: the loop below ends
         try:
             with conn, conn.makefile('rb') as f:
                 while len(head := f.read(HEAD.size)) == HEAD.size:
@@ -202,12 +220,27 @@ class Host:
 
 
 class Control:
-    """Takes changes from out/i2c_set and writes the values to out/i2c_state.json."""
-    def __init__(self, host, folder):
-        self.host = host; self.names = {chip.name: chip for chip in host.chips.values()}
+    """Takes changes from out/i2c_set and writes the values to out/i2c_state.json. With "watch", also fits the chips of
+    config/i2c.json whenever it or a chip's own file changes."""
+    def __init__(self, host, folder, watch=False):
+        self.host = host; self.watch = watch; self.seen = None
         self.orders = os.path.join(folder, 'i2c_set'); self.file = os.path.join(folder, 'i2c_state.json'); self.saved = None
+        self.alive = 0
         for path in (self.orders, self.orders + '.work', self.file):   # from before this start
             if os.path.exists(path): os.unlink(path)
+
+    @property
+    def names(self): return {chip.name: chip for chip in self.host.chips.values()}
+
+    def refit(self):
+        seen = []
+        for path in [FILE, *sorted(glob.glob(os.path.join(ROOT, 'i2c_chips', '*.local.py')))]:
+            try: seen.append((path, os.stat(path).st_mtime_ns))
+            except OSError: pass
+        if seen == self.seen: return
+        self.seen = seen
+        try: self.host.fit(load()); print('serving', claims(self.host.chips) or 'no chips', flush=True)
+        except Exception as e: print(f'config/i2c.json: {type(e).__name__}: {e}; the chips stay as they were', flush=True)
 
     def take(self):
         """like take() in vmcu.py: a writer that opened the file just before the rename has finished 0.2 s later"""
@@ -229,13 +262,16 @@ class Control:
 
     def save(self):
         with self.host.busy: state = {name: chip.state() for name, chip in self.names.items()}
-        if state == self.saved: return
         try:
+            if state == self.saved:               # once a second a new date, so that the I2C page sees this program is alive
+                if time.monotonic() - self.alive > 1: self.alive = time.monotonic(); os.utime(self.file)
+                return
             with open(self.file + '.new', 'w') as f: json.dump(state, f)
             os.replace(self.file + '.new', self.file); self.saved = state
         except OSError: pass                      # open in a reader (Windows): next time
 
     def step(self):
+        if self.watch: self.refit()
         for line in self.take().splitlines():
             if line.strip(): self.order(line.strip())
         self.save()
@@ -266,15 +302,12 @@ def send_order(chips, words):
 
 
 def main():
-    chips = load()
-    if sys.argv[1:] == ['claims']: print(claims(chips)); return 0 if chips else 1
-    if sys.argv[1:] == ['values']: print_values(chips); return 0
-    if sys.argv[1:2] == ['set']: return send_order(chips, sys.argv[2:])
+    if sys.argv[1:] == ['values']: print_values(load()); return 0
+    if sys.argv[1:2] == ['set']: return send_order(load(), sys.argv[2:])
     if sys.argv[1:]: return __doc__
-    if not chips: print('no chips in config/i2c.json'); return 0
-    host = Host(chips); server = hostipc.listen('i2c')
-    threading.Thread(target=Control(host, hostipc.OUT).run, daemon=True).start()
-    print('serving', claims(chips), flush=True)
+    host = Host({}); server = hostipc.listen('i2c')
+    control = Control(host, hostipc.OUT, watch=True); control.step()
+    threading.Thread(target=control.run, daemon=True).start()
     while True:
         conn, _ = server.accept()
         if conn.family == socket.AF_INET: conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,1192 @@
+@@ -0,0 +1,1198 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -851,7 +851,7 @@
 + * register pointer from its first byte and stores the rest, a read returns bytes from the pointer.
 + * OMAP5_I2C_TRACE=1 logs transfers to stderr.
 + *
-+ * Slaves listed in OMAP5_I2C_PLUGIN="bus:addr,..." are chips in i2c.py, behind the chardev "i2c" (protocol there).
++ * i2c.py, behind the chardev "i2c", takes over single slaves while the unit runs and gives them back (protocol there).
 + * The bus stays busy until the answer arrives; the CPUs run on. */
 +enum { I2C_RAW = 0x24, I2C_STATUS = 0x28, I2C_IE_SET = 0x2c, I2C_IE_CLR = 0x30, I2C_IE_LEG = 0x84,
 +       I2C_STAT_LEG = 0x88, I2C_SYSS = 0x90, I2C_CNT = 0x98, I2C_DATA = 0x9c, I2C_CON = 0xa4,
@@ -871,7 +871,8 @@
 +    uint8_t ptrmask[128];                       /* register pointer bits (0x7f: bit 7 = auto-increment flag) */
 +    uint8_t mem[128][256], ro[128][256];        /* ro: preset registers (chip status), bus writes ignored */
 +    bool trace;
-+    bool plugin[128];
++    bool plugin[128];                           /* slaves that i2c.py has taken over */
++    bool remote;                                /* the current transfer is one of i2c.py */
 +    bool waiting;                               /* for the answer of a plugin chip */
 +    uint16_t seq;                               /* of the last request; other answers are late */
 +    uint8_t *buf;                               /* data of a plugin transfer */
@@ -881,7 +882,8 @@
 +/* The driver gives up after 1 s + 50 us per byte, but after 150 ms for slave 0x11 on I2C4, and resets the bus. */
 +#define I2C_PLUGIN_TIMEOUT_NS (100 * SCALE_MS)
 +#define I2C_PLUGIN_HEAD 8
-+enum { I2C_MSG_WRITE = 'W', I2C_MSG_READ = 'R', I2C_MSG_ACK = 'A', I2C_MSG_NACK = 'N', I2C_MSG_GPIO = 'G' };
++enum { I2C_MSG_WRITE = 'W', I2C_MSG_READ = 'R', I2C_MSG_ACK = 'A', I2C_MSG_NACK = 'N', I2C_MSG_GPIO = 'G',
++       I2C_MSG_CLAIM = 'C' };
 +
 +static struct {
 +    CharFrontend chr;
@@ -972,6 +974,10 @@
 +
 +    if (m[0] == I2C_MSG_GPIO) {
 +        omap5_gpio_set(m[1], m[2], m[3]);
++    } else if (m[0] == I2C_MSG_CLAIM) {
++        if (s && m[2] < ARRAY_SIZE(s->plugin)) {
++            s->plugin[m[2]] = m[3];
++        }
 +    } else if (s && s->waiting && lduw_le_p(m + 4) == s->seq) {
 +        if (s->rx) {
 +            memset(s->buf, 0xff, s->left);
@@ -1010,8 +1016,13 @@
 +    i2c_plugin.hung = false;
 +    i2c_plugin.len = 0;
 +    for (int i = 0; i < ARRAY_SIZE(i2c_plugin.bus); i++) {
-+        if (i2c_plugin.bus[i] && i2c_plugin.bus[i]->waiting) {
-+            i2c_plugin_done(i2c_plugin.bus[i], false);
++        OmapI2C *s = i2c_plugin.bus[i];
++        if (!s) {
++            continue;
++        }
++        memset(s->plugin, 0, sizeof s->plugin);     /* the built-in slaves answer until i2c.py is back */
++        if (s->waiting) {
++            i2c_plugin_done(s, false);
 +        }
 +    }
 +}
@@ -1042,7 +1053,7 @@
 +        int a = s->reg[I2C_SA / 4] & 0x7f;
 +        v = 0;
 +        if (s->active && s->rx && s->left && !s->waiting) {
-+            v = s->plugin[a] ? s->buf[s->done] : s->mem[a][s->ptr[a]++];
++            v = s->remote ? s->buf[s->done] : s->mem[a][s->ptr[a]++];
 +            s->left--; s->done++;
 +            if (s->trace) fprintf(stderr, "[i2c%d] %02x rd %02x\n", s->bus, a, v);
 +            i2c_update(s);
@@ -1069,11 +1080,11 @@
 +    case I2C_DATA: {
 +        int a = s->reg[I2C_SA / 4] & 0x7f;
 +        if (s->active && !s->rx && s->left) {
-+            if (s->plugin[a]) s->buf[s->done] = val;
++            if (s->remote) s->buf[s->done] = val;
 +            else if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else { if (!s->ro[a][s->ptr[a]]) s->mem[a][s->ptr[a]] = val; s->ptr[a]++; }
 +            s->left--; s->done++;
 +            if (s->trace) fprintf(stderr, "[i2c%d] %02x wr %02x\n", s->bus, a, (unsigned)val & 0xff);
-+            if (s->plugin[a] && !s->left) i2c_plugin_send(s);
++            if (s->remote && !s->left) i2c_plugin_send(s);
 +        }
 +        break;
 +    }
@@ -1085,6 +1096,7 @@
 +            s->left = s->reg[I2C_CNT / 4] & 0xffff;
 +            s->done = 0;
 +            s->active = true;
++            s->remote = s->plugin[a];
 +            s->waiting = false;
 +            timer_del(s->timeout);
 +            s->nacked = i2c_nack(s, a);
@@ -1095,7 +1107,7 @@
 +            }
 +            if (s->trace) fprintf(stderr, "[i2c%d] start %02x %s cnt %u%s\n", s->bus, a,
 +                                  s->rx ? "read" : "write", s->left, s->nacked ? " NACK" : "");
-+            if (s->plugin[a] && !s->nacked && (s->rx || !s->left)) i2c_plugin_send(s);
++            if (s->remote && !s->nacked && (s->rx || !s->left)) i2c_plugin_send(s);
 +        }
 +        break;
 +    default: s->reg[off / 4] = val;
@@ -1137,12 +1149,6 @@
 +            unsigned b, a, r, v;
 +            if (sscanf(e, "%u:%x:%x=%x", &b, &a, &r, &v) == 4 && b == (unsigned)s->bus && a < 128 && r < 256) {
 +                s->mem[a][r] = v; s->ro[a][r] = 1;
-+            }
-+        }
-+        for (const char *e = getenv("OMAP5_I2C_PLUGIN"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
-+            unsigned b, a;
-+            if (sscanf(e, "%u:%x", &b, &a) == 2 && b == (unsigned)s->bus && a < 128) {
-+                s->plugin[a] = true;
 +            }
 +        }
 +        s->buf = g_malloc(0xffff);

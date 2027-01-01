@@ -68,7 +68,7 @@ class Chips(unittest.TestCase):
         chips = i2c.load({'gyro': {'z': -12.5}, 'accelerometer': {'x': '0.5'}}); gyro, acc = chips[2, 0x68], chips[5, 0x53]
         def read(chip, reg, n): chip.write(bytes([reg])); return struct.unpack(f'<{n}h', chip.read(2 * n))
         self.assertEqual(read(gyro, 0xa8, 3), (0, 0, -1429)); self.assertEqual(read(acc, 0x32, 3), (172, 0, 0))
-        gyro.set('x', '250'); gyro.set('temperature', '-3'); self.assertEqual(read(gyro, 0xa8, 3), (28571, 0, -1429))
+        gyro.set('x', '245'); gyro.set('temperature', '-3'); self.assertEqual(read(gyro, 0xa8, 3), (28000, 0, -1429))
         gyro.write(b'\xa6'); self.assertEqual(gyro.read(2), b'\xfd\x0f')
         acc.set('z', -3); self.assertEqual(read(acc, 0x36, 1), (-1034,))
         gyro.set('fail', 'on')
@@ -101,6 +101,8 @@ class Chips(unittest.TestCase):
         with open(path, 'w') as f: f.write('from i2c import Chip\nclass CHIP(Chip): bus, addr = 3, 0x22\n')
         conf = {'unittest_only': {}}; self.assertEqual(i2c.claims(i2c.load(conf)), '3:22')
         self.assertIs(type(i2c.load(conf)[3, 0x22]), type(i2c.load(conf)[3, 0x22]))
+        with open(path, 'w') as f: f.write('from i2c import Chip\nclass CHIP(Chip): bus, addr = 3, 0x23\n')
+        os.utime(path, (1, 1)); self.assertEqual(i2c.claims(i2c.load(conf)), '3:23')     # changed
         with self.assertRaises(ImportError): i2c.load({'no_such_chip': {}})
 
     def test_faulty_chip(self):
@@ -166,7 +168,7 @@ class Adapters(unittest.TestCase):
 
     def test_load(self):
         chips = i2c.load(self.conf); self.assertEqual(i2c.claims(chips), '4:10,5:53')
-        self.assertIs(chips[4, 0x10].adapter, chips[5, 0x53].adapter); self.assertEqual(self.usb.log, [])   # not opened yet
+        self.assertIs(chips[4, 0x10].port, chips[5, 0x53].port); self.assertEqual(self.usb.log, [])   # not opened yet
         for bad in ({'adapter': 'no'}, {'adapter': 'ch341', 'speed': 7}):
             with self.assertRaises(ValueError): i2c.load({'passthrough': {'bus': 1, 'addr': 1, **bad}})
 
@@ -230,13 +232,14 @@ class Board(unittest.TestCase):
         self.host = i2c.Host(self.chips); self.server = hostipc.listen('i2c'); self.connected = threading.Event()
         def serve():
             try:
-                while True: conn, _ = self.server.accept(); self.connected.set(); self.host.serve(conn)
+                while True:                                                     # a thread each: one that was cut off can hang on Windows
+                    conn, _ = self.server.accept(); threading.Thread(target=self.host.serve, args=(conn,), daemon=True).start(); self.connected.set()
             except OSError: pass
         threading.Thread(target=serve, daemon=True).start()
         self.qemu = subprocess.Popen([QEMU, '-M', 'omap5-uevm', '-m', '64', '-accel', 'qtest', '-display', 'none', '-nic', 'none',
                                       '-monitor', 'none', '-serial', 'null', '-audiodev', 'none,id=snd0', '-qtest', 'stdio',
                                       '-chardev', f'socket,id=i2c,{hostipc.qemu_addr("i2c")},reconnect-ms=1000'],
-                                     env=dict(os.environ, OMAP5_I2C_PLUGIN=i2c.claims(self.chips), OMAP5_I2C_PRESET='4:20:10=05'),
+                                     env=dict(os.environ, OMAP5_I2C_PRESET='4:20:10=05'),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.assertTrue(self.connected.wait(20)); self.cmd('clock_step 1000'); time.sleep(0.1)
 
@@ -300,6 +303,22 @@ class Board(unittest.TestCase):
         for (bus, addr), first, n in ((2, 0x68), 0xa6, 8), ((2, 0x68), 0x0f, 1), ((5, 0x53), 0x32, 6), ((5, 0x53), 0, 1), ((5, 0x53), 0x30, 1):
             chip = python[bus, addr]; chip.write(bytes([first])); self.assertEqual(self.reg(bus, addr, first, n), chip.read(n))
 
+    def test_on_and_off_while_running(self):
+        path = os.path.join(self.dir, 'i2c.json'); control = i2c.Control(self.host, self.dir, watch=True)
+        def conf(d):
+            with open(path, 'w') as f: json.dump(d, f)
+            os.utime(path, (conf.n, conf.n)); conf.n += 1; control.step(); time.sleep(0.1)
+        conf.n = 1
+        with patch.object(i2c, 'FILE', path), contextlib.redirect_stdout(io.StringIO()) as out:
+            conf({'gyro': {'x': 12.5}}); self.assertEqual(self.reg(2, 0x68, 0xa8, 2), b'\x95\x05')
+            self.assertEqual(self.reg(4, 0x10, 0x31, 1), b'\0')                  # given back
+            gyro = self.host.chips[2, 0x68]; gyro.set('x', 0)
+            conf({'gyro': {'x': 5}, 'pmic': {'reset_status': 2}})                # a saved value is for the next start
+            self.assertIs(self.host.chips[2, 0x68], gyro); self.assertEqual(self.reg(2, 0x68, 0xa8, 2), b'\0\0')
+            self.assertEqual(self.reg(1, 0x48, 0xb1, 1), b'\x02')
+            conf({'no_such_chip': {}}); self.assertIn('stay as they were', out.getvalue()); self.assertEqual(len(self.host.chips), 2)
+            gyro.set('x', 12.5); conf({'gyro': {'enabled': False}}); self.assertEqual(self.reg(2, 0x68, 0xa8, 2), b'\0\0'); self.assertEqual(self.host.chips, {})
+
     def test_gpio(self):
         datain = 0x48051000 + 0x138                                             # GPIO7
         before = int(self.cmd(f'readl {datain:#x}')[1], 16)
@@ -319,12 +338,15 @@ class Board(unittest.TestCase):
         self.put(5, SYSC, 2); self.assertEqual(self.reg(5, 0x53, 0x00, 1), b'\xe5')
 
     def test_python_gone(self):
-        self.host.conn.shutdown(socket.SHUT_RDWR); self.connected.clear(); time.sleep(0.2)
-        self.assertIsNone(self.xfer(5, 0x53, 1, b'\0')); self.assertEqual(self.reg(2, 0x68, 0x0f, 1), b'\xd3')
+        self.connected.clear(); self.host.conn.shutdown(socket.SHUT_WR); time.sleep(0.2)
+        self.chips[5, 0x53].set('y', 1); self.assertEqual(self.reg(5, 0x53, 0x34, 2), b'\0\0')    # the built-in one answers
         for _ in range(50):                                                     # QEMU connects again
             self.cmd('clock_step 100000000')
             if self.connected.wait(0.1): break
-        self.assertEqual(self.reg(5, 0x53, 0x00, 1), b'\xe5')
+        for _ in range(50):                                                     # and learns which chips are in Python
+            if self.reg(5, 0x53, 0x34, 2) != b'\0\0': break
+            time.sleep(0.1)
+        self.assertEqual(self.reg(5, 0x53, 0x34, 2), b'\x59\x01')
 
 
 if __name__ == '__main__': unittest.main()

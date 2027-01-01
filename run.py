@@ -8,7 +8,7 @@ import argparse, os, struct, subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-import features, hostipc, i2c, ports
+import features, hostipc, ports
 FEAT = features.load()
 IMAGE = 0x80100000
 # Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
@@ -123,10 +123,6 @@ env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBI
            # @0x20: reg 0x10 Status 1 = IN_LOCK | FSC_LOCK, reg 0x13 Status 3 = 0x60; SS_RVC (RVC_Camera_IsVideoLocked) wants
            # these, otherwise the HMI says the camera is unavailable.
            OMAP5_I2C_PRESET=os.environ.get('OMAP5_I2C_PRESET', '3:15:0c=05,4:20:10=05,4:20:13=60'))
-try: i2c_chips = i2c.claims(i2c.load())
-except Exception as e: i2c_chips = ''; print(f'[run] config/i2c.json: {e}: the built-in chips are used', flush=True)
-if i2c_chips: env['OMAP5_I2C_PLUGIN'] = i2c_chips           # chips in Python (i2c.py)
-else: (out / 'i2c_state.json').unlink(missing_ok=True)      # from an earlier start, for the I2C page
 if not FEAT['wifi']: env.pop('OMAP5_WLSOCK')                # no chip model: the board then answers without looking for it
 if a.trace: env['OMAP5_TRACE'] = '1'
 if (out / 'camera.uyvy').exists(): env.setdefault('OMAP5_CAMERA', str(out / 'camera.uyvy'))
@@ -183,7 +179,8 @@ cmd = [a.qemu, '-M', 'omap5-uevm', '-m', a.mem, '-smp', a.smp, *accel,
        '-chardev', f'socket,id=vmcu,{hostipc.qemu_addr("vmcu")},server=on,wait=off,logfile={logs/"uart1.log"}', '-serial', 'chardev:vmcu', '-chardev', f'socket,id=s4,{shell2},server=on,wait=off,logfile={logs/"shell2.log"}', '-serial', 'chardev:s4',
        # UART5: the Bluetooth chip (bluetooth.py)
        *(['-chardev', f'socket,id=bt,{hostipc.qemu_addr("bt")},server=on,wait=off', '-serial', 'chardev:bt'] if FEAT['bluetooth'] else []),
-       *(['-chardev', f'socket,id=i2c,{hostipc.qemu_addr("i2c")},reconnect-ms=1000'] if i2c_chips else []),
+       # chips in Python (i2c.py)
+       '-chardev', f'socket,id=i2c,{hostipc.qemu_addr("i2c")},reconnect-ms=1000',
        # file pipe of the board model (web file manager, /proc/boot/synemu-files in the unit)
        '-chardev', f'socket,id=files,{hostipc.qemu_addr("files")},server=on,wait=off',
        # gamepad the Unit page drives from the keyboard (web/server.py moves it out of the one USB port for the stick)

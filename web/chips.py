@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The I2C page: which chips of i2c_chips/ are on, and their values (i2c.py)."""
-import json, os, sys, threading
+import json, os, sys, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path: sys.path.insert(0, ROOT)
 import hostipc, i2c
@@ -9,10 +9,17 @@ LOCK = threading.Lock()                          # one change of config/i2c.json
 
 
 def running():
-    """{chip: {value: now}} as i2c.py last wrote it"""
+    """{chip: {value: now}} as i2c.py last wrote it; {} if it has ended"""
+    if silent(): return {}
     try:
         with open(os.path.join(hostipc.OUT, 'i2c_state.json')) as f: return json.load(f)
     except (OSError, ValueError): return {}
+
+
+def silent():
+    """i2c.py renews the date of its file every second while it runs"""
+    try: return time.time() - os.path.getmtime(os.path.join(hostipc.OUT, 'i2c_state.json')) > 5
+    except OSError: return False
 
 
 def names(conf):
@@ -26,7 +33,7 @@ def describe(name, value, options, now):
     kind = 'switch' if isinstance(value.default, bool) else 'whole' if isinstance(value.default, int) else 'number'
     return {'name': name, 'label': value.label or name, 'kind': kind, 'low': value.low, 'high': value.high, 'unit': value.unit,
             'default': value.default, 'start': value.parse(options[name]) if name in options else value.default,
-            'now': (now or {}).get(name), 'read_only': value.read_only, 'at_start': value.at_start}
+            'now': (now or {}).get(name), 'read_only': value.read_only, 'at_start': value.at_start, 'choices': list(value.choices.items())}
 
 
 def chip(name, options, now):
@@ -45,11 +52,13 @@ def chip(name, options, now):
 
 def state(unit_on):
     try: conf = i2c.saved()
-    except (OSError, ValueError) as e: return {'chips': [], 'unit_on': unit_on, 'restart_needed': False, 'error': f'config/i2c.json: {e}'}
+    except (OSError, ValueError) as e: return {'chips': [], 'unit_on': unit_on, 'restart_needed': False, 'stopped': False, 'error': f'config/i2c.json: {e}'}
     now = running() if unit_on else {}; on = i2c.config(conf)
-    chips = [{**chip(name, conf.get(name, {}), now.get(name)), 'on': name in on} for name in names(conf)]
-    changed = set(now) != set(on) or any(v['at_start'] and c['running'] and v['now'] != v['start'] for c in chips for v in c['values'])
-    return {'chips': chips, 'unit_on': unit_on, 'restart_needed': unit_on and changed, 'error': ''}
+    chips = [{**chip(name, conf.get(name, {}), now.get(name)), 'on': name in on}
+             for name in names(conf) if name != 'passthrough' or name in conf]    # the base class of real chips
+    changed = any(v['at_start'] and c['running'] and v['now'] != v['start'] for c in chips for v in c['values'])
+    return {'chips': chips, 'unit_on': unit_on, 'restart_needed': unit_on and changed,
+            'stopped': unit_on and bool(on) and silent(), 'error': ''}
 
 
 def parsed(cls, wanted):

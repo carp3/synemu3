@@ -10,7 +10,7 @@ On macOS/Linux start.sh / stop.sh / web.sh do the same with shell tools."""
 import json, os, signal, subprocess, sys, time, webbrowser
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-import features, firstboot, hostipc, i2c
+import features, firstboot, hostipc
 OUT = os.path.join(ROOT, 'out')
 PIDS = os.path.join(OUT, 'pids.json')
 PY = sys.executable
@@ -143,7 +143,7 @@ def start(vmcu_args):
     if features.load()['wifi']:
         spawn('wilink', [PY, '-u', os.path.join(ROOT, 'wilink.py')] + (['--trace'] if os.environ.get('WILINK_TRACE') else []))
     if features.load()['bluetooth']: spawn('bluetooth', [PY, '-u', os.path.join(ROOT, 'bluetooth.py')])
-    if os.path.exists(i2c.FILE): spawn('i2c', [PY, '-u', os.path.join(ROOT, 'i2c.py')])
+    spawn('i2c', [PY, '-u', os.path.join(ROOT, 'i2c.py')])
     time.sleep(2)
     spawn('qemu', [PY, '-I', os.path.join(ROOT, 'run.py')], log=os.path.join(OUT, 'qemu.out'))
     time.sleep(1)

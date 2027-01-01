@@ -13,7 +13,7 @@ mkdir -p out/logs
 if python3 -I features.py get wifi; then (python3 -u "$HERE/wilink.py" ${WILINK_TRACE:+--trace} > out/logs/wilink.log 2>&1 &); fi
 # SYNEMU_BT=own: you run bluetooth.py yourself, as root with --adapter N
 if [[ $SYNEMU_BT != own ]] && python3 -I features.py get bluetooth; then (python3 -u "$HERE/bluetooth.py" > out/logs/bluetooth.log 2>&1 &); fi
-if python3 i2c.py claims > /dev/null; then (python3 -u "$HERE/i2c.py" > out/logs/i2c.log 2>&1 &); fi; sleep 2
+(python3 -u "$HERE/i2c.py" > out/logs/i2c.log 2>&1 &); sleep 2
 (python3 -I "$HERE/run.py" > out/qemu.out 2>&1 &); sleep 1
 (python3 -u "$HERE/vmcu.py" "$@" > out/logs/vmcu.log 2>&1 &)
 echo started

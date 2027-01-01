@@ -750,7 +750,9 @@ described above.
   `OMAP5_I2C_TRACE=1` logs every transfer. QNX `/dev/i2cN` is bus N+1 in the model. `OMAP5_I2C_NACK` makes an
   address absent.
 - **An I²C chip with behaviour of its own:** write it in Python as `i2c_chips/<name>.py` (`i2c.py`: `RegisterChip` for
-  8-bit registers, `Chip` for raw transfers) and list it in `config/i2c.json`. No QEMU rebuild; restart the unit.
+  8-bit registers, `Chip` for raw transfers) and list it in `config/i2c.json`. No QEMU rebuild and no restart:
+  `i2c.py` always runs with the unit, watches that file and `i2c_chips/*.local.py`, and tells QEMU which addresses it takes over
+  (message `C`). When it ends, the built-in register files answer again.
   `i2c_chips/<name>.local.py` is ignored by git and comes before `<name>.py`. The
   board model keeps the bus busy until the answer comes and the CPUs run on, unlike Wi-Fi. A chip that takes more than
   100 ms must raise `Nack` meanwhile: the unit's driver resets the bus after 1 s (150 ms for 0x11 on `/dev/i2c3`).
@@ -760,15 +762,16 @@ described above.
   `i2c.py set gyro z 12.5`, or a line `gyro z 12.5` in `out/i2c_set`. Current values: `out/i2c_state.json`. Everything that
   sets values goes through `Value.parse()`, which checks type and range.
 - **I2C page** (`web/i2c.html`, `web/chips.py`, `/api/i2c`): built from `title`, `about` and `values` of each chip class, so a
-  new chip needs no change there. Options that are no values are never sent to the browser. Off is `"enabled": false` in
+  new chip needs no change there. Options that are no values are never sent to the browser.
+  Templates for new chips: `i2c_chips/examples/`.
+  `i2c.py` renews the date of `out/i2c_state.json` every second; older than 5 s, the page says the program has ended. Off is `"enabled": false` in
   `config/i2c.json`. A value that SYNC reads only at its start has `at_start=True`: the page saves it instead of setting it.
 - **Navigation sensors** (`i2c_chips/gyro.py`, `i2c_chips/accelerometer.py`): scales are those `NAV_Manager` uses (0.00875
-  deg/s and 2.9 mg per count, so 1 g is 345). Both chips stand upright: `drlibinit` gives the dead reckoning library a matrix for each,
-  with yaw = -x of the gyro, and forward = -z, vertical = -x of the accelerometer. `NAV_MiniApp` reads both for some seconds at
-  every start, also without navigation; `NAV_Manager` reads them after that. Open: whether positive yaw is left or right, and
+  deg/s and 2.9 mg per count, so 1 g is 345). The gyro is an ST A3G4250D. Both chips stand upright: `drlibinit` gives the dead reckoning library a matrix for each,
+  with yaw = -x of the gyro, and forward = -z, vertical = -x of the accelerometer. Both are read all the time (about 660 transfers per second in all), also without maps. Open: whether positive yaw is left or right, and
   whether our AsBuilt uses this gyro or the one on CAN (`VS_CAL_SVC_IF_INTERNAL_GYRO`). SYNC's Gyro/Accelerometer debug page shows the raw values.
 - **The power chip** (`i2c_chips/pmic.py`, bus 1, 0x48) is a stub: the CPU voltage (0x23, `dvfsmgr`) and the switch-off
-  reason (0xB1, `RCN_ResetCause`; 0 is no fault). Without it the register file answers, and the voltage starts at 0.
+  reason (0xB1, `RCN_ResetCause`; 0 is no fault). At its start SYNC also reads 0x2B and 0x37 and writes 0x50/51, 0x56/57, 0xA0. Without it the register file answers, and the voltage starts at 0.
 - **A real I²C chip:** `i2c_chips/passthrough.py` forwards an address to an adapter in `i2c_adapters.py`. Another USB
   bridge is one more class there (`write`, `read`, `stop`; interface at the top of the file). `i2c_adapters.py ch341` scans.
 - **A GPIO line:** `OMAP5_GPIO_PRESET="bank:bit=level"` at start, `omap5_gpio_set()` at run time (the door pin is

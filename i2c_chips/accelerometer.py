@@ -9,7 +9,7 @@ G = 0.0029                                       # per count
 
 class Accelerometer(RegisterChip):
     title = 'Accelerometer'
-    about = 'The force on each axis, for the navigation. At rest x shows 1 g: the chip stands upright.'
+    about = 'ADXL312 type. The force on each axis, for the navigation. At rest x shows 1 g: the chip stands upright.'
     bus, addr = 5, 0x53
     regs = {0x00: 0xe5,                          # DEVID
             0x30: 0x80}                          # INT_SOURCE: DATA_READY

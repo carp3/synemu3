@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A real chip, wired to an I2C adapter of this computer (i2c_adapters.py):
+"""A real chip, wired to an I2C adapter of this computer (i2c_adapters.py). examples/real_chip.py is a template.
+
+A subclass says which chip; config/i2c.json can do the same without a file, and overrides the class:
 
   {"passthrough": {"adapter": "ch341", "bus": 4, "addr": "0x10"}}
 
@@ -14,12 +16,18 @@ from i2c import Chip, Nack
 class Passthrough(Chip):
     title = 'Real chip'
     about = 'A chip on an I2C adapter of this computer.'
+    adapter = 'ch341'
+    adapter_options = {}
+    device_addr = None
 
-    def __init__(self, adapter, bus, addr, device_addr=None, **options):
+    def __init__(self, adapter=None, bus=None, addr=None, device_addr=None, **options):
         super().__init__()
-        self.bus, self.addr = bus, int(str(addr), 0)
-        self.device = self.addr if device_addr is None else int(str(device_addr), 0)
-        self.adapter = i2c_adapters.adapter(adapter, **options); self.retry_at = 0
+        if bus is not None: self.bus = bus
+        if addr is not None: self.addr = int(str(addr), 0)
+        if self.bus is None or self.addr is None: raise ValueError('a real chip needs "bus" and "addr"')
+        own = self.device_addr if device_addr is None else device_addr
+        self.device = self.addr if own is None else int(str(own), 0)
+        self.port = i2c_adapters.adapter(adapter or self.adapter, **{**self.adapter_options, **options}); self.retry_at = 0
 
     def call(self, f, *args):
         if time.monotonic() < self.retry_at: raise Nack
@@ -28,9 +36,9 @@ class Passthrough(Chip):
             print('passthrough:', e, flush=True); self.retry_at = time.monotonic() + 1
             raise Nack from None
 
-    def write(self, data): self.call(self.adapter.write, self.device, data)
-    def read(self, n): return self.call(self.adapter.read, self.device, n)
-    def stop(self): self.call(self.adapter.stop)
+    def write(self, data): self.call(self.port.write, self.device, data)
+    def read(self, n): return self.call(self.port.read, self.device, n)
+    def stop(self): self.call(self.port.stop)
 
 
 CHIP = Passthrough
