@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The navigation's gyro (ST L3G type, /dev/i2c1 0x68). NAV_Manager writes 0x9f to 0x20, waits for bit 3 of STATUS (0x27) and reads
+0x26 to 0x2d with the auto-increment flag (0xa6), about every 7 ms. Which axis is the car's yaw, and its sign, is not known.
+SYNC can also take the gyro from CAN, depending on the car's configuration."""
+from i2c import RegisterChip, Value
+
+DEGREES = 0.00875                                # per second and count
+
+
+class Gyro(RegisterChip):
+    bus, addr = 2, 0x68
+    pointer_mask = 0x7f
+    regs = {0x0f: 0xd3,                          # WHO_AM_I
+            0x27: 0x0f}                          # STATUS: new data on all axes
+    values = {'x': Value(0.0, -250, 250, 'deg/s'), 'y': Value(0.0, -250, 250, 'deg/s'), 'z': Value(0.0, -250, 250, 'deg/s'),
+              'temperature': Value(0, -128, 127, 'raw'), 'fail': Value(False)}
+
+    def changed(self):
+        self.mem[0x26] = self.now['temperature'] & 0xff
+        for reg, axis in (0x28, 'x'), (0x2a, 'y'), (0x2c, 'z'): self.put16(reg, round(self.now[axis] / DEGREES))
+
+
+CHIP = Gyro

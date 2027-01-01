@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,1051 @@
+@@ -0,0 +1,1192 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -844,10 +844,15 @@
 +    f->ptr = memory_region_get_ram_ptr(&f->buf);
 +}
 +
++void omap5_gpio_set(int bank, int bit, int level);
++
 +/* synemu3: minimal OMAP4/5 I2C controller (master mode). Every slave ACKs (unless listed in
 + * OMAP5_I2C_NACK="bus:addr,..."); each slave is a 256-byte register file: a write sets the
 + * register pointer from its first byte and stores the rest, a read returns bytes from the pointer.
-+ * OMAP5_I2C_TRACE=1 logs transfers to stderr. */
++ * OMAP5_I2C_TRACE=1 logs transfers to stderr.
++ *
++ * Slaves listed in OMAP5_I2C_PLUGIN="bus:addr,..." are chips in i2c.py, behind the chardev "i2c" (protocol there).
++ * The bus stays busy until the answer arrives; the CPUs run on. */
 +enum { I2C_RAW = 0x24, I2C_STATUS = 0x28, I2C_IE_SET = 0x2c, I2C_IE_CLR = 0x30, I2C_IE_LEG = 0x84,
 +       I2C_STAT_LEG = 0x88, I2C_SYSS = 0x90, I2C_CNT = 0x98, I2C_DATA = 0x9c, I2C_CON = 0xa4,
 +       I2C_SA = 0xac, I2C_BUFSTAT = 0xc0, I2C_SYSC = 0x10 };
@@ -866,7 +871,26 @@
 +    uint8_t ptrmask[128];                       /* register pointer bits (0x7f: bit 7 = auto-increment flag) */
 +    uint8_t mem[128][256], ro[128][256];        /* ro: preset registers (chip status), bus writes ignored */
 +    bool trace;
++    bool plugin[128];
++    bool waiting;                               /* for the answer of a plugin chip */
++    uint16_t seq;                               /* of the last request; other answers are late */
++    uint8_t *buf;                               /* data of a plugin transfer */
++    QEMUTimer *timeout;
 +} OmapI2C;
++
++/* The driver gives up after 1 s + 50 us per byte, but after 150 ms for slave 0x11 on I2C4, and resets the bus. */
++#define I2C_PLUGIN_TIMEOUT_NS (100 * SCALE_MS)
++#define I2C_PLUGIN_HEAD 8
++enum { I2C_MSG_WRITE = 'W', I2C_MSG_READ = 'R', I2C_MSG_ACK = 'A', I2C_MSG_NACK = 'N', I2C_MSG_GPIO = 'G' };
++
++static struct {
++    CharFrontend chr;
++    bool open;
++    bool hung;                                  /* no answer in time: NACK at once until something arrives */
++    OmapI2C *bus[6];
++    uint8_t msg[I2C_PLUGIN_HEAD + 0xffff];
++    uint32_t len;
++} i2c_plugin;
 +
 +static bool i2c_nack(OmapI2C *s, int addr)
 +{
@@ -884,7 +908,7 @@
 +
 +static void i2c_update(OmapI2C *s)
 +{
-+    if (s->active && !s->nacked) {
++    if (s->active && !s->nacked && !s->waiting) {
 +        if (s->left) {
 +            s->raw |= s->rx ? IS_RRDY : IS_XRDY;
 +        } else {
@@ -898,6 +922,108 @@
 +        s->raw &= ~IS_BB;
 +    }
 +    qemu_set_irq(s->irq, (s->raw & s->ie) != 0);
++}
++
++static void i2c_plugin_done(OmapI2C *s, bool ack)
++{
++    s->waiting = false;
++    timer_del(s->timeout);
++    if (!ack) {
++        s->nacked = true;
++        s->raw |= IS_NACK;
++        s->active = false;
++    }
++    if (s->trace) fprintf(stderr, "[i2c%d] plugin %s\n", s->bus, ack ? "ack" : "NACK");
++    i2c_update(s);
++}
++
++/* A read is sent when it starts, a write when its last byte is there. */
++static void i2c_plugin_send(OmapI2C *s)
++{
++    uint32_t n = s->rx ? s->left : s->done;
++    uint8_t head[I2C_PLUGIN_HEAD] = { s->rx ? I2C_MSG_READ : I2C_MSG_WRITE, s->bus, s->reg[I2C_SA / 4] & 0x7f,
++                                      (s->reg[I2C_CON / 4] >> 1) & 1 };      /* STP */
++    if (!i2c_plugin.open || i2c_plugin.hung) {
++        i2c_plugin_done(s, false);
++        return;
++    }
++    stw_le_p(head + 4, ++s->seq);
++    stw_le_p(head + 6, n);
++    s->waiting = true;
++    s->raw &= ~(IS_RRDY | IS_XRDY | IS_RDR | IS_XDR);
++    timer_mod(s->timeout, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + I2C_PLUGIN_TIMEOUT_NS);
++    qemu_chr_fe_write_all(&i2c_plugin.chr, head, sizeof head);
++    if (!s->rx && n) {
++        qemu_chr_fe_write_all(&i2c_plugin.chr, s->buf, n);
++    }
++}
++
++static void i2c_plugin_timeout(void *opaque)
++{
++    OmapI2C *s = opaque;
++    i2c_plugin.hung = true;
++    fprintf(stderr, "[i2c%d] no answer from i2c.py for %02x\n", s->bus, s->reg[I2C_SA / 4] & 0x7f);
++    i2c_plugin_done(s, false);
++}
++
++static void i2c_plugin_message(const uint8_t *m, uint32_t n)
++{
++    OmapI2C *s = m[1] < ARRAY_SIZE(i2c_plugin.bus) ? i2c_plugin.bus[m[1]] : NULL;
++
++    if (m[0] == I2C_MSG_GPIO) {
++        omap5_gpio_set(m[1], m[2], m[3]);
++    } else if (s && s->waiting && lduw_le_p(m + 4) == s->seq) {
++        if (s->rx) {
++            memset(s->buf, 0xff, s->left);
++            memcpy(s->buf, m + I2C_PLUGIN_HEAD, MIN(n, s->left));
++        }
++        i2c_plugin_done(s, m[0] == I2C_MSG_ACK);
++    }
++}
++
++static int i2c_plugin_can_receive(void *opaque)
++{
++    return sizeof i2c_plugin.msg - i2c_plugin.len;
++}
++
++static void i2c_plugin_receive(void *opaque, const uint8_t *buf, int size)
++{
++    uint32_t n;
++
++    i2c_plugin.hung = false;
++    memcpy(i2c_plugin.msg + i2c_plugin.len, buf, size);
++    i2c_plugin.len += size;
++    while (i2c_plugin.len >= I2C_PLUGIN_HEAD
++           && i2c_plugin.len >= (n = I2C_PLUGIN_HEAD + lduw_le_p(i2c_plugin.msg + 6))) {
++        i2c_plugin_message(i2c_plugin.msg, n - I2C_PLUGIN_HEAD);
++        i2c_plugin.len -= n;
++        memmove(i2c_plugin.msg, i2c_plugin.msg + n, i2c_plugin.len);
++    }
++}
++
++static void i2c_plugin_event(void *opaque, QEMUChrEvent ev)
++{
++    if (ev != CHR_EVENT_OPENED && ev != CHR_EVENT_CLOSED) {
++        return;
++    }
++    i2c_plugin.open = ev == CHR_EVENT_OPENED;
++    i2c_plugin.hung = false;
++    i2c_plugin.len = 0;
++    for (int i = 0; i < ARRAY_SIZE(i2c_plugin.bus); i++) {
++        if (i2c_plugin.bus[i] && i2c_plugin.bus[i]->waiting) {
++            i2c_plugin_done(i2c_plugin.bus[i], false);
++        }
++    }
++}
++
++static void i2c_plugin_init(void)
++{
++    Chardev *c = qemu_chr_find("i2c");
++    if (c) {
++        qemu_chr_fe_init(&i2c_plugin.chr, c, &error_abort);
++        qemu_chr_fe_set_handlers(&i2c_plugin.chr, i2c_plugin_can_receive, i2c_plugin_receive, i2c_plugin_event, NULL,
++                                 NULL, NULL, true);
++    }
 +}
 +
 +static uint64_t i2c_read(void *opaque, hwaddr off, unsigned size)
@@ -915,8 +1041,8 @@
 +    case I2C_DATA: {
 +        int a = s->reg[I2C_SA / 4] & 0x7f;
 +        v = 0;
-+        if (s->active && s->rx && s->left) {
-+            v = s->mem[a][s->ptr[a]++];
++        if (s->active && s->rx && s->left && !s->waiting) {
++            v = s->plugin[a] ? s->buf[s->done] : s->mem[a][s->ptr[a]++];
 +            s->left--; s->done++;
 +            if (s->trace) fprintf(stderr, "[i2c%d] %02x rd %02x\n", s->bus, a, v);
 +            i2c_update(s);
@@ -938,14 +1064,16 @@
 +    case I2C_IE_LEG: s->ie = val; break;
 +    case I2C_IE_CLR: s->ie &= ~(uint32_t)val; break;
 +    case I2C_SYSC:
-+        if (val & 2) { s->raw = 0; s->ie = 0; s->active = false; memset(s->reg, 0, sizeof s->reg); }
++        if (val & 2) { s->raw = 0; s->ie = 0; s->active = s->waiting = false; timer_del(s->timeout); memset(s->reg, 0, sizeof s->reg); }
 +        s->reg[off / 4] = val & ~2u; break;
 +    case I2C_DATA: {
 +        int a = s->reg[I2C_SA / 4] & 0x7f;
 +        if (s->active && !s->rx && s->left) {
-+            if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else { if (!s->ro[a][s->ptr[a]]) s->mem[a][s->ptr[a]] = val; s->ptr[a]++; }
++            if (s->plugin[a]) s->buf[s->done] = val;
++            else if (s->done == 0) s->ptr[a] = val & s->ptrmask[a]; else { if (!s->ro[a][s->ptr[a]]) s->mem[a][s->ptr[a]] = val; s->ptr[a]++; }
 +            s->left--; s->done++;
 +            if (s->trace) fprintf(stderr, "[i2c%d] %02x wr %02x\n", s->bus, a, (unsigned)val & 0xff);
++            if (s->plugin[a] && !s->left) i2c_plugin_send(s);
 +        }
 +        break;
 +    }
@@ -957,6 +1085,8 @@
 +            s->left = s->reg[I2C_CNT / 4] & 0xffff;
 +            s->done = 0;
 +            s->active = true;
++            s->waiting = false;
++            timer_del(s->timeout);
 +            s->nacked = i2c_nack(s, a);
 +            s->raw |= IS_BB;
 +            if (s->nacked) {
@@ -965,6 +1095,7 @@
 +            }
 +            if (s->trace) fprintf(stderr, "[i2c%d] start %02x %s cnt %u%s\n", s->bus, a,
 +                                  s->rx ? "read" : "write", s->left, s->nacked ? " NACK" : "");
++            if (s->plugin[a] && !s->nacked && (s->rx || !s->left)) i2c_plugin_send(s);
 +        }
 +        break;
 +    default: s->reg[off / 4] = val;
@@ -994,12 +1125,12 @@
 +         * QNX numbers the controllers from 0: /dev/i2cN = I2C(N+1) = bus N+1 here.
 +         * /dev/i2c1 0x68: ST L3G-type gyro. NAV polls STATUS (0x27) for ZYXDA (bit 3), then burst-reads 0x26..0x2d
 +         *                 with the auto-increment flag (0xa6). Rates read as 0 dps; WHO_AM_I (0x0f) = 0xd3.
-+         * /dev/i2c4 0x53: ADXL345-type accelerometer, reads 0x32..0x37; Z = 256 LSB = 1 g (full resolution). */
++         * /dev/i2c4 0x53: ADXL312-type accelerometer, reads 0x32..0x37; Z = 345 LSB = 1 g (2.9 mg/LSB). */
 +        if (s->bus == 2) {
 +            s->ptrmask[0x68] = 0x7f; s->mem[0x68][0x0f] = 0xd3; s->mem[0x68][0x27] = 0x0f;
 +        }
 +        if (s->bus == 5) {
-+            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x37] = 0x01;
++            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x36] = 0x59; s->mem[0x53][0x37] = 0x01;
 +        }
 +        /* OMAP5_I2C_PRESET="bus:addr:reg=val,...": fixed slave register contents (hex; status, so bus writes are ignored) */
 +        for (const char *e = getenv("OMAP5_I2C_PRESET"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
@@ -1008,9 +1139,19 @@
 +                s->mem[a][r] = v; s->ro[a][r] = 1;
 +            }
 +        }
++        for (const char *e = getenv("OMAP5_I2C_PLUGIN"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {
++            unsigned b, a;
++            if (sscanf(e, "%u:%x", &b, &a) == 2 && b == (unsigned)s->bus && a < 128) {
++                s->plugin[a] = true;
++            }
++        }
++        s->buf = g_malloc(0xffff);
++        s->timeout = timer_new_ns(QEMU_CLOCK_VIRTUAL, i2c_plugin_timeout, s);
++        i2c_plugin.bus[s->bus] = s;
 +        memory_region_init_io(&s->mmio, NULL, &i2c_ops, s, "omap5.i2c", 0x100);
 +        memory_region_add_subregion(sysmem, bus[i].base, &s->mmio);
 +    }
++    i2c_plugin_init();
 +}
 +
 +
