@@ -126,6 +126,7 @@ env = dict(os.environ, OMAP5_SETBITS=','.join(f'{k:#x}={v:#x}' for k, v in SETBI
 try: i2c_chips = i2c.claims(i2c.load())
 except Exception as e: i2c_chips = ''; print(f'[run] config/i2c.json: {e}: the built-in chips are used', flush=True)
 if i2c_chips: env['OMAP5_I2C_PLUGIN'] = i2c_chips           # chips in Python (i2c.py)
+else: (out / 'i2c_state.json').unlink(missing_ok=True)      # from an earlier start, for the I2C page
 if not FEAT['wifi']: env.pop('OMAP5_WLSOCK')                # no chip model: the board then answers without looking for it
 if a.trace: env['OMAP5_TRACE'] = '1'
 if (out / 'camera.uyvy').exists(): env.setdefault('OMAP5_CAMERA', str(out / 'camera.uyvy'))

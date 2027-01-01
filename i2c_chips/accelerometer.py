@@ -7,10 +7,12 @@ G = 0.0029                                       # per count
 
 
 class Accelerometer(RegisterChip):
+    title = 'Accelerometer'
+    about = 'The force on each axis, for the navigation. At rest one axis shows 1 g.'
     bus, addr = 5, 0x53
     regs = {0x00: 0xe5,                          # DEVID
             0x30: 0x80}                          # INT_SOURCE: DATA_READY
-    values = {'x': Value(0.0, -3, 3, 'g'), 'y': Value(0.0, -3, 3, 'g'), 'z': Value(1.0, -3, 3, 'g'), 'fail': Value(False)}
+    values = {'x': Value(0.0, -3, 3, 'g'), 'y': Value(0.0, -3, 3, 'g'), 'z': Value(1.0, -3, 3, 'g'), 'fail': Value(False, label='does not answer')}
 
     def changed(self):
         for reg, axis in (0x32, 'x'), (0x34, 'y'), (0x36, 'z'): self.put16(reg, round(self.now[axis] / G))

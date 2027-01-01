@@ -15,7 +15,7 @@ its glinput.cmd file fallback).
 """
 import argparse, base64, json, mmap, os, posixpath, re, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import asbuilt
+import asbuilt, chips
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -687,6 +687,8 @@ def features_state():
     return {'set': features.load(), 'running': run, 'maps': features.has_maps(), 'windows': hostipc.WINDOWS,
             'screens': [[k, v['title']] for k, v in features.SCREENS.items()], 'restart_needed': run != features.load(), 'applying': APPLYING[0]}
 
+def i2c_state(): return {**chips.state(get_state()['vm']), 'applying': APPLYING[0]}
+
 def boot_unit():
     with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
     with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
@@ -990,6 +992,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(HERE, 'features.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/api/features':
             return self.send(200, json.dumps(features_state()).encode())
+        if u.path in ('/i2c', '/i2c.html'):
+            return self.send(200, open(os.path.join(HERE, 'i2c.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/i2c':
+            return self.send(200, json.dumps(i2c_state()).encode())
         if u.path in ('/asbuilt', '/asbuilt.html'):
             return self.send(200, open(os.path.join(HERE, 'asbuilt.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/radio', '/radio.html'):
@@ -1104,6 +1110,12 @@ class H(BaseHTTPRequestHandler):
             try: features.save(**ch)
             except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
             return self.send(200, json.dumps(features_state()).encode())
+        if u.path == '/api/i2c':                          # see chips.change()
+            if not self.same_site(): return self.send(403, b'{"error":"Open the I2C page on this computer."}')
+            try: chips.change(req)
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
+            return self.send(200, b'{}')
         if u.path == '/api/disk/grow':                    # {"gib": 4|8|16}: a larger /fs/images for this unit
             try: disk_grow(int(req.get('gib') or 0))
             except ValueError as e: return self.send(409, json.dumps({'error': str(e)}).encode())

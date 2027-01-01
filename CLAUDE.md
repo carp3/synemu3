@@ -754,10 +754,14 @@ described above.
   `i2c_chips/<name>.local.py` is ignored by git and comes before `<name>.py`. The
   board model keeps the bus busy until the answer comes and the CPUs run on, unlike Wi-Fi. A chip that takes more than
   100 ms must raise `Nack` meanwhile: the unit's driver resets the bus after 1 s (150 ms for 0x11 on `/dev/i2c3`).
-  Tests without a unit: `python3 -m unittest tests.test_i2c` (they drive the controller through QEMU's `qtest` mode).
+  Tests without a unit: `python3 -m unittest tests.test_i2c` (they drive the controller through QEMU's `qtest` mode); the page:
+  `tests.test_chips_page`.
 - **Values of a chip** (`values`, class `Value`) are its options in `config/i2c.json` and can change while the unit runs:
   `i2c.py set gyro z 12.5`, or a line `gyro z 12.5` in `out/i2c_set`. Current values: `out/i2c_state.json`. Everything that
   sets values goes through `Value.parse()`, which checks type and range.
+- **I2C page** (`web/i2c.html`, `web/chips.py`, `/api/i2c`): built from `title`, `about` and `values` of each chip class, so a
+  new chip needs no change there. Options that are no values are never sent to the browser. Off is `"enabled": false` in
+  `config/i2c.json`. A value that SYNC reads only at its start has `at_start=True`: the page saves it instead of setting it.
 - **Navigation sensors** (`i2c_chips/gyro.py`, `i2c_chips/accelerometer.py`): scales are those `NAV_Manager` uses (0.00875
   deg/s and 2.9 mg per count, so 1 g is 345). Open: which axis is yaw and its sign, and whether our AsBuilt uses this gyro
   or the one on CAN (`VS_CAL_SVC_IF_INTERNAL_GYRO`). SYNC's Gyro/Accelerometer debug page shows the raw values.

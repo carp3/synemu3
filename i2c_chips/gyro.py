@@ -8,12 +8,14 @@ DEGREES = 0.00875                                # per second and count
 
 
 class Gyro(RegisterChip):
+    title = 'Gyro'
+    about = 'How fast the car turns, for the navigation.'
     bus, addr = 2, 0x68
     pointer_mask = 0x7f
     regs = {0x0f: 0xd3,                          # WHO_AM_I
             0x27: 0x0f}                          # STATUS: new data on all axes
     values = {'x': Value(0.0, -250, 250, 'deg/s'), 'y': Value(0.0, -250, 250, 'deg/s'), 'z': Value(0.0, -250, 250, 'deg/s'),
-              'temperature': Value(0, -128, 127, 'raw'), 'fail': Value(False)}
+              'temperature': Value(0, -128, 127, 'raw'), 'fail': Value(False, label='does not answer')}
 
     def changed(self):
         self.mem[0x26] = self.now['temperature'] & 0xff

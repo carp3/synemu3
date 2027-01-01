@@ -16,7 +16,7 @@ those of the OMAP5: QNX /dev/i2cN is bus N+1.
   i2c.py set CHIP NAME VALUE    change one while the unit runs: i2c.py set gyro z 12.5
 
 "set" adds the line "CHIP NAME VALUE" to out/i2c_set; any program can do that. out/i2c_state.json has the current values.
-Starting values are options in config/i2c.json. Changes made with "set" last until the unit stops.
+Starting values are options in config/i2c.json; "enabled": false there switches a chip off. Changes made with "set" last until the unit stops.
 
 Messages, both ways: type, bus, address, flags (bytes), sequence, length (16-bit little-endian), data.
   'W' write, 'R' read (length = bytes wanted, no data); flags bit 0: a stop follows
@@ -38,9 +38,11 @@ class Nack(Exception):
 
 
 class Value:
-    """Something about a chip that can be set; its type is that of the default (bool, int or float)."""
-    def __init__(self, default, low=None, high=None, unit='', read_only=False):
-        self.default = default; self.low = low; self.high = high; self.unit = unit; self.read_only = read_only
+    """Something about a chip that can be set; its type is that of the default (bool, int or float).
+    at_start: SYNC reads it only when it starts, so a change needs a restart of the unit."""
+    def __init__(self, default, low=None, high=None, unit='', read_only=False, at_start=False, label=''):
+        self.default = default; self.low = low; self.high = high; self.unit = unit
+        self.read_only = read_only; self.at_start = at_start; self.label = label
 
     def parse(self, value):
         text = str(value).lower()
@@ -58,6 +60,7 @@ class Value:
 
 class Chip:
     """One slave. Subclasses set bus and addr and override write() and read()."""
+    title = about = ''                            # for the I2C page
     bus = addr = None
     host = None                                   # the Host that serves the chip
     values = {}                                   # {name: Value}: options of the chip that can also change while it runs
@@ -118,13 +121,20 @@ class RegisterChip(Chip):
         return bytes(out)
 
 
-def config():
+def saved():
+    """config/i2c.json, with the chips that are switched off ("enabled": false)"""
     try:
         with open(FILE) as f: d = json.load(f)
     except FileNotFoundError: return {}
     if not isinstance(d, dict) or not all(isinstance(v, dict) for v in d.values()):
         raise ValueError(f'{FILE}: expected {{"chip": {{options}}, ...}}')
     return d
+
+
+def config(conf=None):
+    """{chip: options} of the chips that are on"""
+    return {name: {k: v for k, v in options.items() if k != 'enabled'}
+            for name, options in (saved() if conf is None else conf).items() if options.get('enabled', True)}
 
 
 def module(name):
@@ -194,9 +204,9 @@ class Host:
 class Control:
     """Takes changes from out/i2c_set and writes the values to out/i2c_state.json."""
     def __init__(self, host, folder):
-        self.host = host; self.names = {chip.name: chip for chip in host.chips.values() if chip.values}
+        self.host = host; self.names = {chip.name: chip for chip in host.chips.values()}
         self.orders = os.path.join(folder, 'i2c_set'); self.file = os.path.join(folder, 'i2c_state.json'); self.saved = None
-        for path in (self.orders, self.orders + '.work'):   # from before this start
+        for path in (self.orders, self.orders + '.work', self.file):   # from before this start
             if os.path.exists(path): os.unlink(path)
 
     def take(self):
@@ -212,7 +222,7 @@ class Control:
     def order(self, line):
         try:
             name, value, text = line.split()
-            if name not in self.names: raise ValueError('no such chip with values')
+            if name not in self.names: raise ValueError('no such chip')
             with self.host.busy: self.names[name].set(value, text)
             print('set', line, flush=True)
         except ValueError as e: print(f'ignored "{line}": {e}', flush=True)

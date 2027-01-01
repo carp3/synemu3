@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · I2C</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 700px; margin: auto; padding: 24px 20px; }
+  p { color: var(--dim); }
+  code { background: var(--panel); border-radius: 4px; padding: 1px 5px; }
+  input { accent-color: var(--accent); }
+  input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+  input[type=number] { width: 84px; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+  button { font: inherit; border: 1px solid var(--accent); border-radius: 6px; padding: 5px 12px; color: #fff; background: var(--accent); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.alt { background: transparent; color: var(--accent); }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+  .chip { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin: 0 0 14px; padding: 12px 16px; }
+  .chip > label { display: grid; grid-template-columns: 20px 1fr auto; gap: 2px 12px; align-items: center; cursor: pointer; }
+  .chip small { color: var(--dim); }
+  .chip > label small.about { grid-column: 2 / 4; }
+  .values { margin: 12px 0 0 32px; display: grid; gap: 8px; }
+  .value { display: grid; grid-template-columns: 130px 1fr 84px 44px; gap: 12px; align-items: center; }
+  .value input[type=range] { width: 100%; min-width: 0; }
+  .value .wide { grid-column: 2 / 5; }
+  .buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  @media (max-width: 560px) { .values { margin-left: 0; } .value { grid-template-columns: 1fr 84px 44px; } .value > label, .value > .name { grid-column: 1 / 4; } .value .wide { grid-column: 1 / 4; } }
+  /* top bar, the same on every page */
+  #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; flex-wrap: wrap; }
+  #top nav a { color: #9aa0a6; text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: #e8eaed; background: #1f2226; }
+  #top nav a.on { color: #e8eaed; background: #1f2226; box-shadow: inset 0 -2px 0 #3b8eea; }
+  @media (max-width: 700px) { #top { height: auto; padding: 8px 12px; } #top nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/network">Network</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/i2c" class="on">I2C</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
+</header>
+<main>
+  <p>Chips on the unit's I2C buses that run in Python. Without them the unit has simpler built-in ones.
+    Switching a chip on or off takes effect when the unit restarts; values change at once.</p>
+  <div id="chips"></div>
+  <button id="apply" disabled>Restart the unit</button>
+  <p id="status" role="status"></p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const cards = {};                       // chip name -> { shape, edited, show }
+let problem = '';
+async function post(body, url = '/api/i2c') {
+  problem = '';
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'The change was not saved.');
+  } catch (e) { problem = e.message; }
+}
+const live = (chip, v) => chip.running && !v.at_start;
+const shown = (chip, v) => live(chip, v) || v.read_only ? v.now ?? v.default : v.start;
+
+function card(chip) {
+  const me = { edited: 0, queue: {}, timer: 0, fields: {} };
+  const box = el('section', { className: 'chip' });
+  const on = el('input', { type: 'checkbox' });
+  on.onchange = async () => { await post({ chip: chip.name, on: on.checked }); load(); };
+  box.append(el('label', {}, on, el('b', { textContent: chip.title }), el('small', { textContent: chip.where || '' }),
+    el('small', { className: 'about', textContent: chip.error || chip.about })));
+  const list = el('div', { className: 'values' });
+  // a slider moves faster than the unit takes the values: send the latest ones, ten times a second
+  const flush = async () => {
+    me.timer = 0; const now = {}, start = {};
+    for (const [n, x] of Object.entries(me.queue)) (live(me.chip, me.chip.values.find(v => v.name === n)) ? now : start)[n] = x;
+    me.queue = {};
+    if (Object.keys(now).length) await post({ chip: chip.name, now });
+    if (Object.keys(start).length && !problem) await post({ chip: chip.name, start });
+    status();
+  };
+  const edit = (name, x) => { me.edited = Date.now(); me.queue[name] = x; me.timer ||= setTimeout(flush, 100); };
+  for (const v of chip.values) {
+    const id = `v-${chip.name}-${v.name}`, unit = el('small', { textContent: v.unit });
+    if (v.read_only) {
+      const out = el('span', { className: 'wide' }); me.fields[v.name] = x => out.textContent = `${x} ${v.unit}`;
+      list.append(el('div', { className: 'value' }, el('span', { className: 'name', textContent: v.label }), out));
+    } else if (v.kind === 'switch') {
+      const c = el('input', { type: 'checkbox', id }); c.onchange = () => edit(v.name, c.checked); me.fields[v.name] = x => c.checked = x;
+      list.append(el('div', { className: 'value' }, el('label', { htmlFor: id, textContent: v.label }), el('span', { className: 'wide' }, c)));
+    } else {
+      const step = v.kind === 'whole' ? 1 : v.high - v.low > 100 ? .5 : .01;
+      const slide = el('input', { type: 'range', min: v.low, max: v.high, step, ariaLabel: v.label });
+      const num = el('input', { type: 'number', id, min: v.low, max: v.high, step: v.kind === 'whole' ? 1 : 'any' });
+      slide.oninput = () => { num.value = slide.value; edit(v.name, +slide.value); };
+      num.onchange = () => {
+        if (!num.value || !num.checkValidity()) { problem = `${v.label}: ${v.low} to ${v.high} ${v.unit}`; me.edited = 0; status(); return; }
+        slide.value = num.value; edit(v.name, +num.value);
+      };
+      me.fields[v.name] = x => { slide.value = x; num.value = x; };
+      list.append(el('div', { className: 'value' }, el('label', { htmlFor: id, textContent: v.label }), slide, num, unit));
+    }
+  }
+  const rest = el('button', { className: 'alt', textContent: 'Set to rest' });
+  const keep = el('button', { className: 'alt', textContent: 'Use at every start' });
+  const note = el('small');
+  const settable = chip.values.filter(v => !v.read_only && !v.at_start);
+  const early = chip.values.filter(v => v.at_start).map(v => v.label).join(', ');
+  rest.onclick = () => { for (const v of settable) { me.fields[v.name](v.default); edit(v.name, v.default); } };
+  keep.onclick = async () => { await post({ chip: chip.name, start: Object.fromEntries(settable.map(v => [v.name, me.chip.values.find(w => w.name === v.name).now])) }); load(); };
+  if (settable.length) list.append(el('div', { className: 'buttons' }, rest, keep, note));
+  else if (chip.values.length) list.append(note);
+  box.append(list);
+  me.box = box;
+  me.show = c => {
+    me.chip = c; on.checked = c.on; list.hidden = !c.on; list.style.display = c.on && c.values.length ? '' : 'none';
+    if (Date.now() - me.edited > 1500) for (const v of c.values) me.fields[v.name](shown(c, v));
+    const moved = c.values.filter(v => !v.read_only && !v.at_start && v.now !== v.start);
+    keep.hidden = !c.running; keep.disabled = !moved.length;
+    note.textContent = !c.running ? 'For the next start.' : early ? `SYNC reads only when it starts: ${early}.` : '';
+  };
+  return me;
+}
+
+let last = { chips: [] };
+function status() {
+  const s = $('#status'), bad = problem || last.error;
+  s.dataset.error = bad ? 'true' : 'false';
+  s.textContent = bad || (last.applying ? 'The unit is restarting (this takes a few minutes).' : last.restart_needed ? 'Saved. Restart the unit to apply the change.'
+    : last.unit_on ? '' : 'The unit is not running.');
+  $('#apply').disabled = !!last.applying || !last.restart_needed;
+}
+async function load() {
+  try { last = await (await fetch('/api/i2c')).json(); } catch { last = { ...last, error: 'The web server does not answer.' }; }
+  for (const c of last.chips) {
+    const shape = JSON.stringify([c.title, c.where, c.error, c.values.map(v => v.name)]);
+    if (cards[c.name]?.shape !== shape) {
+      const fresh = card(c); fresh.shape = shape;
+      if (cards[c.name]) cards[c.name].box.replaceWith(fresh.box); else $('#chips').append(fresh.box);
+      cards[c.name] = fresh;
+    }
+    cards[c.name].show(c);
+  }
+  for (const n of Object.keys(cards)) if (!last.error && !last.chips.some(c => c.name === n)) { cards[n].box.remove(); delete cards[n]; }
+  status();
+}
+$('#apply').onclick = async () => { await post({}, '/api/features/apply'); load(); };
+load(); setInterval(load, 1000);
+</script>
+</body>
+</html>

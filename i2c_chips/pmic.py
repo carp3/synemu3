@@ -11,9 +11,11 @@ CPU_VOLTAGE, RESET_STATUS = 0x23, 0xb1
 
 
 class Pmic(RegisterChip):
+    title = 'Power chip'
+    about = 'Why the unit last switched off (0: no fault, 16: too hot) and the CPU voltage SYNC chose.'
     bus, addr = 1, 0x48
     regs = {CPU_VOLTAGE: 63}                       # 1.06 V, the OMAP5's nominal CPU voltage
-    values = {'reset_status': Value(0, 0, 255, 'bits'), 'cpu_voltage': Value(1.06, unit='V', read_only=True)}
+    values = {'reset_status': Value(0, 0, 255, at_start=True, label='switch-off reason'), 'cpu_voltage': Value(1.06, unit='V', read_only=True, label='CPU voltage')}
 
     def changed(self): self.mem[RESET_STATUS] = self.now['reset_status']
     def state(self): return {**self.now, 'cpu_voltage': round(0.43 + self.mem[CPU_VOLTAGE] / 100, 2)}

@@ -12,6 +12,9 @@ from i2c import Chip, Nack
 
 
 class Passthrough(Chip):
+    title = 'Real chip'
+    about = 'A chip on an I2C adapter of this computer.'
+
     def __init__(self, adapter, bus, addr, device_addr=None, **options):
         super().__init__()
         self.bus, self.addr = bus, int(str(addr), 0)

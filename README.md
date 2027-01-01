@@ -144,6 +144,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 - **Features:** change sound, Wi-Fi, the screen and, on Windows and Linux, performance mode at the next restart. Under *Room for apps and mods*,
   make `/fs/images` of the unit larger (4, 8 or 16 GB; the unit restarts twice and keeps its files), or choose what
   a new unit gets.
+- **I2C:** switch the gyro, the accelerometer and the power chip to versions whose values you can change, and move them while
+  the unit runs. *Use at every start* keeps the values. Chips switch on and off at the next restart.
 - **Screen** (on the Features page): 8", 6.5", 10" portrait (800 × 1280) or 10" landscape (1280 × 800). SYNC then shows its own
   design for that screen. The AsBuilt values this needs (brand, visual design, welcome animation) are set by themselves when the
   unit starts; your saved AsBuilt is not changed and counts again with the 8" screen. SYNC has the 10" portrait design for
@@ -205,7 +207,8 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Outside temperature, distance and temperature units | ✅ | Sent as the car's CAN signals; the units answer SYNC's settings like the cluster does |
 | Faceplate buttons and knobs | ✅ | Sent as the faceplate's button frames |
 | AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: the values SYNC asks for at its start; which one is which was found by testing (`vmcu_oidmap.json`) |
-| GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest |
+| GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest, or the values you set on the I2C page |
+| I2C chips of your own | ⚠️ experimental | Written in Python (`i2c_chips/`), or a real chip on a USB adapter (CH341A) or a Linux I2C bus; real chips are not tested yet |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
 | Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |
