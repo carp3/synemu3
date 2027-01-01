@@ -43,6 +43,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `.github/workflows/linux.yml` | Linux build check (Ubuntu): QEMU, `glhost` (freeglut, GLX, libavcodec at run time), guest libraries |
 | `qemu/synemu3-qemu-11.1.2.patch` | the board model (`hw/arm/omap5-uevm.c`, Wi-Fi and sDMA in `omap5-wlan.c`, sound in `omap5-audio.c`, the Bluetooth UART in `omap5-bt.c`) plus small SD/SDHCI, xHCI, tick timer and speed fixes |
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
+| `wifi_air.py`, `wifi_station.py`, `wifi_phone.py` | stations for the unit's own access point: the local "air", a simulated phone, a real phone through a Linux adapter |
 | `bluetooth.py` | the Bluetooth chip behind UART5: alone, or with a Linux adapter of the host |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
@@ -153,6 +154,24 @@ Pick the lowest layer that is still simple, in this order:
   `stream` netdev on a hub with `-netdev user` (`run.py`; QEMU needs slirp, see `qemu/build.sh`).
   `wifi_connect.py` drives the unit's `wpa_cli` and `dhcp.client` through the shell. ICMP beyond the gateway is not
   forwarded by user networking; test with TCP.
+- The unit's own access point (`ApRole`): nothing in SYNC starts one, but the firmware has `hostapd_ti18xx` and a dhcpd subnet for
+  `tiw_sap0` (192.168.100.0/24), which wireless Android Auto mods use. hostapd does authentication, association and the WPA2 key
+  exchange. The chip sends the beacon and probe response templates (command 12, types 13 and 14), and knows a global, a broadcast
+  and one link per station (37 adds, 38 removes: the driver waits for event bit 15). A station without a link goes to the global one.
+- `wilink.py` listens on `out/wifi-air.sock` (`wifi_air.py`: records of channel + 802.11 frame, not encrypted: the chip model takes off
+  the CCMP header the driver leaves space for, and marks received frames of a link with a key as decrypted, flags 0x60).
+  `wifi_station.py` joins with the real WPA2 key exchange. `wifi_phone.py` runs one such station per phone (same MAC) between the air
+  and an interface; to test without a phone, `--interface` with a veth pair whose other end is in a network namespace.
+- Real phone (2026-12-31, Ubuntu, a Galaxy S25, `bluetooth.py --adapter`, a wireless Android Auto mod): the phone pairs, joins through
+  `wifi_phone.py`, and Android Auto runs with music; 10 of 10 starts had sound, with 0 to 4 s of gaps per minute. CarPlay, the
+  assistant and a long session were not tried. Android Auto's own sound can stay silent when the phone starts the session again and
+  again: SYNC then is in "Audio OFF", and the radio's power button brings the sound back.
+- To start one by hand: copy `/etc/hostapd_ti18xx.conf`, set ssid, `ctrl_interface=/fs/tmpfs/hostapd` (or none), `wps_state=0`,
+  `ht_capab=[SHORT-GI-20]` (HT40 is refused on 2.4 GHz), wpa=2 and the passphrase; `cp /lib/firmware/ti18xx/roleAp_ti18xx.bin
+  /tmp/roleAp.bin`; `LD_LIBRARY_PATH` with `/fs/mp/usr/lib`; then `ifconfig tiw_sap0 192.168.100.1/24 up` and dhcpd with its lease
+  file in `/fs/tmpfs`. No 5 GHz: `/tmp/tiwlan_18xx.ini` says the unit has no antenna for it, and hostapd refuses mode a.
+- Measured on an i5-8365U (Ubuntu): 2.1 to 2.4 MB/s to the unit, 3 MB/s from it, 20 MB in one go without an error (3.3 to 3.7 and 4.8
+  to 6.4 before packets were reported as sent 3 ms later). It also works with the unit on a virtual access point at the same time. Tests without a unit: `python3 -m unittest tests.test_wifi_ap`.
 - The FW status block must carry the per-link TX thresholds (bytes 0xe0..0xe6). Left at zero, the driver lets
   every link queue zero packets and never transmits a data or management frame.
 - QEMU asks the model synchronously from a vCPU, holding the BQL: while it waits, the whole unit stands still, and a

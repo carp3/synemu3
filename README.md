@@ -204,6 +204,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
 | Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |
 | Wi-Fi | ⚠️ open networks | A model of the WiLink 8 chip, bridged to your computer's network |
+| Wi-Fi network of the unit's own | ⚠️ experimental, 2.4 GHz | For mods that start one (SYNC itself does not). `python3 wifi_station.py NAME --password P` joins it as a simulated phone. On Linux, `sudo python3 wifi_phone.py NAME --password P --adapter wlan0` lets a real phone in through a Wi-Fi adapter that is not connected to another network. Tried with a Galaxy S25: wireless Android Auto with picture, touch and sound, with a mod that adds it and real Bluetooth |
 | Climate control | ✅ | Two zones, with heated seats, windscreen and steering wheel. Only for the CGEA 1.3 generation of cars, which the default AsBuilt is (not CGEA 1.2 or C1MCA). No rear zone, no cooled seats; what AUTO and Max do is our own simple version |
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio, or FM stations you choose; no presets for them |
 | Instrument cluster | ⚠️ centre display | Turn, distance, roads, track and caller from SYNC drawn on the Unit page; no dials, warning lights or compass |
