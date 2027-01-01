@@ -298,7 +298,7 @@ Pick the lowest layer that is still simple, in this order:
 
 - QNX 6.5 uses only the old barrier instructions (CP15 c7,c10,4 and 5). QEMU ignores them by default; on Apple silicon, with one thread
   per CPU, the kernel's spin locks then leak and the unit crashes now and then (`Shutdown[1,0]`, pc fe07880c). The patch makes them
-  real barriers (`target/arm/tcg/translate.c`).
+  real barriers (`target/arm/tcg/translate.c`), on x86 without the store-load part: only that costs an instruction there (`lock orl`).
 - Almost all of a start is spent emulating the two ARM cores, one host thread each. More host cores don't help.
 - `mc->minimum_page_bits = 12` in `omap5-uevm.c`: without it QEMU uses 1 KiB pages, and flushing one 4 KiB page of
   the guest empties the whole TLB. This alone made a start about a quarter shorter.

@@ -2781,7 +2781,7 @@
 +}
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
-@@ -1862,6 +1862,15 @@
+@@ -1862,6 +1862,22 @@
      case 0:
          break;
      case ARM_CP_NOP:
@@ -2789,10 +2789,17 @@
 +         * The CP15 forms of DMB and DSB are barriers as well. QNX 6.5 uses
 +         * only these; without them its spin locks leak on a weakly ordered
 +         * host (Apple silicon) with one thread per CPU.
++         * x86 keeps every order but store-load by itself. That one would cost
++         * a locked instruction each time, so it is left out there: then the
++         * barrier costs nothing, and the guest gets what it always had.
 +         */
 +        if (cpnum == 15 && !isread && ri->crn == 7 && ri->crm == 10 &&
 +            (ri->opc2 == 4 || ri->opc2 == 5)) {
++#ifdef __x86_64__
++            tcg_gen_mb((TCG_MO_ALL & ~TCG_MO_ST_LD) | TCG_BAR_SC);
++#else
 +            tcg_gen_mb(TCG_MO_ALL | TCG_BAR_SC);
++#endif
 +        }
          return;
      case ARM_CP_WFI:
