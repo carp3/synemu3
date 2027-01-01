@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import climate, features, hostipc, radio
+import climate, features, hostipc, hostload, radio
 # (re)start the unit; this server keeps running
 START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
          else ['bash', os.path.join(ROOT, 'start.sh')])
@@ -801,6 +801,25 @@ TERM = Term(); fmods.HOOK.update(take=TERM.take, give=TERM.give)
 # Root access to the whole unit, so like the Terminal only this server's own pages may use it (same_site), and
 # every change needs the X-Synemu: files header.
 FILES = qfiles.Client(timeout=60)
+RAM_MB = 2016                                                # what QNX has of the board's 2 GB
+LOAD = {'lock': threading.Lock(), 'last': None, 'next': 0, 'state': {}}
+def load_state():
+    """how busy the unit's own CPUs are and its free memory, from QNX (op 9 of the file helper); {} when it does not answer.
+    Asked at most every 1.5 s, however many pages are open; after no answer (starting, suspended) every 5 s."""
+    with LOAD['lock']:
+        if time.time() < LOAD['next']: return LOAD['state']
+        LOAD['next'] = time.time() + 1.5
+        try: new = FILES.load()
+        except OSError:
+            LOAD.update(last=None, state={}, next=time.time() + 5); return {}
+        if new is None: return LOAD['state']                 # a file is being copied
+        old, LOAD['last'] = LOAD['last'], new
+        if old and new[0] > old[0]:
+            cpus = 1 if features.paced(features.running()) else 2
+            busy = [1 - (new[i] - old[i]) / (new[0] - old[0]) for i in range(1, 1 + cpus)]
+            LOAD['state'] = {'cpu': [round(100 * min(max(b, 0), 1)) for b in busy], 'free': new[3] >> 20, 'total': RAM_MB, 'host': hostload.state()}
+        else: LOAD['state'] = {}
+        return LOAD['state']
 def radio_tell(what):
     """to the emulated car radio (vmcu.py)"""
     with open(os.path.join(OUT, 'vmcu_set'), 'a') as f: f.write('radio %s\n' % what)
@@ -908,6 +927,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(get_state()).encode())
         if u.path in ('/mods', '/mods.html'):
             return self.send(200, open(os.path.join(HERE, 'mods.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/load':                         # the unit's own CPU load and memory
+            return self.send(200, json.dumps(load_state()).encode())
         if u.path == '/api/disk':
             return self.send(200, json.dumps(disk_state()).encode())
         if u.path == '/api/mods':

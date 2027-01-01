@@ -13,6 +13,7 @@
  *   6 MKDIR path
  *   7 REMOVE u32 flags, path                   (flags 1: a folder with everything in it)
  *   8 RENAME from, to
+ *   9 LOAD                                     -> u64 now, u64 idle time of CPU 0, u64 of CPU 1 (ns), u64 free memory (bytes)
  * Built as a plain executable against a stand-in libc.so.3 (build.sh), like the guest libraries. */
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -38,12 +39,14 @@ int unlink(const char *path);
 int rmdir(const char *path);
 int rename(const char *a, const char *b);
 int delay(unsigned ms);
+int ClockTime(int id, const u64 *new_time, u64 *old_time);
+int ClockId(int pid, int tid);
 int *__get_errno_ptr(void);
 void *memcpy(void *d, const void *s, size_t n);
 void *memmove(void *d, const void *s, size_t n);
 size_t strlen(const char *s);
 
-#define VERSION   "1"
+#define VERSION   "2"
 #define REGS_PHYS 0x7ff01000ULL
 #define WIN_PHYS  0x7ff80000ULL
 #define WIN       0x80000u
@@ -160,6 +163,25 @@ static int remove_all(char *path, u32 len, int depth)
     return rmdir(path) ? err() : 0;
 }
 
+/* The kernel's idle threads are the first threads of process 1, one per CPU: what they run is what the CPU has left.
+ * /proc reports the free memory as its size. */
+static int load(void)
+{
+    static u8 st[128];
+    static u64 t[3];
+    int i;
+    for (i = 0; i < 3; i++) {
+        int id = i ? ClockId(1, i) : 2;                      /* 2: CLOCK_MONOTONIC */
+        if (id == -1 || ClockTime(id, 0, &t[i]) == -1)
+            return err();
+    }
+    if (stat("/proc", st))
+        return err();
+    put(t, sizeof t);
+    put64(get32(st + 8) | (u64)get32(st + 12) << 32);
+    return 0;
+}
+
 static int handle(u32 op, u8 *p, u32 n)
 {
     p[n] = 0;                                                /* paths always end (main() restores the byte) */
@@ -224,6 +246,7 @@ static int handle(u32 op, u8 *p, u32 n)
         return rmdir(path) ? err() : 0;
     }
     case 8: { char *a = (char *)p; return rename(a, a + strlen(a) + 1) ? err() : 0; }
+    case 9: return load();
     }
     return -48;                                              /* ENOTSUP */
 }
@@ -241,7 +264,7 @@ int main(void)
         return 1;
     gen = regs[4];
     for (;;) {
-        u32 got = 0, room = sizeof inbuf - 1 - inlen;
+        u32 got = 0, busy = 0, room = sizeof inbuf - 1 - inlen;
         if (regs[4] != gen) {                                /* the host connected again: drop half a request */
             gen = regs[4];
             inlen = 0;
@@ -274,9 +297,9 @@ int main(void)
             inlen -= 16 + n;
             if (inlen)
                 memmove(inbuf, inbuf + 16 + n, inlen);
-            got = 1;
+            busy |= op != 9;                                 /* the web page's meter must not cause load itself */
         }
-        if (got)
+        if (busy || inlen)
             idle = 0;                                        /* busy: no pause */
         else
             delay(++idle < 2000 ? 1 : 100);

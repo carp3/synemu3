@@ -97,7 +97,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
 
 ## The web interface
 
-- **Unit:** click and drag on the screen to touch it; the faceplate buttons and knobs work. The cards on the right
+- **Unit:** click and drag on the screen to touch it; the faceplate buttons and knobs work. The bars at the top show how busy the
+  unit's own processor is and its free memory. The cards on the right
   set power, ignition, the driver's door and the outside temperature, the gear and parking sensors, the GPS position,
   the USB stick and the radio. Hover over **i** for details.
 - **Units:** the emulated car starts metric (km, °C). Change them in SYNC (Settings › General); as in a real car the

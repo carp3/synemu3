@@ -53,7 +53,7 @@ clang "${CF[@]}" -c out/agnsT.c -o out/agnsT.o
 clang "${CF[@]}" -c files.c -o out/files.o
 mkdir -p lib/exe
 printf 'void %s(void){}\n' mmap_device_memory open close read write lseek64 lstat stat readlink opendir readdir closedir \
-  mkdir unlink rmdir rename delay __get_errno_ptr memcpy memmove strlen _init_libc exit > out/libc_exe.c
+  mkdir unlink rmdir rename delay ClockTime ClockId __get_errno_ptr memcpy memmove strlen _init_libc exit > out/libc_exe.c
 clang "${CF[@]}" -fno-builtin -c out/libc_exe.c -o out/libc_exe.o
 "${LD[@]}" -soname libc.so.3 -o lib/exe/libc.so.3 out/libc_exe.o
 # MSYS2 (the Windows build) turns arguments that look like Unix paths into Windows ones for native programs: the

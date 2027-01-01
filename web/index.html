@@ -59,6 +59,24 @@
   #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; }
   .chip { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
   .chip b { color: var(--fg); font-weight: 500; }
+  .load i { display: inline-block; width: 36px; height: 6px; margin: 0 0 1px 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .load u { display: block; height: 100%; width: 0; background: var(--acc); transition: width .4s; } .load u.hi { background: #e0a030; }
+  /* details, over the page: nothing moves */
+  .load { position: relative; cursor: default; outline: none; } .load:hover, .load:focus-visible { border-color: var(--acc); }
+  .pop { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; width: 270px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); box-shadow: 0 10px 30px rgba(0,0,0,.5); white-space: normal; }
+  .pop::before { content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }   /* the way from the chip to the details */
+  .load:hover .pop, .load:focus .pop { display: block; } .pop strong { display: block; margin-bottom: 8px; color: var(--fg); font-weight: 600; }
+  .lrow { display: grid; grid-template-columns: 62px 1fr 64px; gap: 8px; align-items: center; margin: 5px 0; } .lrow[hidden] { display: none; }
+  .lrow s { height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; } .lrow s.no { visibility: hidden; }
+  .lrow.two { grid-template-columns: auto 1fr; } .host { display: block; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); } .host[hidden] { display: none; }
+  .lrow em { font-style: normal; color: var(--fg); text-align: right; }
+  .pop svg { display: block; width: 100%; height: 42px; margin: 10px 0 6px; border-radius: 5px; background: var(--bg); }
+  .pop polyline { fill: none; stroke: var(--acc); stroke-width: 1.5; vector-effect: non-scaling-stroke; } .pop small { display: block; line-height: 1.4; }
+  .load b { margin-left: 5px; } .load i[hidden] { display: none; } #s-cpu { display: inline-block; min-width: 2.7em; text-align: right; }
+  #top nav a { white-space: nowrap; }
+  @media (max-width: 1320px) { .load b, #s-cpu { display: none; } .load i { width: 22px; } #top { gap: 6px; } #top nav a { padding: 6px 7px; } }
+  @media (min-width: 1001px) and (max-width: 1180px) { #top { padding: 0 12px; } #top .chip { padding: 3px 7px; } #s-size { display: none; } .load i { width: 14px; } #top nav a { padding: 6px 5px; } }
   #top nav { margin-left: auto; display: flex; gap: 2px; }
   #top nav a { color: var(--dim); text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
   #top nav a:hover { color: var(--fg); background: var(--panel); }
@@ -130,6 +148,18 @@
   <span class="brand">synemu3</span>
   <span class="chip" title="Power state of the unit">SYNC <b id="s-vm">–</b></span>
   <span class="chip" title="Size of the picture the unit draws, and frames per second">Screen <b id="s-size"></b> <b id="s-fps">–</b></span>
+  <span class="chip load" tabindex="0" hidden>CPU <i><u></u></i><b id="s-cpu"></b>
+    <span class="pop"><strong>The unit's processor</strong>
+      <span class="lrow"><span>Core 1</span><s><u></u></s><em></em></span><span class="lrow"><span>Core 2</span><s><u></u></s><em></em></span>
+      <span class="lrow"><span>Average</span><s><u></u></s><em></em></span>
+      <svg viewBox="0 0 120 30" preserveAspectRatio="none"><polyline/></svg><small>Average of the last two minutes, as QNX in the unit reports it.</small>
+      <span class="host" hidden><strong>Your computer</strong><span class="lrow two"><span>Emulator uses</span><em></em></span><small></small></span></span></span>
+  <span class="chip load" tabindex="0" hidden>Memory <i><u></u></i><b id="s-mem"></b>
+    <span class="pop"><strong>The unit's memory</strong>
+      <span class="lrow"><span>Used</span><s><u></u></s><em></em></span><span class="lrow"><span>Free</span><s><u></u></s><em></em></span>
+      <span class="lrow"><span>Total</span><s class="no"></s><em></em></span><span class="lrow"><span>Least free</span><s class="no"></s><em></em></span>
+      <svg viewBox="0 0 120 30" preserveAspectRatio="none"><polyline/></svg><small>Used memory in the last two minutes. &quot;Least free&quot;: since this page was opened.</small>
+      <span class="host" hidden><strong>Your computer</strong><span class="lrow two"><span>Free</span><em></em></span></span></span></span>
   <nav><a href="/" class="on">Unit</a><a href="/features">Features</a><a href="/wifi">Wi-Fi</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
 </header>
 <main>
@@ -443,6 +473,37 @@ function showState(st) {
   document.querySelectorAll('#battery button').forEach(b => b.disabled = p === 'off' || p === 'booting');
   if (p === 'off') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height); }
 }
+/* the unit's own load: what QNX says about its CPUs and memory, not this computer's */
+const loadLog = [[], []]; let leastFree = Infinity;
+async function loadMeter() {
+  let l = {}; if (!document.hidden) try { l = await (await fetch('/api/load')).json(); } catch (e) { }
+  if (!document.hidden) {
+    const chips = document.querySelectorAll('.load'), bars = document.querySelectorAll('.load i');   // processor, memory
+    chips.forEach(c => c.hidden = !l.cpu);
+    if (l.cpu) {
+      const cpu = l.cpu.reduce((a, b) => a + b) / l.cpu.length, used = l.total - l.free, pc = 100 * used / l.total;
+      leastFree = Math.min(leastFree, l.free);
+      const bar = (b, v) => { const u = b.querySelector('u'); u.style.width = (v || 0) + '%'; u.classList.toggle('hi', v >= 90); };
+      [cpu, pc].forEach((v, k) => bar(bars[k], v));
+      $('#s-cpu').textContent = Math.round(cpu) + '%'; $('#s-mem').textContent = (l.free / 1024).toFixed(1) + ' GB free';
+      const fill = (chip, values) => chip.querySelectorAll('.lrow:not(.two)').forEach((row, k) => { const [v, text] = values[k];
+        row.hidden = v === undefined; if (v !== null) bar(row, v); row.querySelector('em').textContent = text; });
+      fill(chips[0], [...[0, 1].map(k => [l.cpu[k], l.cpu[k] + ' %']), [cpu, Math.round(cpu) + ' %']]);
+      fill(chips[1], [[pc, used + ' MB'], [100 - pc, l.free + ' MB'], [null, l.total + ' MB'], [null, leastFree + ' MB']]);
+      chips[1].querySelectorAll('.lrow u')[1].classList.remove('hi');          // much free memory is no warning
+      const h = l.host || {}, gb = mb => (mb / 1024).toFixed(1) + ' GB', own = document.querySelectorAll('.host');
+      own[0].hidden = h.qemu === undefined; own[1].hidden = h.free === undefined;
+      if (h.qemu !== undefined) { own[0].querySelector('em').textContent = `${h.qemu.toFixed(1)} of ${h.cores} cores`;
+        own[0].querySelector('small').textContent = l.cpu.length > 1 ? 'Each of the unit\'s two cores runs in a thread of its own, so more than about 2 is never used.'
+          : 'Performance mode: the unit has one core, so more than about 1 is never used.'; }
+      if (h.free !== undefined) own[1].querySelector('em').textContent = `${gb(h.free)} of ${gb(h.total)}`;
+      [cpu, pc].forEach((v, k) => { const h = loadLog[k]; h.push(v); if (h.length > 61) h.shift();
+        chips[k].querySelector('polyline').setAttribute('points', h.map((y, x) => `${120 - 2 * (h.length - 1 - x)},${(29 - .28 * y).toFixed(1)}`).join(' ')); });
+    }
+  }
+  setTimeout(loadMeter, 2000);
+}
+loadMeter();
 async function refresh() { try { showState(await (await fetch('/state')).json()); } catch (e) { showState({ vm: false }); } }
 for (const id of ['ign', 'door'])
   document.querySelectorAll('#' + id + ' button').forEach(b => b.addEventListener('click', async () => {

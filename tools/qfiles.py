@@ -87,6 +87,11 @@ class Client:
     def ping(self, timeout=None):
         return self.call(1, timeout=timeout).decode()
 
+    def load(self, timeout=2):
+        """(time, idle time of CPU 0, of CPU 1, all ns; free memory in bytes), or None while a file is being copied"""
+        if self.lock.locked(): return None
+        return struct.unpack('<4Q', self.call(9, timeout=timeout))
+
     @staticmethod
     def _entries(data):
         out, p = [], 0
