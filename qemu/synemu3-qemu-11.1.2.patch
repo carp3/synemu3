@@ -1125,12 +1125,12 @@
 +         * QNX numbers the controllers from 0: /dev/i2cN = I2C(N+1) = bus N+1 here.
 +         * /dev/i2c1 0x68: ST L3G-type gyro. NAV polls STATUS (0x27) for ZYXDA (bit 3), then burst-reads 0x26..0x2d
 +         *                 with the auto-increment flag (0xa6). Rates read as 0 dps; WHO_AM_I (0x0f) = 0xd3.
-+         * /dev/i2c4 0x53: ADXL312-type accelerometer, reads 0x32..0x37; Z = 345 LSB = 1 g (2.9 mg/LSB). */
++         * /dev/i2c4 0x53: ADXL312-type accelerometer, reads 0x32..0x37; X = 345 LSB = 1 g (2.9 mg/LSB). */
 +        if (s->bus == 2) {
 +            s->ptrmask[0x68] = 0x7f; s->mem[0x68][0x0f] = 0xd3; s->mem[0x68][0x27] = 0x0f;
 +        }
 +        if (s->bus == 5) {
-+            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x36] = 0x59; s->mem[0x53][0x37] = 0x01;
++            s->mem[0x53][0x00] = 0xe5; s->mem[0x53][0x30] = 0x80; s->mem[0x53][0x32] = 0x59; s->mem[0x53][0x33] = 0x01;
 +        }
 +        /* OMAP5_I2C_PRESET="bus:addr:reg=val,...": fixed slave register contents (hex; status, so bus writes are ignored) */
 +        for (const char *e = getenv("OMAP5_I2C_PRESET"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) {

@@ -47,7 +47,7 @@ def read(chip, reg, n):
 class Chips(unittest.TestCase):
     def test_register_chip(self):
         chip = i2c.load({'accelerometer': {}})[5, 0x53]
-        chip.write(b'\x32'); self.assertEqual(chip.read(6), b'\0\0\0\0\x59\x01')
+        chip.write(b'\x32'); self.assertEqual(chip.read(6), b'\x59\x01\0\0\0\0')
         chip.write(b'\x2d\x08\x09'); chip.write(b'\x2d'); self.assertEqual(chip.read(2), b'\x08\x09')
 
     def test_config(self):
@@ -67,7 +67,7 @@ class Chips(unittest.TestCase):
     def test_sensor_values(self):
         chips = i2c.load({'gyro': {'z': -12.5}, 'accelerometer': {'x': '0.5'}}); gyro, acc = chips[2, 0x68], chips[5, 0x53]
         def read(chip, reg, n): chip.write(bytes([reg])); return struct.unpack(f'<{n}h', chip.read(2 * n))
-        self.assertEqual(read(gyro, 0xa8, 3), (0, 0, -1429)); self.assertEqual(read(acc, 0x32, 3), (172, 0, 345))
+        self.assertEqual(read(gyro, 0xa8, 3), (0, 0, -1429)); self.assertEqual(read(acc, 0x32, 3), (172, 0, 0))
         gyro.set('x', '250'); gyro.set('temperature', '-3'); self.assertEqual(read(gyro, 0xa8, 3), (28571, 0, -1429))
         gyro.write(b'\xa6'); self.assertEqual(gyro.read(2), b'\xfd\x0f')
         acc.set('z', -3); self.assertEqual(read(acc, 0x36, 1), (-1034,))
@@ -173,7 +173,7 @@ class Adapters(unittest.TestCase):
     def test_ch341(self):
         host = i2c.Host(i2c.load(self.conf))
         self.assertEqual(host.transfer(b'W', 5, 0x53, 0, 1, b'\x32'), (b'A', b''))         # repeated start
-        self.assertEqual(host.transfer(b'R', 5, 0x53, 1, 6, b''), (b'A', b'\0\0\0\0\x59\x01'))
+        self.assertEqual(host.transfer(b'R', 5, 0x53, 1, 6, b''), (b'A', b'\x59\x01\0\0\0\0'))
         self.assertEqual(self.usb.log, ['open', 'start', 'start', 'stop'])
         chip = host.chips[4, 0x10]; block = Blocks.DATA
         def write(data): retry(lambda: (chip.write(data), chip.stop()))
@@ -277,7 +277,7 @@ class Board(unittest.TestCase):
         self.fail('never acknowledged')
 
     def test_chips(self):
-        self.assertEqual(self.reg(5, 0x53, 0x32, 6), b'\0\0\0\0\x59\x01')         # in Python
+        self.assertEqual(self.reg(5, 0x53, 0x32, 6), b'\x59\x01\0\0\0\0')         # in Python
         self.assertEqual(self.reg(2, 0x68, 0x0f, 1), b'\xd3')                   # the board model's own gyro
         self.assertEqual(self.reg(1, 0x48, 0xb1, 1), b'\0')
         self.assertIsNotNone(self.xfer(1, 0x48, 2, b'\x23\x30')); self.assertEqual(self.reg(1, 0x48, 0x23, 1), b'\x30')

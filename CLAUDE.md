@@ -763,8 +763,10 @@ described above.
   new chip needs no change there. Options that are no values are never sent to the browser. Off is `"enabled": false` in
   `config/i2c.json`. A value that SYNC reads only at its start has `at_start=True`: the page saves it instead of setting it.
 - **Navigation sensors** (`i2c_chips/gyro.py`, `i2c_chips/accelerometer.py`): scales are those `NAV_Manager` uses (0.00875
-  deg/s and 2.9 mg per count, so 1 g is 345). Open: which axis is yaw and its sign, and whether our AsBuilt uses this gyro
-  or the one on CAN (`VS_CAL_SVC_IF_INTERNAL_GYRO`). SYNC's Gyro/Accelerometer debug page shows the raw values.
+  deg/s and 2.9 mg per count, so 1 g is 345). Both chips stand upright: `drlibinit` gives the dead reckoning library a matrix for each,
+  with yaw = -x of the gyro, and forward = -z, vertical = -x of the accelerometer. `NAV_MiniApp` reads both for some seconds at
+  every start, also without navigation; `NAV_Manager` reads them after that. Open: whether positive yaw is left or right, and
+  whether our AsBuilt uses this gyro or the one on CAN (`VS_CAL_SVC_IF_INTERNAL_GYRO`). SYNC's Gyro/Accelerometer debug page shows the raw values.
 - **The power chip** (`i2c_chips/pmic.py`, bus 1, 0x48) is a stub: the CPU voltage (0x23, `dvfsmgr`) and the switch-off
   reason (0xB1, `RCN_ResetCause`; 0 is no fault). Without it the register file answers, and the voltage starts at 0.
 - **A real I²C chip:** `i2c_chips/passthrough.py` forwards an address to an adapter in `i2c_adapters.py`. Another USB
