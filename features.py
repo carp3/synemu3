@@ -4,7 +4,7 @@
 
   sound       off: the unit's audio drivers are not started (tools/build_ifs.py), QEMU opens no sound device
   wifi        off: no Wi-Fi chip model (wilink.py), no driver in the unit, no network in QEMU
-  bluetooth   off: no Bluetooth chip (bluetooth.py); the unit's driver waits for one in vain
+  bluetooth   off (the default): no Bluetooth chip (bluetooth.py); the unit's driver waits for one in vain
   lite        one virtual CPU with instruction pacing on Windows and Linux
   images_gb   room for apps and mods (/fs/images) a new unit gets, in GB (tools/disk.py; the stock 1 or 4/8/16)
   climate     the car has a climate control module (climate.py) and SYNC its Climate screen: AsBuilt (web/asbuilt.py)
@@ -59,7 +59,7 @@ def read(path):
 def load():
     """Normal by default, with sound, Wi-Fi and any installed maps."""
     maps = has_maps()
-    f = {'sound': True, 'wifi': True, 'navigation': maps, 'climate': True, 'bluetooth': True, 'screen': SCREEN_DEFAULT, **read(FILE)}
+    f = {'sound': True, 'wifi': True, 'navigation': maps, 'climate': True, 'bluetooth': False, 'screen': SCREEN_DEFAULT, **read(FILE)}
     if HAS_MODES: f.setdefault('lite', False)
     f['navigation'] = f['navigation'] and maps                 # without maps it only shows "Navigation malfunction"
     return f

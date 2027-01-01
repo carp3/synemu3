@@ -51,7 +51,7 @@ The Windows package cannot use your computer's Bluetooth adapter; the Linux vers
 3. In PowerShell: `usbipd attach --wsl --busid 2-10`. `/sys/class/bluetooth/hci0` must appear in Ubuntu. An Intel adapter also
    needs its firmware files in `/lib/firmware/intel`; `sudo dmesg` names the missing one.
 4. If it runs, stop Ubuntu's own service: `sudo systemctl stop bluetooth`.
-5. `SYNEMU_BT=own ./start.sh`, and in a second window `sudo python3 bluetooth.py --adapter 0`.
+5. Switch Bluetooth on under Features in the web interface. Then `SYNEMU_BT=own ./start.sh`, and in a second window `sudo python3 bluetooth.py --adapter 0`.
 6. Afterwards give the adapter back to Windows: `usbipd detach --busid 2-10`.
 
 Pairing, reconnecting after a restart of the unit and music worked with a Galaxy S25 on the laptop above, but **the music breaks

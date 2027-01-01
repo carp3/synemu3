@@ -208,7 +208,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Radio (FM, DAB) | ⚠️ demo | Two demo stations played by the emulated car radio, or FM stations you choose; no presets for them |
 | Instrument cluster | ⚠️ centre display | Turn, distance, roads, track and caller from SYNC drawn on the Unit page; no dials, warning lights or compass |
 | Android Auto | ⚠️ wired | A phone on your computer's USB is passed to the unit (QEMU `usb-host`, needs libusb); SYNC's own Android Auto runs with it |
-| Bluetooth | ⚠️ experimental | A Bluetooth chip for SYNC's own Bluetooth software. By itself it finds no phone; on Linux it can use your computer's adapter: stop the system's Bluetooth service, start the unit with `SYNEMU_BT=own ./start.sh` and run `sudo python3 bluetooth.py --adapter 0`. Calls have no sound |
+| Bluetooth | ⚠️ experimental | A Bluetooth chip for SYNC's own Bluetooth software. Off by default: switch it on under Features in the web interface. By itself it finds no phone; on Linux it can use your computer's adapter: stop the system's Bluetooth service, start the unit with `SYNEMU_BT=own ./start.sh` and run `sudo python3 bluetooth.py --adapter 0`. Calls have no sound |
 | CarPlay | ❌ | |
 
 Also missing: the steering wheel's voice button, so voice commands can't be started; on the camera screen,
