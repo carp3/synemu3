@@ -61,9 +61,9 @@ def state():
     """{'free', 'total': MB, 'cores': of this computer, 'qemu': how many of them QEMU keeps busy since the last call}"""
     out = {'cores': os.cpu_count()}
     try: out['free'], out['total'] = (n >> 20 for n in free_memory())
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError): pass
+    except Exception: pass                                   # whatever a system does differently: the meter works without
     try: pid, used = qemu_time()
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError): LAST.clear(); return out
+    except Exception: LAST.clear(); return out
     now = time.monotonic()
     if LAST.get('pid') == pid and now > LAST['now']: out['qemu'] = round(max(used - LAST['used'], 0) / (now - LAST['now']), 1)
     LAST.update(pid=pid, used=used, now=now)
