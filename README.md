@@ -149,8 +149,12 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   unit starts; your saved AsBuilt is not changed and counts again with the 8" screen. SYNC has the 10" portrait design for
   Ford only and the 10" landscape design for Lincoln only. The unit restarts twice after a change of the screen or of climate
   control, so that SYNC has stored it before it draws its home screen.
-- **Wi-Fi:** set up virtual open access points. Connect on the SYNC screen (Settings › Wi-Fi) to put the unit on the
+- **Network:** two sections. *Wi-Fi:* set up virtual open access points. Connect on the SYNC screen (Settings › Wi-Fi) to put the unit on the
   internet through your computer. WPA2 is not done yet.
+  *Port forwarding:* reach a program in the unit, such as an SSH server or your own app, from your computer. The page lists
+  the ports that are open in the unit and suggests a free port of your computer for each (22 becomes 8022, since ports below 1024 are
+  usually reserved). Only your computer can connect, the unit must be on Wi-Fi, and SYNC's own firewall lets in TCP ports
+  22, 23, 80, 443, 8080 and 5353–5354 only.
 - **CAN / car:** the messages between the unit and the car, gear and speed, and what the unit sends to the cluster.
 - **AsBuilt:** the unit's configuration (APIM 7D0). Import a Forscan/UCDS `.ab` file, edit, export and apply (the
   unit restarts twice to store it). Kept in `config/asbuilt.json`.

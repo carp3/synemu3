@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Network</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 700px; margin: auto; padding: 24px 20px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p { color: var(--dim); }
+  form, ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  form { padding: 16px; display: grid; gap: 12px; }
+  label { display: grid; gap: 5px; }
+  input, button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; color: var(--fg); background: var(--panel); }
+  form input { background: var(--bg); }
+  button { cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  button[type=submit] { justify-self: start; color: #fff; background: var(--accent); border-color: var(--accent); }
+  ul { padding: 0; list-style: none; margin: 0 0 20px; }
+  li { padding: 10px 16px; display: flex; align-items: center; gap: 12px; }
+  li + li { border-top: 1px solid var(--line); }
+  li span:first-child { flex: 1; overflow-wrap: anywhere; }
+  small, .security, .empty { color: var(--dim); }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+  .off { border: 1px solid #a86d1c; border-radius: 10px; background: #2b2317; padding: 12px 16px; margin: 0 0 20px; color: var(--fg); }
+  h2 { font-size: 18px; } h3 button { font-weight: 400; margin-left: 8px; } h3 { font-size: 14px; margin: 22px 0 8px; } section + section { margin-top: 40px; padding-top: 28px; border-top: 1px solid var(--line); }
+  #forward { grid-template-columns: 1fr auto 1fr auto; align-items: end; } #forward .arrow { padding-bottom: 6px; color: var(--dim); }
+  #forward select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  #forward button { grid-column: 1; } #forward input { width: 100%; }
+  li code { font: 13px ui-monospace, Menlo, Consolas, monospace; } li small { display: block; } li .bad { color: #ffb86b; } li .good { color: #7ed491; }
+  @media (max-width: 560px) { #forward { grid-template-columns: 1fr; } #forward .arrow { display: none; } }
+  /* top bar, the same on every page */
+  #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; flex-wrap: wrap; }
+  #top nav a { color: #9aa0a6; text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: #e8eaed; background: #1f2226; }
+  #top nav a.on { color: #e8eaed; background: #1f2226; box-shadow: inset 0 -2px 0 #3b8eea; }
+  @media (max-width: 700px) { #top { height: auto; padding: 8px 12px; } #top nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/network" class="on">Network</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/asbuilt">AsBuilt</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
+</header>
+<main>
+  <p class="off" id="off" hidden></p>
+  <section aria-labelledby="h-wifi">
+  <h2 id="h-wifi">Wi-Fi</h2>
+  <h3>Virtual access points</h3>
+  <p>Open access points (no password). They appear on the next SYNC scan; connect on the unit in Settings › Wi-Fi ›
+    View available networks. The unit reaches the internet through your computer.</p>
+  <ul id="access-points" aria-label="Configured access points"></ul>
+  <form id="access-point-form">
+    <label>SSID <input name="ssid" autocomplete="off" required></label>
+    <button type="submit">Save access point</button>
+  </form>
+  <p id="status" role="status"></p>
+  </section>
+  <section aria-labelledby="h-ports">
+  <h2 id="h-ports">Port forwarding</h2>
+  <p>Reach a program that runs in SYNC 3, such as your own app or a server, from this computer. Only this computer can connect, and the
+    unit must be connected to Wi-Fi.</p>
+  <p class="off" id="ports-note" hidden></p>
+  <ul id="rules" aria-label="Forwarded ports"></ul>
+  <form id="forward">
+    <label>Port on this computer <input name="host" type="number" min="1" max="65535" required placeholder="8022"></label>
+    <span class="arrow" aria-hidden="true">→</span>
+    <label>Port on SYNC 3 <input name="unit" type="number" min="1" max="65535" required placeholder="22"></label>
+    <label>Type <select name="proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+    <button type="submit">Forward port</button>
+  </form>
+  <p id="ports-status" role="status"></p>
+  <p id="firewall" hidden></p>
+  <h3>Open ports on SYNC 3 <button type="button" id="look">Look again</button></h3>
+  <ul id="open" aria-label="Open ports on SYNC 3"></ul>
+  </section>
+</main>
+<script>
+const list = document.querySelector('#access-points');
+const form = document.querySelector('#access-point-form');
+const status = document.querySelector('#status');
+
+function render(points) {
+  list.replaceChildren();
+  if (!points.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'No access points configured.';
+    list.append(empty);
+  }
+  for (const point of points) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = point.ssid;
+    const security = document.createElement('span');
+    security.className = 'security';
+    security.textContent = point.security;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove ${point.ssid}`);
+    remove.addEventListener('click', () => update({action: 'remove', ssid: point.ssid}, 'Access point removed.'));
+    row.append(name, security, remove);
+    list.append(row);
+  }
+}
+
+async function update(change, message = '') {
+  const buttons = [...document.querySelectorAll('button')];
+  buttons.forEach(button => { button.disabled = true; });
+  status.dataset.error = 'false';
+  try {
+    const response = await fetch('/api/wifi', change && {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(change)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Unable to update access points.');
+    render(data);
+    status.textContent = message;
+    return true;
+  } catch (error) {
+    status.dataset.error = 'true';
+    status.textContent = error.message;
+    return false;
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(form));
+  if (await update({action: 'save', ...values}, 'Access point saved.')) form.reset();
+});
+
+// Wi-Fi switched off for the running unit: nothing here would have an effect
+async function start() {
+  await update();
+  let f; try { f = await (await fetch('/api/features')).json(); } catch (e) { return; }
+  if (f.running.wifi) return;
+  const off = document.querySelector('#off');
+  off.hidden = false;
+  off.innerHTML = f.set.wifi ? 'Wi-Fi starts working after a restart of the unit. <a href="/features">Restart it in Features</a>'
+    : 'Wi-Fi is switched off. <a href="/features">Turn it on in Features</a>';
+  document.querySelectorAll('#access-points button, #access-point-form button, #access-point-form input').forEach(e => { e.disabled = true; });
+}
+start();
+
+// ---- port forwarding
+const $ = q => document.querySelector(q), forward = $('#forward');
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const button = (text, label, run) => { const b = el('button', text); b.type = 'button'; b.setAttribute('aria-label', label); b.onclick = run; return b; };
+
+function renderPorts(d) {
+  const note = !d.wifi && d.running ? 'Wi-Fi is switched off, so nothing can be forwarded. Turn it on in Features.'
+    : !d.running ? 'The unit is not running. The ports below are forwarded at its next start.'
+    : d.connected === false ? 'The unit is not connected to Wi-Fi yet: connect on its screen in Settings › Wi-Fi › View available networks.' : '';
+  $('#ports-note').textContent = note; $('#ports-note').hidden = !note;
+  $('#rules').replaceChildren(...d.rules.map(r => {
+    const row = el('li'), text = el('span'), type = r.proto.toUpperCase();
+    text.append(el('code', `127.0.0.1:${r.host}`), ` → SYNC 3 port ${r.unit} (${type})`);
+    text.append(r.active && r.blocked ? el('small', 'Blocked by SYNC\'s firewall', 'bad') : r.active ? el('small', 'Active', 'good') : el('small', r.problem || (d.running ? 'Not active' : 'Waits for the unit'), d.running || r.problem ? 'bad' : ''));
+    row.append(text);
+    if (d.running && d.wifi && !r.active) row.append(button('Try again', `Try port ${r.host} again`, () => ports({action: 'retry', ...pick(r)}, 'Port forwarded.')));
+    row.append(button('Remove', `Remove port ${r.host}`, () => ports({action: 'remove', ...pick(r)}, 'Removed.')));
+    return row;
+  }));
+  if (!d.rules.length) $('#rules').append(el('li', 'No ports forwarded.', 'empty'));
+  $('#firewall').hidden = !d.firewall;
+  if (d.firewall) $('#firewall').textContent = `SYNC's firewall is on. It lets these TCP ports in: ${d.firewall.join(', ')}.`;
+  const open = d.open || [];
+  $('#open').replaceChildren(...open.map(o => {
+    const row = el('li'), text = el('span');
+    text.append(el('code', o.port), o.name ? ` ${o.name}` : '');
+    if (o.local) text.append(el('small', 'Only for programs in the unit: it cannot be forwarded.'));
+    else if (o.blocked) text.append(el('small', 'SYNC\'s firewall lets nobody in from outside', 'bad'));
+    else if (o.forwarded.length) text.append(el('small', `Forwarded from port ${o.forwarded.join(', ')} of this computer`, 'good'));
+    row.append(text);
+    if (o.suggest) row.append(button(`Forward from ${o.suggest}`, `Forward port ${o.suggest} of this computer to port ${o.port} of SYNC 3`,
+      () => ports({action: 'add', proto: 'tcp', host: o.suggest, unit: o.port}, `Port ${o.suggest} forwarded.`)));
+    return row;
+  }));
+  if (!open.length) $('#open').append(el('li', d.open ? 'No program in the unit is waiting for connections.'
+    : d.running ? 'The unit does not answer yet. It may still be starting.' : 'The unit is not running.', 'empty'));
+}
+const pick = r => ({proto: r.proto, host: r.host, unit: r.unit});
+
+async function ports(change, message = '') {
+  const status = $('#ports-status');
+  try {
+    const answer = await fetch('/api/ports', change && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(change)});
+    const d = await answer.json();
+    if (!answer.ok) throw new Error(d.error || 'The ports could not be changed.');
+    renderPorts(d);
+    status.dataset.error = 'false'; if (change || message) status.textContent = message;
+    return true;
+  } catch (e) { status.dataset.error = 'true'; status.textContent = e.message; return false; }
+}
+// the port of this computer follows the one of the unit until it is typed: ports below 1024 are reserved on many computers
+let own = false;
+forward.host.addEventListener('input', () => { own = forward.host.value !== ''; });
+forward.unit.addEventListener('input', () => { const u = +forward.unit.value; if (!own) forward.host.value = u ? (u < 1024 ? u + 8000 : u) : ''; });
+forward.addEventListener('submit', async event => {
+  event.preventDefault();
+  const change = {action: 'add', proto: forward.proto.value, host: +forward.host.value, unit: +forward.unit.value};
+  if (await ports(change, `Port ${change.host} forwarded.`)) { forward.reset(); own = false; }
+});
+$('#look').onclick = () => ports(null, 'Updated.');
+ports();
+setInterval(() => { if (!document.hidden) ports(); }, 10000);
+</script>
+</body>
+</html>

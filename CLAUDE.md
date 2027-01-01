@@ -147,7 +147,7 @@ Pick the lowest layer that is still simple, in this order:
   The driver acknowledges events through the doorbell. The model alternates the A and B mailboxes.
 - The model signals hardware available when the running chip wakes through the ELP register. It handles role
   enable and disable and puts scan results in the RX FIFO with the QNX one-shot scan tag.
-- The Wi-Fi page writes `out/wifi-aps.json`. `wifi_ap.py` builds open and WPA2-Personal beacons from those settings
+- The Network page writes `out/wifi-aps.json`. `wifi_ap.py` builds open and WPA2-Personal beacons from those settings
   and derives the PMK when saving a passphrase. WPA2 key exchange is not done.
 - Open networks work end to end. The model answers authentication and association itself, converts the station's
   802.11 data frames to Ethernet and back, and `wifi_network.py` carries them over `out/wifi-net.sock` to a QEMU
@@ -441,6 +441,10 @@ Pick the lowest layer that is still simple, in this order:
   and the free memory (the size of `/proc`). It does not wake the helper's fast polling: that alone would be load. An older helper answers
   "not supported", and the page shows no meter. `hostload.py` adds the computer's side: QEMU's CPU time and the free memory (tried on
   macOS and Windows, not on Linux; on Windows `pids.json` names run.py, QEMU is its child).
+- Port forwarding (`ports.py`, `/api/ports`, Network page): QEMU's `hostfwd` on `wifi-uplink`, 127.0.0.1 only; run.py passes the saved ones
+  whose port is free (QEMU does not start with a busy one), the web server changes them through the monitor. Helper op 10 runs the unit's
+  netstat and pfctl, four fixed commands. SYNC turns its firewall (`pf-tiw_sta0.conf`) on when Wi-Fi is connected on its screen, not with
+  `wifi_connect.py`: test through the screen.
 - QEMU serves one connection: while the web server runs, `qfiles.py` gets "connection refused". When the client
   connects again, the device's generation counter changes and the helper drops half a request.
 - `synemu-files` is an executable built like the guest libraries: its own `_start` calls `_init_libc` like the

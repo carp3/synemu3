@@ -92,6 +92,11 @@ class Client:
         if self.lock.locked(): return None
         return struct.unpack('<4Q', self.call(9, timeout=timeout))
 
+    def net(self, what, timeout=4):
+        """text of the unit's netstat ('ports', 'routes') or pfctl ('firewall', 'rules'); None while a file is being copied"""
+        if self.lock.locked(): return None
+        return self.call(10, struct.pack('<I', ('ports', 'routes', 'firewall', 'rules').index(what)), timeout=timeout).decode('ascii', 'replace')
+
     @staticmethod
     def _entries(data):
         out, p = [], 0

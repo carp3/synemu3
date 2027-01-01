@@ -14,6 +14,8 @@
  *   7 REMOVE u32 flags, path                   (flags 1: a folder with everything in it)
  *   8 RENAME from, to
  *   9 LOAD                                     -> u64 now, u64 idle time of CPU 0, u64 of CPU 1 (ns), u64 free memory (bytes)
+ *  10 NET   u32 what                          -> text: 0 the open ports (netstat -an), 1 the routes (netstat -rn),
+ *                                                 2 is the firewall on (pfctl -s info), 3 its rules (pfctl -s rules)
  * Built as a plain executable against a stand-in libc.so.3 (build.sh), like the guest libraries. */
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -41,12 +43,14 @@ int rename(const char *a, const char *b);
 int delay(unsigned ms);
 int ClockTime(int id, const u64 *new_time, u64 *old_time);
 int ClockId(int pid, int tid);
+int spawn(const char *path, int fd_count, const int *fd_map, const void *inherit, char *const *argv, char *const *envp);
+int waitpid(int pid, int *status, int options);
 int *__get_errno_ptr(void);
 void *memcpy(void *d, const void *s, size_t n);
 void *memmove(void *d, const void *s, size_t n);
 size_t strlen(const char *s);
 
-#define VERSION   "2"
+#define VERSION   "3"
 #define REGS_PHYS 0x7ff01000ULL
 #define WIN_PHYS  0x7ff80000ULL
 #define WIN       0x80000u
@@ -182,6 +186,34 @@ static int load(void)
     return 0;
 }
 
+/* What the unit's own netstat and pfctl print. Only these four commands, which change nothing. */
+static int net(u32 what)
+{
+    static const char tmp[] = "/dev/shmem/synemu-net";
+    static char *cmd[4][5] = { { "netstat", "-an", "-f", "inet", 0 }, { "netstat", "-rn", "-f", "inet", 0 },
+                               { "pfctl", "-s", "info", 0 }, { "pfctl", "-s", "rules", 0 } };
+    static char *envp[] = { "PATH=/proc/boot:/bin:/usr/bin", "LD_LIBRARY_PATH=/fs/mp/usr/lib:/fs/mp/lib:/usr/lib:/lib", 0 };
+    int fd, pid, k, map[3], status = 0;
+    if (what > 3)
+        return -22;
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return err();
+    map[0] = map[1] = map[2] = fd;
+    pid = spawn(what < 2 ? "/fs/mp/usr/bin/netstat" : "/fs/mp/sbin/pfctl", 3, map, 0, cmd[what], envp);
+    k = pid == -1 ? err() : 0;
+    close(fd);
+    if (pid != -1)
+        waitpid(pid, &status, 0);
+    fd = k ? -1 : open(tmp, O_RDONLY);
+    while (fd >= 0 && olen < MAXIO && (k = read(fd, out + olen, MAXIO - olen)) > 0)
+        olen += k;
+    if (fd >= 0)
+        close(fd);
+    unlink(tmp);
+    return k < 0 ? k == -1 ? -5 : k : status ? -5 : 0;
+}
+
 static int handle(u32 op, u8 *p, u32 n)
 {
     p[n] = 0;                                                /* paths always end (main() restores the byte) */
@@ -247,6 +279,7 @@ static int handle(u32 op, u8 *p, u32 n)
     }
     case 8: { char *a = (char *)p; return rename(a, a + strlen(a) + 1) ? err() : 0; }
     case 9: return load();
+    case 10: return n < 4 ? -22 : net(get32(p));
     }
     return -48;                                              /* ENOTSUP */
 }
@@ -297,7 +330,7 @@ int main(void)
             inlen -= 16 + n;
             if (inlen)
                 memmove(inbuf, inbuf + 16 + n, inlen);
-            busy |= op != 9;                                 /* the web page's meter must not cause load itself */
+            busy |= op < 9;                                  /* the web page's meter must not cause load itself */
         }
         if (busy || inlen)
             idle = 0;                                        /* busy: no pause */

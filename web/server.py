@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-import climate, features, hostipc, hostload, radio
+import climate, features, hostipc, hostload, ports, radio
 # (re)start the unit; this server keeps running
 START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.WINDOWS
          else ['bash', os.path.join(ROOT, 'start.sh')])
@@ -588,6 +588,59 @@ def wifi_access_points(change=None):
         return [{'ssid': point.ssid, 'security': 'WPA2' if point.pmk else 'Open'}
                 for point in points.values()]
 
+PORTS_LOCK = threading.Lock()
+def ports_state():
+    """the port forwarding list, what QEMU really forwards, and the unit's open ports"""
+    rules, out = ports.load(), {'running': False, 'wifi': features.running().get('wifi', False), 'connected': None, 'open': None, 'firewall': None}
+    try: on = ports.active('\n'.join(hmp_all('info usernet'))); out['running'] = True
+    except OSError: on = []
+    if out['running']:
+        try:
+            routes, text = FILES.net('routes'), FILES.net('ports')
+            if routes is not None: out['connected'] = ports.connected(routes)
+            if text is not None: out['open'] = ports.listening(text)
+        except OSError: pass                                 # starting, suspended, or an older helper
+    allowed = None
+    if out['connected']:
+        try: allowed = ports.firewall(FILES.net('firewall') or '', FILES.net('rules') or '')
+        except OSError: pass
+    out['firewall'] = allowed and [f'{a}' if a == b else f'{a}-{b}' for p, a, b in allowed if p == 'tcp']
+    for r in rules:
+        r['blocked'] = ports.blocked(allowed, r['proto'], r['unit'])
+        r['active'] = any(ports.same(r, o) and r['unit'] == o['unit'] for o in on)
+        if not r['active']: r['problem'] = ports.problem(r['proto'], r['host']) or ''
+    taken = [r['host'] for r in rules]
+    for o in out['open'] or []:
+        o['forwarded'] = [r['host'] for r in rules if r['proto'] == 'tcp' and r['unit'] == o['port']]
+        o['blocked'] = ports.blocked(allowed, 'tcp', o['port'])
+        if not o['local'] and not o['forwarded'] and not o['blocked']: o['suggest'] = ports.suggest('tcp', o['port'], taken)
+    return {'rules': rules, **out}
+
+def ports_change(req):
+    """{"action": "add"|"remove"|"retry", "proto", "host", "unit"}; also while the unit runs"""
+    with PORTS_LOCK:
+        new, rules = ports.entry(req), ports.load()
+        try: on = ports.active('\n'.join(hmp_all('info usernet')))
+        except OSError: on = None                            # not running: run.py does it at the next start
+        here = [r for r in rules if ports.same(r, new)]
+        if req.get('action') == 'remove':
+            if on and any(ports.same(new, o) for o in on): hmp('hostfwd_remove wifi-uplink %s:127.0.0.1:%d' % (new['proto'], new['host']))
+            ports.save([r for r in rules if not ports.same(r, new)]); return
+        if req.get('action') not in ('add', 'retry'): raise ValueError('Nothing to change.')
+        if req['action'] == 'add':
+            if here: raise ValueError(f"Port {new['host']} of this computer is already in the list.")
+            if len(rules) >= ports.MAX: raise ValueError(f'Forward up to {ports.MAX} ports.')
+        elif not here or here[0] != new: raise ValueError('This entry is no longer in the list.')
+        elif on and new in on: return
+        why = ports.problem(new['proto'], new['host'])
+        if why:
+            other = ports.suggest(new['proto'], new['unit'], [r['host'] for r in rules])
+            raise ValueError(why + (f' Port {other} is free.' if other else ''))
+        if on is not None and features.running().get('wifi'):
+            hmp('hostfwd_add wifi-uplink ' + ports.argument(new))
+            if new not in ports.active('\n'.join(hmp_all('info usernet'))): raise ValueError('QEMU could not forward this port.')
+        if not here: ports.save(rules + [new])
+
 def cluster_state():
     """Reads out/cluster.jsonl incrementally. A street name is sent once, at route start, while keep-alives
     repeat every few seconds, so state is kept per (code, sub-type = first data byte), not per code, and is
@@ -943,8 +996,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(HERE, 'radio.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/can', '/can.html'):
             return self.send(200, open(os.path.join(HERE, 'can.html'), 'rb').read(), 'text/html; charset=utf-8')
-        if u.path in ('/wifi', '/wifi.html'):
-            return self.send(200, open(os.path.join(HERE, 'wifi.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path in ('/network', '/network.html', '/wifi', '/wifi.html'):     # /wifi: its name until v0.20
+            return self.send(200, open(os.path.join(HERE, 'network.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/ports': return self.send(200, json.dumps(ports_state()).encode())
         if u.path == '/api/wifi':
             try: return self.send(200, json.dumps(wifi_access_points()).encode())
             except (OSError, ValueError, TypeError, KeyError):
@@ -1063,6 +1117,10 @@ class H(BaseHTTPRequestHandler):
             elif any(new[k] != run[k] for k in ('screen', 'climate')): restart()   # both change the AsBuilt: see restart()
             else: restart_once()
             return self.send(200, json.dumps(features_state()).encode())
+        if u.path == '/api/ports':
+            try: ports_change(req); return self.send(200, json.dumps(ports_state()).encode())
+            except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
         if u.path == '/api/wifi' and not features_state()['running']['wifi']:
             return self.send(409, b'{"error":"Wi-Fi is switched off. Turn it on in Features."}')
         if u.path == '/api/wifi':

@@ -8,7 +8,7 @@ import argparse, os, struct, subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-import features, hostipc
+import features, hostipc, ports
 FEAT = features.load()
 IMAGE = 0x80100000
 # Boot stub: in 0xBF000000-0xC0000000, which startup keeps out of the system RAM (build_ifs.py init_raminfo)
@@ -133,7 +133,7 @@ if not FEAT['wifi']: print('[run] Wi-Fi is switched off', flush=True)
 elif 'user' in netdevs and 'stream' in netdevs:
     hostipc.clear('wifi-net')
     wifi_network = [
-        '-netdev', 'user,id=wifi-uplink,ipv6=off',
+        '-netdev', 'user,id=wifi-uplink,ipv6=off' + ports.netdev(),
         '-netdev', f'stream,id=wifi-frames,server=on,{hostipc.qemu_stream("wifi-net")}',
         '-netdev', 'hubport,id=wifi-hub-uplink,hubid=97,netdev=wifi-uplink',
         '-netdev', 'hubport,id=wifi-hub-frames,hubid=97,netdev=wifi-frames',
