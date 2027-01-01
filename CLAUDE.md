@@ -294,7 +294,7 @@ Pick the lowest layer that is still simple, in this order:
   queues Android Auto's music with two file descriptors per 43 ms, ran out of them after about 40 s, could not open the
   microphone and crashed. To try it, use a private PulseAudio and `kill -STOP` it: a tone must still end on time.
 - `-audiodev <driver>,id=snd0` comes from `run.py` (`SYNEMU_AUDIO` overrides it; `wav,path=FILE` records what the
-  unit plays, handy for checking). `SYNEMU_MIC=0` (`OMAP5_AUDIO_NOMIC`) gives capture silence;
+  unit plays, handy for checking). On Linux it tries the driver first: QEMU ends at once without a sound server. `SYNEMU_MIC=0` (`OMAP5_AUDIO_NOMIC`) gives capture silence;
   `OMAP5_AUDIO_TRACE=1` logs stream starts and stops to `out/qemu.out`.
 - In the guest, `/fs/mp/usr/bin/wave -a<card>:1 FILE.wav` and `waverec -a<card>:0` (with `/lib` in
   `LD_LIBRARY_PATH`) play and record on one card.

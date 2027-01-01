@@ -93,6 +93,7 @@ appears after about half a minute on a fast Mac, and after about 5 minutes on a 
 stop it and delete `out/state.qcow2`.
 
 Sound plays through your computer's speakers and the unit hears your microphone (`SYNEMU_MIC=0` gives it silence).
+On a Linux computer without a sound server (a server, a container) the unit runs without sound.
 SYNC's volume control acts on the car's amplifier, which isn't emulated: set the level on your computer.
 
 ## The web interface

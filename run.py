@@ -145,8 +145,15 @@ else:
 audio_help = subprocess.run([a.qemu, '-audiodev', 'help'], capture_output=True, text=True, check=False).stdout.split()
 audio_dev = 'none' if not FEAT['sound'] else os.environ.get('SYNEMU_AUDIO') or next((d for d in ('coreaudio', 'dsound', 'pa', 'pipewire', 'alsa')
                                                     if d in audio_help), 'none')
+if sys.platform.startswith('linux') and audio_dev != 'none' and not os.environ.get('SYNEMU_AUDIO'):
+    # QEMU does not start when it finds no sound server (a server, a container, a login over SSH): try it
+    try: probe = subprocess.run([a.qemu, '-M', 'none', '-display', 'none', '-audiodev', f'{audio_dev},id=snd0', '-monitor', 'stdio'],
+                                input='quit\n', capture_output=True, text=True, timeout=10, check=False)
+    except subprocess.TimeoutExpired: probe = None
+    if probe and probe.returncode:
+        print(f'[run] no sound: {(probe.stderr.strip().splitlines() or ["no sound server"])[-1]}', flush=True); audio_dev = 'none'
 if not FEAT['sound']: print('[run] sound is switched off', flush=True)
-elif audio_dev == 'none' and not os.environ.get('SYNEMU_AUDIO'):
+elif not any(d in audio_help for d in ('coreaudio', 'dsound', 'pa', 'pipewire', 'alsa')) and not os.environ.get('SYNEMU_AUDIO'):
     print('[run] no sound output: rebuild QEMU with ./install.sh to enable it', flush=True)
 if os.environ.get('SYNEMU_MIC') == '0':      # the unit's microphone (voice commands, calls) records silence
     env['OMAP5_AUDIO_NOMIC'] = '1'
