@@ -7,6 +7,8 @@
 /config/asbuilt.json
 /config/features.json
 /config/radio.json
+/config/i2c.json
+i2c_chips/*.local.py
 /config/maps_licence.txt
 /config/apim_db.json
 /media/*

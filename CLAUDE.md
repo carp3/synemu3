@@ -45,6 +45,8 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `wilink.py`, `wifi_ap.py`, `wifi_network.py` | WL18xx Wi-Fi chip model behind QEMU's MMC3 SDIO card, virtual access points, Ethernet bridge to QEMU user networking |
 | `wifi_air.py`, `wifi_station.py`, `wifi_phone.py` | stations for the unit's own access point: the local "air", a simulated phone, a real phone through a Linux adapter |
 | `bluetooth.py` | the Bluetooth chip behind UART5: alone, or with a Linux adapter of the host |
+| `i2c.py`, `i2c_chips/` | I2C chips in Python (`config/i2c.json`): gyro, accelerometer, power chip, a real chip passed through |
+| `i2c_adapters.py` | I2C adapters of this computer (CH341A, Linux `/dev/i2c-N`), bus scan |
 | `wifi_connect.py` | connect the running unit to an open virtual access point (wpa_cli, DHCP) |
 | `src/shim/` | guest libraries (ARM, clang + lld; linked against empty `libc.so.3`/`libagnsT.so.1` stand-ins, so they need no firmware and can be prebuilt) |
 | `src/glhost/` | host renderer: OpenGL ES calls to desktop GL, composition, frame export, touch, GPS, video decode |
@@ -744,9 +746,31 @@ described above.
   "Networking" below).
 - **An I²C chip:** the board model's I²C controllers (`omap5_i2c_init`) treat every slave as a 256-byte register
   file. Add initial register values with `OMAP5_I2C_PRESET="bus:addr:reg=val,..."` (in `run.py`) or in code, and
-  add behaviour (status bits, auto-increment) where the driver needs it, as done for the gyro and accelerometer.
+  add behaviour (status bits, auto-increment) where the driver needs it, as done for the gyro and accelerometer (at rest; the Python ones can move).
   `OMAP5_I2C_TRACE=1` logs every transfer. QNX `/dev/i2cN` is bus N+1 in the model. `OMAP5_I2C_NACK` makes an
   address absent.
+- **An I²C chip with behaviour of its own:** write it in Python as `i2c_chips/<name>.py` (`i2c.py`: `RegisterChip` for
+  8-bit registers, `Chip` for raw transfers) and list it in `config/i2c.json`. No QEMU rebuild; restart the unit.
+  `i2c_chips/<name>.local.py` is ignored by git and comes before `<name>.py`. The
+  board model keeps the bus busy until the answer comes and the CPUs run on, unlike Wi-Fi. A chip that takes more than
+  100 ms must raise `Nack` meanwhile: the unit's driver resets the bus after 1 s (150 ms for 0x11 on `/dev/i2c3`).
+  Tests without a unit: `python3 -m unittest tests.test_i2c` (they drive the controller through QEMU's `qtest` mode); the page:
+  `tests.test_chips_page`.
+- **Values of a chip** (`values`, class `Value`) are its options in `config/i2c.json` and can change while the unit runs:
+  `i2c.py set gyro z 12.5`, or a line `gyro z 12.5` in `out/i2c_set`. Current values: `out/i2c_state.json`. Everything that
+  sets values goes through `Value.parse()`, which checks type and range.
+- **I2C page** (`web/i2c.html`, `web/chips.py`, `/api/i2c`): built from `title`, `about` and `values` of each chip class, so a
+  new chip needs no change there. Options that are no values are never sent to the browser. Off is `"enabled": false` in
+  `config/i2c.json`. A value that SYNC reads only at its start has `at_start=True`: the page saves it instead of setting it.
+- **Navigation sensors** (`i2c_chips/gyro.py`, `i2c_chips/accelerometer.py`): scales are those `NAV_Manager` uses (0.00875
+  deg/s and 2.9 mg per count, so 1 g is 345). Both chips stand upright: `drlibinit` gives the dead reckoning library a matrix for each,
+  with yaw = -x of the gyro, and forward = -z, vertical = -x of the accelerometer. `NAV_MiniApp` reads both for some seconds at
+  every start, also without navigation; `NAV_Manager` reads them after that. Open: whether positive yaw is left or right, and
+  whether our AsBuilt uses this gyro or the one on CAN (`VS_CAL_SVC_IF_INTERNAL_GYRO`). SYNC's Gyro/Accelerometer debug page shows the raw values.
+- **The power chip** (`i2c_chips/pmic.py`, bus 1, 0x48) is a stub: the CPU voltage (0x23, `dvfsmgr`) and the switch-off
+  reason (0xB1, `RCN_ResetCause`; 0 is no fault). Without it the register file answers, and the voltage starts at 0.
+- **A real I²C chip:** `i2c_chips/passthrough.py` forwards an address to an adapter in `i2c_adapters.py`. Another USB
+  bridge is one more class there (`write`, `read`, `stop`; interface at the top of the file). `i2c_adapters.py ch341` scans.
 - **A GPIO line:** `OMAP5_GPIO_PRESET="bank:bit=level"` at start, `omap5_gpio_set()` at run time (the door pin is
   the example).
 - **A UART device:** route a free `-serial` to a Unix socket in `run.py` and write the device's side in Python,
