@@ -439,8 +439,8 @@ Pick the lowest layer that is still simple, in this order:
   9 KB/s, and lost bytes at higher baud rates.)
 - Op 9 (helper version 2) is the meter in the Unit page's top bar (`/api/load`): what the kernel's idle threads (process 1, threads 1 and 2) ran
   and the free memory (the size of `/proc`). It does not wake the helper's fast polling: that alone would be load. An older helper answers
-  "not supported", and the page shows no meter. `hostload.py` adds the computer's side: QEMU's CPU time and the free memory (written for
-  Windows and Linux too, tried on macOS only).
+  "not supported", and the page shows no meter. `hostload.py` adds the computer's side: QEMU's CPU time and the free memory (tried on
+  macOS and Windows, not on Linux; on Windows `pids.json` names run.py, QEMU is its child).
 - QEMU serves one connection: while the web server runs, `qfiles.py` gets "connection refused". When the client
   connects again, the device's generation counter changes and the helper drops half a request.
 - `synemu-files` is an executable built like the guest libraries: its own `_start` calls `_init_libc` like the

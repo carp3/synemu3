@@ -29,11 +29,32 @@ def free_memory():
     return int(info['MemAvailable']) * 1024, int(info['MemTotal']) * 1024
 
 
+def _child(k, runner):
+    """Windows: the QEMU that run.py (the process synemu.py notes) has started"""
+    class Entry(ctypes.Structure):                           # PROCESSENTRY32W
+        _fields_ = [('size', ctypes.c_uint32), ('usage', ctypes.c_uint32), ('pid', ctypes.c_uint32), ('heap', ctypes.c_size_t),
+                    ('module', ctypes.c_uint32), ('threads', ctypes.c_uint32), ('parent', ctypes.c_uint32),
+                    ('priority', ctypes.c_int32), ('flags', ctypes.c_uint32), ('name', ctypes.c_wchar * 260)]
+    k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    for f in (k.Process32FirstW, k.Process32NextW): f.argtypes = [ctypes.c_void_p, ctypes.POINTER(Entry)]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    snapshot, e = k.CreateToolhelp32Snapshot(2, 0), Entry(size=ctypes.sizeof(Entry))
+    if snapshot in (None, ctypes.c_void_p(-1).value): raise OSError('CreateToolhelp32Snapshot')
+    try:
+        more = k.Process32FirstW(snapshot, ctypes.byref(e))
+        while more:
+            if e.parent == runner and e.name.lower() == 'qemu-system-arm.exe': return e.pid
+            more = k.Process32NextW(snapshot, ctypes.byref(e))
+    finally: k.CloseHandle(snapshot)
+    raise OSError('QEMU is not running')
+
+
 def qemu_time():
     """(process ID, seconds of CPU time so far) of this unit's QEMU"""
     if sys.platform == 'win32':
-        with open(os.path.join(ROOT, 'out', 'pids.json')) as f: pid = int(json.load(f)['qemu'])
+        with open(os.path.join(ROOT, 'out', 'pids.json')) as f: runner = int(json.load(f)['qemu'])
         k = ctypes.windll.kernel32
+        pid = _child(k, runner)
         k.OpenProcess.restype = ctypes.c_void_p
         k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_uint64)] * 4
         k.CloseHandle.argtypes = [ctypes.c_void_p]
