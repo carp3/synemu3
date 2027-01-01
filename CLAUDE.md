@@ -758,6 +758,9 @@ described above.
   100 ms must raise `Nack` meanwhile: the unit's driver resets the bus after 1 s (150 ms for 0x11 on `/dev/i2c3`).
   Tests without a unit: `python3 -m unittest tests.test_i2c` (they drive the controller through QEMU's `qtest` mode); the page:
   `tests.test_chips_page`.
+- **Table of transfers** (I2C page): the board model keeps one entry for each register and direction, for built-in chips too
+  (`i2c_log_add()`; 1,024 at most; about 10 ns per read). It is sent only on request (message `L`): `i2c.py` asks once a second while
+  `out/i2c_watch` is renewed by `/api/i2c/log`, and writes `out/i2c_log.json`. For every single transfer: `OMAP5_I2C_TRACE=1`.
 - **Values of a chip** (`values`, class `Value`) are its options in `config/i2c.json` and can change while the unit runs:
   `i2c.py set gyro z 12.5`, or a line `gyro z 12.5` in `out/i2c_set`. Current values: `out/i2c_state.json`. Everything that
   sets values goes through `Value.parse()`, which checks type and range.

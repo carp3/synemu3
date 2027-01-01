@@ -996,6 +996,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(HERE, 'i2c.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path == '/api/i2c':
             return self.send(200, json.dumps(i2c_state()).encode())
+        if u.path == '/api/i2c/log':
+            return self.send(200, json.dumps(chips.transfers()).encode())
         if u.path in ('/asbuilt', '/asbuilt.html'):
             return self.send(200, open(os.path.join(HERE, 'asbuilt.html'), 'rb').read(), 'text/html; charset=utf-8')
         if u.path in ('/radio', '/radio.html'):

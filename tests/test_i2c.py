@@ -10,7 +10,7 @@ from i2c_chips import passthrough
 QEMU = os.environ.get('SYNEMU_QEMU') or hostipc.exe(ROOT, 'qemu-system-arm')
 CON, CNT, DATA, SA, STAT, IE, SYSC = 0xa4, 0x98, 0x9c, 0xac, 0x88, 0x84, 0x10
 NACK, ARDY, RRDY, XRDY, BB = 2, 4, 8, 16, 0x1000
-BASE = {1: 0x48070000, 2: 0x48072000, 4: 0x4807a000, 5: 0x4807c000}
+BASE = {1: 0x48070000, 2: 0x48072000, 3: 0x48060000, 4: 0x4807a000, 5: 0x4807c000}
 
 
 class Blocks(i2c.Chip):
@@ -318,6 +318,28 @@ class Board(unittest.TestCase):
             self.assertEqual(self.reg(1, 0x48, 0xb1, 1), b'\x02')
             conf({'no_such_chip': {}}); self.assertIn('stay as they were', out.getvalue()); self.assertEqual(len(self.host.chips), 2)
             gyro.set('x', 12.5); conf({'gyro': {'enabled': False}}); self.assertEqual(self.reg(2, 0x68, 0xa8, 2), b'\0\0'); self.assertEqual(self.host.chips, {})
+
+    def table(self):
+        control = i2c.Control(self.host, self.dir); open(control.watched, 'w').close()
+        for _ in range(100):
+            control.transfers(); time.sleep(0.02)
+            if os.path.exists(control.log): break
+        with open(control.log) as f: return {(r['bus'], r['addr'], r['reg'], r['write']): r for r in json.load(f)}
+
+    def test_table(self):
+        self.assertEqual(self.table(), {})
+        for _ in range(3): self.xfer(2, 0x68, 1, b'\xa7'); self.xfer(2, 0x68, 2)      # built-in; bit 7 is a flag there
+        self.xfer(1, 0x48, 3, b'\x50\x81\x13'); self.xfer(1, 0x48, 1, b'\x23'); self.xfer(1, 0x48, 1)      # in Python
+        self.xfer(3, 0x20, 1, b'\x07'); self.xfer(3, 0x20, 1, b'\x08')               # commands: no read follows the first
+        self.chips[5, 0x53].set('fail', True); self.xfer(5, 0x53, 1, b'\x32')
+        t = self.table()
+        def row(*key): return [t[key][k] for k in ('data', 'count', 'failed', 'python', 'refused')]
+        self.assertEqual(row(2, 0x68, 0x27, False), ['0f 00', 3, 0, False, False])
+        self.assertEqual(row(1, 0x48, 0x50, True), ['81 13', 1, 0, True, False]); self.assertEqual(row(1, 0x48, 0x23, False), ['3f', 1, 0, True, False])
+        self.assertEqual(row(3, 0x20, 0x07, True), ['', 1, 0, False, False]); self.assertEqual(row(5, 0x53, 0x32, True), ['', 1, 1, True, True])
+        self.assertEqual(len(t), 5)
+        for reg in range(200): self.xfer(4, 0x22, 20, bytes([reg]) + bytes(19)); self.xfer(1, 0x22, 2, bytes([reg, 1]))
+        t = self.table(); self.assertEqual(len(t), 405); self.assertEqual((t[4, 0x22, 9, True]['len'], len(t[4, 0x22, 9, True]['data'])), (19, 47))
 
     def test_gpio(self):
         datain = 0x48051000 + 0x138                                             # GPIO7

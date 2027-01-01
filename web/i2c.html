@@ -34,6 +34,14 @@
   @media (max-width: 560px) { .values { margin-left: 0; } .value { grid-template-columns: 1fr 84px 44px; } .value > label, .value > .name { grid-column: 1 / 4; } .value .wide { grid-column: 1 / 4; } }
   select { width: 100%; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   .info p, .info li { color: var(--dim); } .info p { margin: 8px 0; } .info ul { margin: 8px 0; padding-left: 20px; } .info code { background: var(--bg); }
+  #log { margin: 0 0 14px; }
+  #log h2 { font-size: 15px; margin: 0; } #log > p { margin: 4px 0 10px; }
+  #log .scroll { overflow: auto; max-height: 460px; }
+  #log table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  #log th { text-align: left; font-weight: 500; color: var(--dim); } #log thead th { position: sticky; top: 0; background: var(--panel); } #log th, #log td { padding: 3px 10px 3px 0; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  #log .n { text-align: right; } #log .of { background: transparent; color: var(--fg); font-weight: 600; padding-top: 12px; text-align: left; }
+  #log .of small { color: var(--dim); font-weight: 400; margin-left: 8px; } #log td.data { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; white-space: normal; width: 99%; }
+  #log .bad { color: #ff9a94; } #log .new { background: #3b8eea38; }
   /* top bar, the same on every page */
   #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
   #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
@@ -53,6 +61,12 @@
   <p>I2C connects small chips, such as sensors, to SYNC's processor. Here you can change what they report, while SYNC runs.
     A chip that is off has a fixed built-in stand-in: the car stands still and there is no fault.</p>
   <div id="chips"></div>
+  <section class="chip" id="log">
+    <h2>What SYNC reads and writes</h2>
+    <p>Every chip SYNC or an app has talked to since the unit started, one line for each register. The blue background marks data that just changed.</p>
+    <div class="scroll"><table><thead><tr><th>Register</th><th>SYNC</th><th>Last data</th><th class="n">Count</th><th class="n">Per second</th><th>Answered by</th></tr></thead><tbody></tbody></table></div>
+    <p id="log-none">Nothing yet.</p>
+  </section>
   <section class="chip info">
     <b>Your own chips, simulated or real</b>
     <p>A chip is a small Python file. Copy an example from <code>i2c_chips/examples/</code> into <code>i2c_chips/</code>, give it a name
@@ -170,7 +184,40 @@ async function load() {
   status();
 }
 $('#apply').onclick = async () => { await post({}, '/api/features/apply'); load(); };
-load(); setInterval(load, 1000);
+
+// the table of transfers; rows stay in place, only what changed is written
+const seen = {};                        // key -> { count, data, cells }
+let logAt = 0, logShape = '';
+const hex = n => '0x' + n.toString(16).padStart(2, '0');
+async function transfers() {
+  if (document.hidden) return;
+  let d; try { d = await (await fetch('/api/i2c/log')).json(); } catch { return; }
+  if (d.at === logAt) return;
+  const secs = logAt && d.at ? d.at - logAt : 0; logAt = d.at;
+  const order = r => [r.bus, r.addr, r.reg, r.write ? 1 : 0], key = r => order(r).join();
+  d.rows.sort((a, b) => { const x = order(a), y = order(b); for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; });
+  const shape = d.rows.map(r => key(r) + r.chip).join(';');
+  if (shape !== logShape) {             // a register or a chip more: build the table again
+    logShape = shape; const body = $('#log tbody'); body.replaceChildren(); let of = '';
+    for (const r of d.rows) {
+      const chip = `${r.bus}:${r.addr}`;
+      if (chip !== of) { of = chip; body.append(el('tr', {}, el('th', { className: 'of', colSpan: 6 }, r.chip || `Chip ${hex(r.addr)}`, el('small', { textContent: `bus ${r.bus}, address ${hex(r.addr)}` })))); }
+      const cells = ['', '', 'data', 'n', 'n', ''].map(className => el('td', { className }));
+      cells[0].textContent = hex(r.reg); cells[1].textContent = r.write ? 'writes' : 'reads';
+      body.append(el('tr', {}, ...cells)); seen[key(r)] = { ...seen[key(r)], cells };
+    }
+    $('#log-none').hidden = !!d.rows.length;
+  }
+  for (const r of d.rows) {
+    const old = seen[key(r)], c = old.cells, data = r.refused ? 'no answer' : r.data + (r.len > 16 ? ` … (${r.len === 255 ? '255 or more' : r.len} bytes)` : '') || '–';
+    c[2].textContent = data; c[2].className = 'data' + (r.refused ? ' bad' : '') + (old.data !== undefined && old.data !== data ? ' new' : '');
+    c[3].textContent = r.count.toLocaleString('en') + (r.failed ? ` (${r.failed.toLocaleString('en')} failed)` : '');
+    const rate = secs > 0 && old.count !== undefined && r.count >= old.count ? (r.count - old.count) / secs : null;
+    c[4].textContent = rate === null ? '' : rate === 0 ? '–' : rate < 10 ? rate.toFixed(1) : Math.round(rate);
+    c[5].textContent = r.python ? 'Python' : 'built-in'; old.data = data; old.count = r.count;
+  }
+}
+load(); setInterval(load, 1000); transfers(); setInterval(transfers, 1000);
 </script>
 </body>
 </html>

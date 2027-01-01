@@ -22,6 +22,9 @@ Messages, both ways: type, bus, address, flags (bytes), sequence, length (16-bit
   'A' done (with the data of a read), 'N' not acknowledged: with the bus and sequence of the request
   'G' GPIO input: bus = bank, address = bit, flags = level
   'C' this program takes over the address (flags 1) or gives it back (0); all are given back when the connection ends
+  'L' this program asks for the table of all transfers, also those of the built-in chips; the answer has one ENTRY for
+      each register and direction: bus, address, register, flags (1 write, 2 in Python, 4 not acknowledged), length,
+      number of transfers, how many failed, the first 16 bytes of the last one
 
 A chip has 100 ms to answer. Work that takes longer belongs in a thread: raise Nack until it is done."""
 import glob, importlib.util, json, os, socket, struct, sys, threading, time, traceback
@@ -31,6 +34,7 @@ import hostipc
 
 FILE = os.path.join(ROOT, 'config', 'i2c.json')
 HEAD = struct.Struct('<4BHH')
+ENTRY = struct.Struct('<5BxII16s')
 
 
 class Nack(Exception):
@@ -166,7 +170,7 @@ def claims(chips): return ','.join(f'{bus}:{addr:02x}' for bus, addr in sorted(c
 class Host:
     """Serves the chips to one QEMU at a time."""
     def __init__(self, chips):
-        self.chips = chips; self.conn = None; self.lock = threading.Lock()
+        self.chips = chips; self.conn = None; self.lock = threading.Lock(); self.table = None
         self.busy = threading.Lock()              # a transfer or a change of a value: one at a time
         for chip in chips.values(): chip.host = self
 
@@ -210,8 +214,9 @@ class Host:
             with conn, conn.makefile('rb') as f:
                 while len(head := f.read(HEAD.size)) == HEAD.size:
                     kind, bus, addr, flags, seq, n = HEAD.unpack(head); kind = bytes([kind])
-                    data = f.read(n) if kind == b'W' else b''
-                    if kind == b'W' and len(data) < n: break
+                    data = f.read(n) if kind in b'WL' else b''
+                    if kind in b'WL' and len(data) < n: break
+                    if kind == b'L': self.table = data; continue
                     answer, out = self.transfer(kind, bus, addr, flags, n, data)
                     self.send(answer, bus, addr, 0, seq, out)
         except OSError: pass
@@ -219,14 +224,21 @@ class Host:
             with self.lock: self.conn = None
 
 
+def rows(table):
+    for bus, addr, reg, flags, n, count, failed, data in ENTRY.iter_unpack(table):
+        yield {'bus': bus, 'addr': addr, 'reg': reg, 'write': bool(flags & 1), 'python': bool(flags & 2), 'refused': bool(flags & 4),
+               'len': n, 'data': data[:n].hex(' '), 'count': count, 'failed': failed}
+
+
 class Control:
     """Takes changes from out/i2c_set and writes the values to out/i2c_state.json. With "watch", also fits the chips of
-    config/i2c.json whenever it or a chip's own file changes."""
+    config/i2c.json whenever it or a chip's own file changes. While the I2C page is open (it renews out/i2c_watch), writes the
+    table of transfers to out/i2c_log.json once a second."""
     def __init__(self, host, folder, watch=False):
         self.host = host; self.watch = watch; self.seen = None
         self.orders = os.path.join(folder, 'i2c_set'); self.file = os.path.join(folder, 'i2c_state.json'); self.saved = None
-        self.alive = 0
-        for path in (self.orders, self.orders + '.work', self.file):   # from before this start
+        self.alive = self.asked = 0; self.watched = os.path.join(folder, 'i2c_watch'); self.log = os.path.join(folder, 'i2c_log.json')
+        for path in (self.orders, self.orders + '.work', self.file, self.watched, self.log):   # from before this start
             if os.path.exists(path): os.unlink(path)
 
     @property
@@ -270,11 +282,21 @@ class Control:
             os.replace(self.file + '.new', self.file); self.saved = state
         except OSError: pass                      # open in a reader (Windows): next time
 
+    def transfers(self):
+        table, self.host.table = self.host.table, None
+        try:
+            if table is not None:
+                with open(self.log + '.new', 'w') as f: json.dump(list(rows(table)), f)
+                os.replace(self.log + '.new', self.log)
+            if time.monotonic() - self.asked > 0.9 and time.time() - os.stat(self.watched).st_mtime < 3:
+                self.asked = time.monotonic(); self.host.send(b'L', 0, 0, 0)
+        except OSError: pass                      # nobody is looking, or open in a reader (Windows), or QEMU is gone
+
     def step(self):
         if self.watch: self.refit()
         for line in self.take().splitlines():
             if line.strip(): self.order(line.strip())
-        self.save()
+        self.save(); self.transfers()
 
     def run(self):
         while True: self.step(); time.sleep(0.1)

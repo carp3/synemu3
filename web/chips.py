@@ -61,6 +61,29 @@ def state(unit_on):
             'stopped': unit_on and bool(on) and silent(), 'error': ''}
 
 
+# chips that only the board model has (run.py OMAP5_I2C_PRESET)
+BUILT_IN = {(3, 0x15): 'Display link', (4, 0x20): 'Camera chip'}
+
+
+def transfers():
+    """what SYNC reads and writes: i2c.py writes the table as long as somebody asks for it"""
+    try:
+        with open(os.path.join(hostipc.OUT, 'i2c_watch'), 'w'): pass
+        path = os.path.join(hostipc.OUT, 'i2c_log.json'); at = os.path.getmtime(path)
+        with open(path) as f: rows = json.load(f)
+    except (OSError, ValueError): return {'rows': [], 'at': 0}
+    if time.time() - at > 5: return {'rows': [], 'at': 0}
+    try: conf = i2c.saved()
+    except (OSError, ValueError): conf = {}
+    titles = dict(BUILT_IN); on = i2c.config(conf)
+    for name in sorted(names(conf), key=lambda n: n in on):                      # the chip that is on counts
+        try: cls = i2c.module(name.partition(':')[0]).CHIP
+        except Exception: continue
+        options = conf.get(name, {}); bus, addr = options.get('bus', cls.bus), options.get('addr', cls.addr)
+        if bus is not None and addr is not None: titles[bus, int(str(addr), 0)] = cls.title or name
+    return {'rows': [{**r, 'chip': titles.get((r['bus'], r['addr']), '')} for r in rows], 'at': at}
+
+
 def parsed(cls, wanted):
     """the values, checked; ValueError"""
     if not isinstance(wanted, dict) or not wanted: raise ValueError('Nothing to change.')

@@ -74,6 +74,12 @@ class Page(unittest.TestCase):
         old = time.time() - 10; os.utime(os.path.join(self.dir, 'i2c_state.json'), (old, old))
         self.assertTrue(chips.state(True)['stopped']); self.assertFalse(self.chip('gyro')['running']); self.assertFalse(chips.state(False)['stopped'])
 
+    def test_transfers(self):
+        self.assertEqual(chips.transfers()['rows'], []); self.assertTrue(os.path.exists(os.path.join(self.dir, 'i2c_watch')))
+        self.put('i2c_log.json', [{'bus': 2, 'addr': 0x68}, {'bus': 4, 'addr': 0x20}, {'bus': 4, 'addr': 0x18}])
+        self.assertEqual([r['chip'] for r in chips.transfers()['rows']], ['Gyro', 'Camera chip', ''])
+        old = time.time() - 10; os.utime(os.path.join(self.dir, 'i2c_log.json'), (old, old)); self.assertEqual(chips.transfers()['rows'], [])
+
     def test_broken_config(self):
         with open(i2c.FILE, 'w') as f: f.write('{')
         self.assertIn('config/i2c.json', chips.state(True)['error'])

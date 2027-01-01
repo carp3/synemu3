@@ -21,6 +21,13 @@ Switch a chip on and change its values while SYNC runs; no restart is needed. *U
 Not known yet: whether a positive gyro value is a left or a right turn, and whether the accelerometer shows 1 or -1 g at
 rest. The sensors do not follow the GPS position.
 
+## What SYNC reads and writes
+
+The table on the I2C page has one line for each register that SYNC or an app has read or written since the unit started: the
+last data, how often, and who answered (Python or the built-in stand-in). It includes chips that are only stand-ins, and
+requests from before you opened the page. Use it to see whether your chip is asked, and for what. Bytes are hexadecimal, and
+the register is the first byte written, as most chips expect it.
+
 ## Real chips (pass-through)
 
 A chip on an adapter of your computer appears at an address inside the unit. **This is experimental: it has not been tested
