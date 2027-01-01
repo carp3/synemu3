@@ -8,7 +8,7 @@ configuration (AsBuilt). You use it from your browser.
 synemu3 contains no Ford software. You supply the official SYNC 3 update package; the installer builds the unit's
 disk and boot images from it on your computer and never changes the package itself.
 
-![The synemu3 web interface: the SYNC 3 home screen with the demo FM station in the unit's bezel, the console below, and cards for power, car, location, USB stick, gamepad and park aids on the right](docs/screenshots/home.png)
+![The synemu3 web interface: the SYNC 3 home screen in the unit's bezel, with the climate temperatures, outside temperature and heated seats; the car's climate panel below; CPU and memory meters at the top; cards for power, car, location, USB stick, phone, gamepad, park aids and radio on the right](docs/screenshots/home.png)
 
 > synemu3 is an independent hobby and research project. It is not affiliated with or endorsed by Ford Motor
 > Company. Ford and SYNC are trademarks of Ford Motor Company.
