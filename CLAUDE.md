@@ -183,7 +183,7 @@ Pick the lowest layer that is still simple, in this order:
   still let ends pass under load.
 - Known issue: on the Mac, flood pings (`ping -f` from the unit) hang the whole unit within two minutes, with or without
   the driver changes: both CPUs spin with interrupts masked, the VMCU link drops ("Failed to send watch dog message").
-It was the missing
+  It was the missing
   barriers (see "Speed"): on 2027-01-01 the unit hung in 3 of 6 runs without them and in none of 18 with them. Starts: 2 of 35 hung
   without (both CPUs in WFI at fc409500, no interrupts), none of 105 with them.
 - A packet is reported as sent 3 ms after the model took it (`report_sent()`), as a real chip needs its time to send. The driver takes a
