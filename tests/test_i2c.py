@@ -341,6 +341,18 @@ class Board(unittest.TestCase):
         for reg in range(200): self.xfer(4, 0x22, 20, bytes([reg]) + bytes(19)); self.xfer(1, 0x22, 2, bytes([reg, 1]))
         t = self.table(); self.assertEqual(len(t), 405); self.assertEqual((t[4, 0x22, 9, True]['len'], len(t[4, 0x22, 9, True]['data'])), (19, 47))
 
+    def test_switched_off_while_asked(self):
+        late = {key: self.host.transfer(b'W', *key, 1, 1, b'\0')[0] for key in self.chips if key != (4, 0x10)}
+        self.host.fit({}); self.assertEqual(self.host.chips, {}); self.assertEqual(set(late.values()), {b'A'})
+        for key in late: self.assertEqual(self.host.transfer(b'W', *key, 1, 1, b'\0')[0], b'A')        # was on its way
+        self.assertEqual(self.host.transfer(b'W', 3, 0x11, 1, 1, b'\0')[0], b'N')
+        stop = time.time() + 3; chips = i2c.load({'accelerometer': {}}); on = threading.Event()
+        def switch():
+            while time.time() < stop: self.host.fit(chips if on.is_set() else {}); on.clear() if on.is_set() else on.set(); time.sleep(0.003)
+        t = threading.Thread(target=switch); t.start(); n = 0
+        while time.time() < stop: self.assertIsNotNone(self.xfer(5, 0x53, 1, b'\x32')); self.assertIsNotNone(self.xfer(5, 0x53, 6)); n += 1
+        t.join(); self.assertGreater(n, 100)
+
     def test_gpio(self):
         datain = 0x48051000 + 0x138                                             # GPIO7
         before = int(self.cmd(f'readl {datain:#x}')[1], 16)

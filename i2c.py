@@ -171,6 +171,8 @@ class Host:
     """Serves the chips to one QEMU at a time."""
     def __init__(self, chips):
         self.chips = chips; self.conn = None; self.lock = threading.Lock(); self.table = None
+        self.left = {}                            # chips just switched off: a request can still be on its way, and SYNC stops
+                                                  # reading both motion sensors after one that is not acknowledged
         self.busy = threading.Lock()              # a transfer or a change of a value: one at a time
         for chip in chips.values(): chip.host = self
 
@@ -186,16 +188,17 @@ class Host:
         with self.busy:
             old = self.chips; self.chips = {key: old[key] if same(old.get(key), chip) else chip for key, chip in chips.items()}
             for chip in self.chips.values(): chip.host = self
+            self.left = {key: chip for key, chip in {**self.left, **old}.items() if key not in self.chips}
             for key in old.keys() - self.chips.keys(): self.claim(key, 0)
             for key in self.chips.keys() - old.keys(): self.claim(key, 1)
 
     def transfer(self, kind, bus, addr, flags, n, data):
         """the answer to a request: (b'A' or b'N', data)"""
-        chip = self.chips.get((bus, addr))
-        if chip is None: return b'N', b''
         try:
             out = b''
             with self.busy:
+                chip = self.chips.get((bus, addr)) or self.left.get((bus, addr))
+                if chip is None: raise Nack
                 if kind == b'R': out = bytes(chip.read(n))[:n].ljust(n, b'\xff')
                 else: chip.write(data)
                 if flags & 1: chip.stop()
