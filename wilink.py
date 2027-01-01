@@ -19,6 +19,7 @@ import argparse, json, os, select, socket, struct, time
 from collections import deque
 from pathlib import Path
 
+from wifi_air import CCMP_HEADER, PROTECTED, Air, header_size, is_eapol
 from wifi_ap import CHANNEL, HEADER, RATES, load_access_points, station_ethernet
 from wifi_network import EthernetStream
 import hostipc
@@ -83,6 +84,7 @@ CMD_MBOX = 0xB00404
 EVENT_MBOX = 0xB00C04
 EVENT_MBOX_SIZE = 180
 EVENT_SCAN_COMPLETE = 1 << 8
+EVENT_PEER_REMOVED = 1 << 15
 EVENT_REMAIN_ON_CHANNEL = 1 << 18
 EVENT_REG_DOMAIN_COMPLETE = 1 << 19        # WL18xx DFS channel configuration completed
 # Version the firmware reports in its static data. It matches the firmware_ti18xx.bin of NU5T-14G381-AD.
@@ -109,21 +111,43 @@ RX_FULL = (RX_SLOTS - 1) * RX_BLOCK_SIZE
 RX_CLASS_BEACON = 4                        # beacon or probe response
 RX_CLASS_MANAGEMENT = 1
 RX_CLASS_DATA = 2
+RX_CLASS_EAPOL = 5
 RX_SCAN_RESULT = 4 << 3                     # one-shot scan tag in the QNX RX status byte
+RX_DECRYPTED = 0x60                         # RX flags: received encrypted with AES, decrypted by the chip
 RX_DESCRIPTOR = struct.Struct('<HBBBBbBIBBBB')
 TX_DESCRIPTOR = struct.Struct('<HBBIHHBBBB')
 TX_RESULT_SLOTS = 33
 TX_UNPADDED = 0x80
+TX_HEADER_PADDED = 1 << 1                   # attribute: 2 bytes between the 802.11 header and the payload
+ROLE_AP, ROLE_P2P_GO = 2, 5
+TEMPLATE_BEACON, TEMPLATE_PROBE_RESPONSE = 13, 14
+KEY_ADD, KEY_REMOVE = 1, 2
 AC_FOR_TID = (2, 3, 3, 2, 1, 1, 0, 0)
+
+
+class ApRole:
+    """An access point of the unit's own (hostapd_ti18xx on tiw_sap0). hostapd does authentication, association and the
+    WPA2 key exchange; the chip sends the beacons, answers probe requests and knows a link per station."""
+
+    def __init__(self, mac):
+        self.mac = mac
+        self.started = False
+        self.ssid = b''
+        self.channel = CHANNEL
+        self.interval = 0.1                  # seconds between beacons
+        self.global_link = self.broadcast_link = None
+        self.templates = {}
+        self.next_beacon = 0
 
 
 class Chip:
     """WL18xx as seen from the host bus. Host addresses are translated through the four partitions the driver
     programs at 0x1FFC0 into chip addresses; chip memory is sparse."""
 
-    def __init__(self, trace, ethernet=None):
+    def __init__(self, trace, ethernet=None, air=None):
         self.trace = trace
         self.ethernet = ethernet
+        self.air = air
         self.pages = {}                      # chip address >> 12 -> bytearray(4096)
         self.part = [0] * 8                  # raw partition registers
         self.elp = 0
@@ -138,6 +162,9 @@ class Chip:
         self.active_event_slot = None
         self.command_event = None
         self.roles = set()
+        self.ap_roles = {}                   # role ID -> ApRole
+        self.peers = {}                      # link ID -> (role ID, MAC) of a station of ours
+        self.keys = set()                    # link IDs with a pairwise key
         self.access_points = {}
         self.ap = None
         self.station = None
@@ -294,11 +321,16 @@ class Chip:
 
     def cmd_39(self):
         # The QNX driver allocates the ID before enabling its role.
-        self.roles.add(self.mem_read(CMD_MBOX + 4, 1)[0])
+        role_id, kind, *mac = self.mem_read(CMD_MBOX + 4, 8)
+        self.roles.add(role_id)
+        self.remove_ap_role(role_id)
+        if kind in (ROLE_AP, ROLE_P2P_GO):
+            self.ap_roles[role_id] = ApRole(bytes(mac))
 
     def cmd_40(self):
         role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
         self.roles.discard(role_id)
+        self.remove_ap_role(role_id)
         if self.station_role == role_id:
             self.clear_association()
 
@@ -310,7 +342,16 @@ class Chip:
         self.complete_with_event(EVENT_REMAIN_ON_CHANNEL, bytes(20) + struct.pack('<H', 1 << role_id))
 
     def cmd_41(self):
-        body = self.mem_read(CMD_MBOX + 4, 12)
+        body = self.mem_read(CMD_MBOX + 4, 56)
+        role = self.ap_roles.get(body[0])
+        if role:
+            role.channel = body[2]
+            role.global_link, role.broadcast_link = body[8], body[9]
+            role.interval = max(int.from_bytes(body[10:12], 'little') or 100, 20) * 1024e-6
+            role.ssid = body[23:23 + min(body[22], 32)]
+            role.started = True
+            log(f'access point of the unit started, channel {role.channel}')
+            return
         ap = self.access_points.get(body[4:10])
         if ap and not ap.pmk:
             if ap != self.ap:
@@ -318,8 +359,125 @@ class Chip:
             self.ap, self.station_role, self.link_id = ap, body[0], body[10]
 
     def cmd_42(self):
-        if self.station_role == self.mem_read(CMD_MBOX + 4, 1)[0]:
+        role_id = self.mem_read(CMD_MBOX + 4, 1)[0]
+        if self.station_role == role_id:
             self.clear_association()
+        role = self.ap_roles.get(role_id)
+        if role and role.started:
+            role.started = False
+            self.forget_peers(role_id)
+            log('access point of the unit stopped')
+
+    # --- the unit's own access point ---
+    def remove_ap_role(self, role_id):
+        self.ap_roles.pop(role_id, None)
+        self.forget_peers(role_id)
+
+    def forget_peers(self, role_id):
+        for link_id in [n for n, peer in self.peers.items() if peer[0] == role_id]:
+            del self.peers[link_id]
+            self.keys.discard(link_id)
+
+    def cmd_12(self):                        # frame templates: the beacon and probe response hostapd composed
+        role_id, kind, length = struct.unpack('<BBH', self.mem_read(CMD_MBOX + 4, 4))
+        if role_id in self.ap_roles and kind in (TEMPLATE_BEACON, TEMPLATE_PROBE_RESPONSE) and length <= 548:
+            self.ap_roles[role_id].templates[kind] = self.mem_read(CMD_MBOX + 20, length)
+
+    def cmd_37(self):                        # add peer: MAC (6), link ID, association ID, ..., role ID at byte 20
+        body = self.mem_read(CMD_MBOX + 4, 21)
+        if body[20] in self.ap_roles:
+            self.peers[body[6]] = body[20], body[:6]
+            self.keys.discard(body[6])
+            log(f'station added to the access point of the unit, link {body[6]}')
+
+    def cmd_38(self):                        # remove peer: the driver waits for the event
+        link_id = self.mem_read(CMD_MBOX + 4, 1)[0]
+        self.keys.discard(link_id)
+        if self.peers.pop(link_id, None):
+            log(f'station removed from the access point of the unit, link {link_id}')
+        self.complete_with_event(EVENT_PEER_REMOVED, bytes(12) + struct.pack('<I', 1 << (link_id & 31)))
+
+    def cmd_9(self):                         # keys: only whether a station's link has one
+        link_id, _, _, _, action = struct.unpack('<BBBBH', self.mem_read(CMD_MBOX + 4, 6))
+        if link_id in self.peers:
+            if action == KEY_ADD:
+                self.keys.add(link_id)
+            elif action == KEY_REMOVE:
+                self.keys.discard(link_id)
+
+    def ap_role_of_link(self, link_id):
+        if link_id in self.peers:
+            return self.ap_roles.get(self.peers[link_id][0])
+        return next((role for role in self.ap_roles.values()
+                     if role.started and link_id in (role.global_link, role.broadcast_link)), None)
+
+    def ap_transmit(self, role, frame, attributes):
+        """hostapd's and the unit's frames to its stations. Nothing is encrypted on our "air": the space the driver left for
+        the CCMP header goes, and the Protected bit with it."""
+        control = int.from_bytes(frame[:2], 'little')
+        size = header_size(control)
+        end = len(frame) - (attributes >> 10 & 3)    # padding of the last word
+        payload = size + (2 if attributes & TX_HEADER_PADDED else 0)
+        if control & PROTECTED:
+            payload += CCMP_HEADER
+        frame = struct.pack('<H', control & ~PROTECTED) + frame[2:size] + frame[payload:end]
+        if self.trace:
+            log(f'access point TX {control:#06x}, size {len(frame)}')
+        if self.air:
+            self.air.send(role.channel, frame)
+        return True
+
+    def ap_template(self, role, kind, receiver=None):
+        frame = role.templates.get(kind)
+        if not frame or len(frame) < 36:
+            return
+        frame = bytearray(frame)
+        if receiver:
+            frame[4:10] = receiver
+        struct.pack_into('<HQ', frame, 22, self.next_sequence() << 4, time.monotonic_ns() // 1000)
+        self.air.send(role.channel, bytes(frame))
+
+    def beacons(self):
+        """Send the beacons that are due; returns the seconds until the next one, None without an access point."""
+        now, wait = time.monotonic(), None
+        for role in self.ap_roles.values():
+            if role.started and self.air and self.air.clients:
+                if now >= role.next_beacon:
+                    self.ap_template(role, TEMPLATE_BEACON)
+                    role.next_beacon = now + role.interval
+                left = role.next_beacon - now
+                wait = left if wait is None else min(wait, left)
+        return wait
+
+    def receive_air(self, channel, frame):
+        """A frame of a station (wifi_station.py)."""
+        if not self.running or len(frame) < HEADER.size:
+            return
+        control, _, receiver, sender, _, _ = HEADER.unpack_from(frame)
+        kind, subtype = control & 0x0c, control & 0xfc
+        for role_id, role in self.ap_roles.items():
+            if not role.started or (channel and channel != role.channel):
+                continue
+            if subtype == 0x40:              # probe request, for any network or for this one
+                name = frame[HEADER.size:]
+                if (receiver in (role.mac, b'\xff' * 6) and len(name) >= 2 and name[0] == 0 and
+                        name[2:2 + name[1]] in (b'', role.ssid)):
+                    self.ap_template(role, TEMPLATE_PROBE_RESPONSE, sender)
+                continue
+            if receiver != role.mac or kind not in (0x00, 0x08) or (kind == 0x08 and control & 0x300 != 0x100):
+                continue
+            # A station without a link of its own goes to hostapd through the global one.
+            link_id = next((n for n, peer in self.peers.items() if peer == (role_id, sender)), role.global_link)
+            packet_class, flags = RX_CLASS_MANAGEMENT, 0
+            if kind == 0x08:
+                packet_class = RX_CLASS_DATA
+                if is_eapol(frame):
+                    packet_class = RX_CLASS_EAPOL
+                elif link_id in self.keys:   # the driver sees that it came encrypted; header and check value are gone
+                    frame = struct.pack('<H', control | PROTECTED) + frame[2:]
+                    flags = RX_DECRYPTED
+            if self.queue_receive(frame, packet_class, link_id, flags=flags, channel=role.channel):
+                self.signal_receive()
 
     def cmd_60(self):
         # Send completion after the driver fetches the command response. The
@@ -378,12 +536,12 @@ class Chip:
         frame = access_point.beacon(time.monotonic_ns() // 1000, self.next_sequence())
         self.queue_receive(frame, RX_CLASS_BEACON, 0, RX_SCAN_RESULT)
 
-    def queue_receive(self, frame, packet_class, link_id, status=0):
+    def queue_receive(self, frame, packet_class, link_id, status=0, flags=0, channel=CHANNEL):
         if len(self.rx_fifo) >= RX_FULL:
             return False
         now = time.monotonic_ns() // 1000
         length = RX_DESCRIPTOR.size + len(frame)
-        descriptor = RX_DESCRIPTOR.pack(length, status, 0, 14, CHANNEL, -42, 70,
+        descriptor = RX_DESCRIPTOR.pack(length, status, flags, 14, channel, -42, 70,
                                         now & 0xffffffff, packet_class, link_id, 0, 0)
         self.rx_fifo.extend(descriptor + frame + bytes(-length % RX_BLOCK_SIZE))
         self.rx_descriptors[self.rx_count % RX_SLOTS] = length << 8
@@ -397,7 +555,7 @@ class Chip:
     def transmit(self, data):
         self.tx_fifo.extend(data)
         while len(self.tx_fifo) >= TX_DESCRIPTOR.size:
-            length, blocks, control, _, _, _, packet_id, tid, link_id, _ = TX_DESCRIPTOR.unpack_from(self.tx_fifo)
+            length, blocks, control, _, _, attributes, packet_id, tid, link_id, _ = TX_DESCRIPTOR.unpack_from(self.tx_fifo)
             if not TX_DESCRIPTOR.size + HEADER.size <= length <= 4096:
                 log(f'invalid TX descriptor length {length}, transfer {len(self.tx_fifo)}')
                 self.tx_fifo.clear(); self.tx_offset = 0
@@ -416,7 +574,8 @@ class Chip:
             frame = bytes(self.tx_fifo[TX_DESCRIPTOR.size:length])
             del self.tx_fifo[:end]
             self.tx_offset = self.tx_offset + end if control & TX_UNPADDED else 0
-            success = self.transmit_frame(frame, link_id)
+            role = self.ap_role_of_link(link_id)
+            success = self.ap_transmit(role, frame, attributes) if role else self.transmit_frame(frame, link_id)
             self.sent.append((time.monotonic() + TX_AIR_TIME, (packet_id & 0x7f) | (0 if success else 0x80), blocks,
                               AC_FOR_TID[tid & 7], link_id))
 
@@ -480,11 +639,14 @@ class Chip:
         if not self.associated or (destination != self.station and not destination[0] & 1):
             return
         if self.queue_receive(self.ap.downlink(ethernet, self.next_sequence()), RX_CLASS_DATA, self.link_id):
-            interrupt = INTR_DATA
-            if not self.elp & ELP_WLAN_READY:
-                self.elp = ELP_WAKE | ELP_WLAN_READY
-                interrupt |= INTR_HW_AVAILABLE
-            self.raise_intr(interrupt)
+            self.signal_receive()
+
+    def signal_receive(self):
+        interrupt = INTR_DATA
+        if not self.elp & ELP_WLAN_READY:
+            self.elp = ELP_WAKE | ELP_WLAN_READY
+            interrupt |= INTR_HW_AVAILABLE
+        self.raise_intr(interrupt)
 
     def raise_intr(self, bits):
         self.pending |= bits
@@ -594,29 +756,35 @@ def control(chip):
             log('control:', line)
 
 
-def serve(name, net_name, trace):
+def serve(name, net_name, air_name, trace):
     srv = hostipc.listen(name)
+    air = Air(air_name)
     log('listening on', hostipc.env_addr(name))
     while True:
         c, _ = srv.accept()
         log('QEMU connected')
         ethernet = EthernetStream(net_name)
-        chip = Chip(trace, ethernet)         # a new boot: the chip starts from power-on
+        chip = Chip(trace, ethernet, air)         # a new boot: the chip starts from power-on
         chip.sock = c
         try:
             while True:
                 ethernet.connect()
+                due = chip.beacons()
+                wait = 1.0 if due is None else max(due, 0)
                 uplink = ethernet.sock
-                wait = chip.report_sent()
-                read_sockets = [c, uplink] if uplink else [c]
+                sent = chip.report_sent()
+                if sent is not None:
+                    wait = min(wait, sent)
+                read_sockets = [c, *air.sockets()] + ([uplink] if uplink else [])
                 write_sockets = [uplink] if uplink and ethernet.outgoing else []
-                readable, writable, _ = select.select(read_sockets, write_sockets, [],
-                                                      1.0 if wait is None else wait)
+                readable, writable, _ = select.select(read_sockets, write_sockets + air.waiting(), [], min(1.0, wait))
                 if uplink in writable:
                     ethernet.flush()
                 if uplink in readable and ethernet.sock:
                     for frame in ethernet.receive():
                         chip.receive_ethernet(frame)
+                for channel, frame in air.poll(readable, writable):
+                    chip.receive_air(channel, frame)
                 control(chip)
                 if c not in readable:
                     continue
@@ -630,7 +798,7 @@ def serve(name, net_name, trace):
                 elif t == RESET:              # SDIO CMD0: the driver power-cycled the chip
                     if chip.line:
                         chip.irq(False)
-                    chip = Chip(trace, ethernet)
+                    chip = Chip(trace, ethernet, air)
                     chip.sock = c
                     log('chip reset')
                     c.sendall(HDR.pack(RESET_OK, 0, 0, 0, 0, 0))
@@ -648,6 +816,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--sock', default='wifi', help='endpoint name (hostipc)')
     ap.add_argument('--net-sock', default='wifi-net', help='endpoint name (hostipc)')
+    ap.add_argument('--air-sock', default='wifi-air', help='endpoint name (hostipc)')
     ap.add_argument('--trace', action='store_true', help='log every register access')
     a = ap.parse_args()
-    serve(a.sock, a.net_sock, a.trace)
+    serve(a.sock, a.net_sock, a.air_sock, a.trace)

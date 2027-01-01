@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Local endpoints between the emulator's processes (QEMU, glhost, vmcu.py, wilink.py, bluetooth.py, web server).
+"""Local endpoints between the emulator's processes (QEMU, glhost, vmcu.py, wilink.py, bluetooth.py, wifi_station.py, web server).
 macOS/Linux: unix sockets in out/<name>.sock. Windows (no AF_UNIX in Python): TCP on 127.0.0.1, one port per name
 (SYNEMU_PORT_BASE, default 18450)."""
 import os, socket
 WINDOWS = os.name == 'nt'
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')
-NAMES = ('monitor', 'shell', 'vmcu', 'shell2', 'glbridge', 'wifi', 'wifi-net', 'files', 'pad', 'bt')
+NAMES = ('monitor', 'shell', 'vmcu', 'shell2', 'glbridge', 'wifi', 'wifi-net', 'files', 'pad', 'bt', 'wifi-air')
 BASE = int(os.environ.get('SYNEMU_PORT_BASE', '18450'))
 
 
