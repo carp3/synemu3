@@ -166,8 +166,8 @@ Pick the lowest layer that is still simple, in this order:
   and an interface; to test without a phone, `--interface` with a veth pair whose other end is in a network namespace.
 - Real phone (2026-12-31, Ubuntu, a Galaxy S25, `bluetooth.py --adapter`, a wireless Android Auto mod): the phone pairs, joins through
   `wifi_phone.py`, and Android Auto runs with music; 10 of 10 starts had sound, with 0 to 4 s of gaps per minute. CarPlay, the
-  assistant and a long session were not tried. Android Auto's own sound can stay silent when the phone starts the session again and
-  again: SYNC then is in "Audio OFF", and the radio's power button brings the sound back.
+  assistant and a long session were not tried. When a session ends, SYNC goes to "Audio OFF" and leaves it by itself when the phone is back
+  (up to v0.21.1 it did not: `vmcu.py` answered "release all" wrongly, see its comment on the audio head unit).
 - To start one by hand: copy `/etc/hostapd_ti18xx.conf`, set ssid, `ctrl_interface=/fs/tmpfs/hostapd` (or none), `wps_state=0`,
   `ht_capab=[SHORT-GI-20]` (HT40 is refused on 2.4 GHz), wpa=2 and the passphrase; `cp /lib/firmware/ti18xx/roleAp_ti18xx.bin
   /tmp/roleAp.bin`; `LD_LIBRARY_PATH` with `/fs/mp/usr/lib`; then `ifconfig tiw_sap0 192.168.100.1/24 up` and dhcpd with its lease
