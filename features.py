@@ -41,8 +41,14 @@ SCREENS = {'8': {'title': '8" (800 x 480)', 'panel': 8, 'size': (800, 480), 'gra
 SCREEN_DEFAULT = '8'
 
 
-def has_maps():
-    return all(os.path.exists(os.path.join(OUT, f)) for f in ('maps.qcow2', 'maps_layout.json'))
+def added():
+    """names of the images setup_navigation.py and setup_voice.py have put on the unit's disk (tools/emmc_grow.py)"""
+    try:
+        with open(os.path.join(OUT, 'maps_layout.json')) as f: names = [p['name'] for p in json.load(f)['parts']]
+    except (OSError, ValueError, KeyError): return []
+    return names if os.path.exists(os.path.join(OUT, 'maps.qcow2')) else []
+def has_maps(): return any(n.startswith('map_') for n in added())
+def has_voice(): return 'voice.img' in added()
 
 
 def read(path):

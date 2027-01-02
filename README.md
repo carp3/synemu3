@@ -94,8 +94,8 @@ stop it and delete `out/state.qcow2`.
 
 Sound plays through your computer's speakers and the unit hears your microphone (`SYNEMU_MIC=0` gives it silence).
 The microphone is only on while SYNC listens. macOS asks once whether the program you started the unit from may use it.
-The round button beside the unit is the voice button of the steering wheel. SYNC's own voice control needs Ford's voice
-package (`5U5T-14G391-...`), which the setup cannot add yet; without it the button does nothing in SYNC.
+The round button beside the unit is the voice button of the steering wheel. SYNC's own voice control is optional, see
+[Voice control](#voice-control).
 On a Linux computer without a sound server (a server, a container) the unit runs without sound.
 SYNC's volume control acts on the car's amplifier, which isn't emulated: set the level on your computer.
 
@@ -186,6 +186,14 @@ all. Later mods install the usual way: choose the mod's zip as the USB stick, wa
 eject the stick; the unit then restarts by itself. FMods Tools alone fills the car's 1 GB `/fs/images`: give the
 unit more room first (Features page). synemu3 does not include any FMods files.
 
+## Voice control
+
+SYNC understands spoken commands once you add Ford's voice package, `5U5T-14G391-...` (16 languages; tested with
+`5U5T-14G391-AT`). It is optional and takes about 2 GB. If the package lies in the same folder as the firmware,
+`./install.sh` offers to add it. To add it later, stop the unit and run `./setup-voice.sh`
+(Windows: `sync3-setup-voice.bat`). The unit keeps its settings and maps. Without the package the voice button does
+nothing in SYNC.
+
 ## Navigation maps
 
 Navigation is off until you add the map update that matches the unit. synemu3 was developed with the Europe update
@@ -213,7 +221,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: the values SYNC asks for at its start; which one is which was found by testing (`vmcu_oidmap.json`) |
 | GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest, or the values you set on the I2C page |
 | I2C chips of your own | ⚠️ experimental | Written in Python, or a real chip on a USB adapter (CH341A) or a Linux I2C bus; real chips are not tested yet. See the [guide](docs/i2c.md) |
-| Voice button (steering wheel) | ⚠️ needs Ford's voice data | Sent over CAN as the instrument cluster does it. Speech recognition is SYNC's own and worked with the voice package, which the setup cannot add yet |
+| Voice button (steering wheel) | ⚠️ with the voice package | Sent over CAN as the instrument cluster does it; SYNC recognises the speech itself, once its data is added |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
 | Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |

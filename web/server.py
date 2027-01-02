@@ -683,7 +683,7 @@ def asbuilt_state():
 
 def features_state():
     run = features.running() if get_state()['vm'] else features.load()
-    return {'set': features.load(), 'running': run, 'maps': features.has_maps(), 'windows': hostipc.WINDOWS,
+    return {'set': features.load(), 'running': run, 'maps': features.has_maps(), 'voice': features.has_voice(), 'windows': hostipc.WINDOWS,
             'screens': [[k, v['title']] for k, v in features.SCREENS.items()], 'restart_needed': run != features.load(), 'applying': APPLYING[0]}
 
 def i2c_state(): return {**chips.state(get_state()['vm']), 'applying': APPLYING[0]}

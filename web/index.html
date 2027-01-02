@@ -792,6 +792,7 @@ let sndOn = true;                                            // sound switched o
 async function soundLoad() {
   let f; try { f = await (await fetch('/api/features')).json(); } catch (e) { return; }
   sndOn = f.running.sound;
+  $('#voice').title = 'Voice control: the button on the steering wheel' + (f.voice ? '' : `. SYNC's own voice control is not installed, see Features`);
   $('#r-off').hidden = sndOn; $('#r-spk').disabled = $('#r-vol').disabled = !sndOn;
   if (!sndOn) {
     $('#r-off').innerHTML = f.set.sound ? 'Sound starts working after a restart of the unit. <a href="/features">Restart it in Features</a>'

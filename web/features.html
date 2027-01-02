@@ -66,6 +66,7 @@
       <select id="mode" aria-label="Performance mode"><option value="normal">Normal</option><option value="lite">Lite</option></select></b>
       <small>Normal uses two virtual CPUs. Lite uses one and can slow the guest clock.</small></div></li>
     <li><div><span id="nav-mark"></span> <b>Navigation</b> <small id="nav"></small></div></li>
+    <li><div><span id="voice-mark"></span> <b>Voice control</b> <small id="voice"></small></div></li>
   </ul>
   <button id="apply" disabled>Restart the unit</button>
   <p id="status" role="status"></p>
@@ -96,6 +97,9 @@ function show(f) {
   $('#nav-mark').textContent = f.set.navigation ? '✓' : '–';
   $('#nav').innerHTML = (f.set.navigation ? 'On. ' : f.maps ? 'Off; the maps are installed. ' : 'Off: it needs map files. ') +
     `Change it with <code>${script}</code> while the unit is stopped.`;
+  $('#voice-mark').textContent = f.voice ? '✓' : '–';
+  $('#voice').innerHTML = f.voice ? "Installed: the round button beside the unit starts it." :
+    `Optional, not installed: it needs Ford's voice package. Add it with <code>${f.windows ? 'sync3-setup-voice.bat' : './setup-voice.sh'}</code> while the unit is stopped.`;
   $('#apply').disabled = !!f.applying || !f.restart_needed;
   $('#status').dataset.error = 'false';
   $('#status').textContent = f.applying ? f.applying.includes('/2') || f.applying.startsWith('storing') ? 'The unit is restarting twice so that SYNC stores the change. This takes a few minutes, on a slow PC up to a quarter of an hour; its home screen can look wrong until the second start.' : 'The unit is restarting (this takes a few minutes).'

@@ -191,6 +191,7 @@ def main():
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'emmc_patch.py'), str(raw)], check=True)
     if not (ROOT / 'config' / 'asbuilt.json').exists():
         shutil.copy(ROOT / 'config' / 'asbuilt.example.json', ROOT / 'config' / 'asbuilt.json')
+    import setup_voice; setup_voice.offer(str(pkg.resolve().parent))
     print('\nDone.' if os.name == 'nt' else '\nDone. Start the emulator with ./start.sh, then open the web interface with ./web.sh')
 
 

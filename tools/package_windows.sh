@@ -70,6 +70,14 @@ cd /d "%~dp0"
 app\python\python.exe app\setup_navigation.py %*
 pause
 BAT
+cat > "$P/sync3-setup-voice.bat" <<'BAT'
+@echo off
+rem SPDX-License-Identifier: GPL-2.0-or-later
+rem Adds SYNC's own voice control (optional): asks for Ford's voice package. Stop the unit first (sync3-stop.bat).
+cd /d "%~dp0"
+app\python\python.exe app\setup_voice.py %*
+pause
+BAT
 cat > "$P/README.txt" <<'TXT'
 synemu3 for Windows (64-bit). Nothing to install.
 
@@ -85,6 +93,7 @@ Later starts: double-click sync3-start.bat.
 Stop: Ctrl+C in its window, or sync3-stop.bat (the unit shuts down gracefully and keeps its settings).
 Change sound, Wi-Fi and performance mode on the Features page. Restart to apply.
 Navigation: download the map packages, stop the unit, double-click sync3-setup-navigation.bat.
+Voice control (optional): download the voice package 5U5T-14G391-..., stop the unit, double-click sync3-setup-voice.bat.
 Your own radio songs (.mp3, .wav...) and reverse camera video (reverse-camera.mp4, needs ffmpeg in PATH): put them in app\media.
 
 app\   the program (Python, QEMU, renderer). data\   everything built from your firmware, logs and the unit's

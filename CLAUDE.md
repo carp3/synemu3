@@ -37,6 +37,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `start.sh`, `stop.sh`, `run.py` | run: glhost, then QEMU (`run.py`), then `vmcu.py`. `stop.sh` shuts the unit down gracefully. |
 | `firstboot.py` | follows a new unit through its set-up (used by `start.sh` and `synemu.py`) |
 | `features.py` | sound, Wi-Fi, navigation on/off, screen type (`config/features.json`); first-launch menu |
+| `setup_voice.py` | adds SYNC's own voice control (optional) |
 | `setup_navigation.py` | asks for maps and licence, adds them (`tools/emmc_grow.py`), switches navigation on |
 | `synemu.py`, `hostipc.py` | the same without a shell (Windows package: `sync3-start.bat` / `sync3-stop.bat`; `app\` holds the program, `data\` is `app\out` through a junction); local endpoints: unix sockets in `out/*.sock`, on Windows TCP ports from 18450 (`SYNEMU_PORT_BASE`). Open sockets through `hostipc`, never `AF_UNIX` directly. |
 | `.github/workflows/windows.yml`, `tools/package_windows.sh` | Windows package (MSYS2 UCRT64): QEMU, `glhost.exe` (freeglut, GLEW, WGL), prebuilt guest libraries, embedded Python |
@@ -319,8 +320,11 @@ Pick the lowest layer that is still simple, in this order:
   the high one first (1 pressed, 0 released; the number stays in the release). Voice is 48 (the table is in `HMI_AL`'s memory).
   1 = directly: 0x081, one bit per button plus one "exists" bit each. We send both; only the first was tried to the end.
 - `VCA_Manager` starts the recogniser (`VCA_APP`) only when `/fs/Nuance` has its data: Ford's package 5U5T-14G391 (one QNX6
-  image, `voice_new.img`, 2 GB), mounted by hand as partition type 184 for the test. `tools/emmc_grow.py` does not know it yet.
-  It is ready about a minute after the start; a press before that does nothing. A second press ends the session.
+  image, `voice_new.img`, 2 GB). Optional: `setup_voice.py` adds it, `prepare.py` offers it when it lies next to the firmware.
+  It becomes a partition of type 184 in `out/maps.qcow2`, always the last image there, so `emmc_grow.add_voice()` can add or
+  replace it without copying the maps again, and `build()` takes it along when the maps are replaced. So `maps.qcow2` can
+  exist without maps: ask `features.has_maps()` / `has_voice()`. Tests: `tests/test_voice_setup.py` (made-up images).
+  Voice control is ready about a minute after the start; a press before that does nothing. A second press ends the session.
 
 ### eMMC (MMC2)
 

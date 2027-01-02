@@ -71,9 +71,9 @@ def main(a):
     if not os.path.isdir(folder): raise Problem(f'Not a folder: {folder or "(nothing given)"}')
     print('Checking the packages (this reads them completely) ...')
     imgs = emmc_grow.images(folder)
-    maps = [x for x in imgs if x[0].startswith('map_')]
+    maps = [x for x in imgs if x[0].startswith('map_')]; names = [x for x in imgs if x[0].startswith('voice_nav_')]
     if not maps: raise Problem(f'No map packages (.TAR.GZ with a map_....img inside) in {folder}')
-    print(f'Found {len(maps)} maps and {len(imgs) - len(maps)} navigation voices, {sum(x[3] for x in imgs) / 2**30:.1f} GB.')
+    print(f'Found {len(maps)} maps and {len(names)} navigation voices{' and voice control' if len(imgs) > len(maps) + len(names) else ''}, {sum(x[3] for x in imgs) / 2**30:.1f} GB.')
     if not any(x[0].startswith('map_comn') for x in maps):
         print('The common map data (map_comn, package 1U5T-14G421-BAN in the tested update) is missing: the map may stay empty.')
     text = licence(folder, clean(a[1]) if len(a) > 1 else None)

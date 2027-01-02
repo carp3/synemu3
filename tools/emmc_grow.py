@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Grow the virtual eMMC to 64 GiB and add the Nav map / nav-voice images from Ford IVSU packages (*.TAR.GZ).
+"""Grow the virtual eMMC to 64 GiB and add the map, navigation voice and voice control images from Ford IVSU packages (*.TAR.GZ).
 
 Disk chain:  ford-emmc.raw (never written) <- out/emmc.qcow2 (emmc_patch.py) <- out/maps.qcow2 (this tool, 64 GiB)
              <- out/state.qcow2 (run.py: persistent unit state). A factory reset (delete state.qcow2) keeps the maps.
@@ -9,13 +9,15 @@ On a real unit the packages' map_*.img / voice_nav_*.img (each a complete QNX6 f
 /fs/images and mounted by /etc/mount_all_images.sh (maps on /fs/sd/MAP, nav voice on /fs/Nuance). Copying 41 GB
 through the emulated SD controller runs at ~1.3 MB/s (9 h), so instead every image becomes its own logical partition
 in an MBR extended partition after the stock three (t177 /fs/mp, t180 /fs/images, t181 /fs/rwdata, which stay
-untouched): maps are type 183 (/dev/hd0t183, hd0t183.1, ...), nav voice type 184. The guest mounts them read-only
+untouched): maps are type 183 (/dev/hd0t183, hd0t183.1, ...), nav voice and the data of SYNC's own voice control
+(package 5U5T-14G391, voice.img) type 184. The voice control image is always the last one, so add_voice() can add or
+replace it without touching the maps. The guest mounts them read-only
 like the image files (see build_ifs.py / README "Nav maps").
 
 The unit's own state is kept: attach() puts out/state.qcow2 on top of the new layer and moves the unit's parameter
 storage (DPS, the last MiB of the disk) to the new end of the disk.
 
-setup_navigation.py asks for everything and calls this; directly:
+setup_navigation.py and setup_voice.py ask for everything and call this; directly:
     python3 tools/emmc_grow.py build DIR   # DIR = folder with the map packages; the emulator must be stopped
 Host side is plain Python + qemu-img/qemu-io (portable)."""
 import json, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, time, zipfile, zlib
@@ -27,7 +29,8 @@ LAYOUT = os.path.join(OUT, 'maps_layout.json')
 LICENCE = os.path.join(HERE, 'config', 'maps_licence.txt')
 GiB, MiB, SECT = 1 << 30, 1 << 20, 512
 EXT_START, DISK = 4 * GiB, 64 * GiB
-TYPES = {'map_': 183, 'voice_nav_': 184}
+TYPES = {'map_': 183, 'voice_nav_': 184, 'voice.': 184, 'voice_new.': 184}
+VOICE = 'voice.img'                # SYNC's own voice control; /fs/Nuance holds it and the navigation voices
 LICENCE_FROM_END = 0xFD200        # where APP_SUM (IVSU_Install_License) keeps the licence text in the DPS
 PART = r'[A-Z0-9]{3,6}-[A-Z0-9]{4,8}-[A-Z0-9]{1,5}'
 
@@ -61,11 +64,11 @@ def boot_sector(entries):
     for i, e in enumerate(entries): s[446 + 16 * i:462 + 16 * i] = e
     s[510:512] = b'\x55\xaa'; return bytes(s)
 
-def images(folder):
-    """[(name, package, member, size)] for every map_/voice_nav_ image in the package folder. Reads every package to
-    its end, so a package that was not downloaded completely is found before anything is changed."""
+def images(folder, only=None):
+    """[(name, package, member, size)] for every map and voice image in the package folder (only: in this package of
+    it). Reads every package to its end, so one that was not downloaded completely is found before anything is changed."""
     out = []
-    pk = sorted(f for f in os.listdir(folder) if f.upper().endswith(('.TAR.GZ', '.TGZ')) and not f.startswith('.'))
+    pk = [only] if only else sorted(f for f in os.listdir(folder) if f.upper().endswith(('.TAR.GZ', '.TGZ')) and not f.startswith('.'))
     for i, f in enumerate(pk):
         print(f'  checking {i + 1}/{len(pk)}: {f}', flush=True)
         try:
@@ -74,7 +77,7 @@ def images(folder):
                     name = os.path.basename(m.name)
                     if m.isfile() and name.endswith('.img') and name.startswith(tuple(TYPES)):
                         head = t.extractfile(m).read(0x2004)         # each image is a QNX6 filesystem: superblock at 8 KiB
-                        if head[0x2000:] != b'\x22\x11\x19\x68': raise Problem(f'{f}: {name} is not a map image this unit can read')
+                        if head[0x2000:] != b'\x22\x11\x19\x68': raise Problem(f'{f}: {name} is not an image this unit can read')
                         out.append((name.replace('_new.img', '.img'), os.path.join(folder, f), m.name, m.size))
         except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
             raise Problem(f'{f} is damaged or incomplete ({e}). Download it again.')
@@ -82,50 +85,86 @@ def images(folder):
     for x in out:
         if x[0] in seen: raise Problem(f'{x[0]} is in two packages: {os.path.basename(seen[x[0]])} and {os.path.basename(x[1])}. Keep one.')
         seen[x[0]] = x[1]
-    return sorted(out, key=lambda x: (x[0].startswith('voice'), x[0]))
+    return sorted(out, key=order)
+
+def order(x): return x[0] == VOICE, x[0].startswith('voice'), x[0]           # voice control last
+def layout():
+    """the images on the disk now: [{name, type, ebr, off, size, pkg}]"""
+    if not os.path.exists(MAPS): return []
+    try:
+        with open(LAYOUT) as f: return json.load(f)['parts']
+    except (OSError, ValueError, KeyError): return []
+def save_layout(parts):
+    with open(LAYOUT + '.tmp', 'w') as f: json.dump({'about': 'logical partitions of out/maps.qcow2 (emmc_grow.py)', 'parts': parts}, f, indent=1)
+    os.replace(LAYOUT + '.tmp', LAYOUT)
+def place(x, off):
+    """one image from `off` on: one EBR (1 MiB slot) followed by the data, 1 MiB aligned; and where the next one starts"""
+    name, pkg, _, size = x
+    return ({'name': name, 'type': next(v for k, v in TYPES.items() if name.startswith(k)), 'ebr': off, 'off': off + MiB,
+             'size': size, 'pkg': os.path.basename(pkg)}, off + MiB + ((size + MiB - 1) & ~(MiB - 1)))
+def link(nxt): return entry(0x05, nxt['ebr'] - EXT_START, nxt['off'] + nxt['size'] - nxt['ebr'])     # EBR -> next EBR
+def check_room(end, need):
+    import disk
+    if end > disk.limit():
+        raise Problem(f'this needs {end / GiB:.1f} GiB; the unit\'s disk has 64 GiB' +
+                      (f', {disk.config()["gib"]} GB of it for /fs/images' if disk.config().get('gib') else ''))
+    free = shutil.disk_usage(OUT).free
+    if free < need + GiB: raise Problem(f'not enough disk space: {(need + GiB) / GiB:.1f} GB needed, {free / GiB:.1f} GB free')
+def copy(x, img, off, step=lambda: None):
+    """an image's data into `img`: from its package, or from the disk as it is (member = its entry in the layout)"""
+    name, pkg, member, size = x; t0 = time.time(); done = 0
+    def put(b):
+        nonlocal done
+        write(img, off + done, b); done += len(b); step()
+        print(f'\r  {name}: {done // MiB}/{size // MiB} MiB', end='', flush=True)
+    if isinstance(member, dict):
+        while done < size: put(read(MAPS, member['off'] + done, min(256 * MiB, size - done)))
+    else:
+        with tarfile.open(pkg) as t:
+            src = t.extractfile(member)
+            while b := src.read(256 * MiB): put(b)
+    print(f'  ({time.time() - t0:.0f} s)')
 
 def build(imgs):
-    # layout: per image one EBR (1 MiB slot) followed by the data, 1 MiB aligned
+    """a new layer with these images. Voice control that is installed comes along unless imgs has it."""
+    old = next((p for p in layout() if p['name'] == VOICE), None)
+    if old and not any(x[0] == VOICE for x in imgs): imgs = imgs + [(VOICE, old['pkg'], old, old['size'])]
+    imgs = sorted(imgs, key=order)
     plan, off = [], EXT_START
-    for name, pkg, member, size in imgs:
-        plan.append({'name': name, 'type': next(v for k, v in TYPES.items() if name.startswith(k)), 'ebr': off,
-                     'off': off + MiB, 'size': size, 'pkg': os.path.basename(pkg)})
-        off += MiB + ((size + MiB - 1) & ~(MiB - 1))
-    import disk
-    if off > disk.limit():
-        raise Problem(f'the maps need {off / GiB:.1f} GiB; the unit\'s disk has 64 GiB' +
-                      (f', {disk.config()["gib"]} GB of it for /fs/images' if disk.config().get('gib') else ''))
-    new = MAPS + '.new'                                                       # the old maps stay until this one is complete
+    for x in imgs: p, off = place(x, off); plan.append(p)
+    check_room(off, sum(x[3] for x in imgs))
+    new = MAPS + '.new'                                                       # the old layer stays until this one is complete
     if os.path.exists(new): os.unlink(new)
-    need = sum(x[3] for x in imgs) + GiB
-    free = shutil.disk_usage(OUT).free
-    if free < need: raise Problem(f'not enough disk space: {need / GiB:.1f} GB needed, {free / GiB:.1f} GB free')
     try:
         run(tool('qemu-img'), 'create', '-q', '-f', 'qcow2', '-b', os.path.abspath(BASE), '-F', 'qcow2', new, '64G')
         mbr = bytearray(read(new, 0, SECT))
         mbr[446 + 48:462 + 48] = entry(0x05, EXT_START, DISK - EXT_START)    # slot 4: extended partition
         write(new, 0, bytes(mbr))
         for i, p in enumerate(plan):                                          # EBR chain (offsets: own EBR / ext start)
-            e = [entry(p['type'], MiB, p['size'])]
-            if i + 1 < len(plan): e.append(entry(0x05, plan[i + 1]['ebr'] - EXT_START, plan[i + 1]['off'] + plan[i + 1]['size'] - plan[i + 1]['ebr']))
-            write(new, p['ebr'], boot_sector(e))
-        for p, (name, pkg, member, size) in zip(plan, imgs):
-            t0 = time.time()
-            with tarfile.open(pkg) as t:
-                src = t.extractfile(member); done = 0
-                while True:
-                    b = src.read(256 * MiB)
-                    if not b: break
-                    write(new, p['off'] + done, b); done += len(b)
-                    print(f'\r  {name}: {done // MiB}/{size // MiB} MiB', end='', flush=True)
-            print(f'  ({time.time() - t0:.0f} s)')
+            write(new, p['ebr'], boot_sector([entry(p['type'], MiB, p['size'])] + [link(n) for n in plan[i + 1:i + 2]]))
+        for p, x in zip(plan, imgs): copy(x, new, p['off'])
         os.replace(new, MAPS)
     finally:
         if os.path.exists(new): os.unlink(new)
-    with open(LAYOUT, 'w') as f: json.dump({'about': 'logical partitions of out/maps.qcow2 (emmc_grow.py)', 'parts': plan}, f, indent=1)
+    save_layout(plan)
+
+def add_voice(x):
+    """the voice control image onto the disk as it is, behind the maps (which are not copied again); includes attach()"""
+    parts = [p for p in layout() if p['name'] != VOICE]
+    if not parts: build([x]); attach(); return
+    def keep():                                                               # run.py drops a state that is older than its base
+        if os.path.exists(STATE): os.utime(STATE)
+    last = parts[-1]; own = entry(last['type'], MiB, last['size'])
+    p, end = place(x, last['ebr'] + MiB + ((last['size'] + MiB - 1) & ~(MiB - 1)))
+    check_room(end, p['size'])
+    # Out of the chain first and back in at the end: stopped half way, the unit just has no voice control.
+    save_layout(parts); write(MAPS, last['ebr'], boot_sector([own])); keep(); attach()    # attach: the state links its /fs/images to the last EBR
+    copy(x, MAPS, p['off'], keep)
+    write(MAPS, p['ebr'], boot_sector([entry(p['type'], MiB, p['size'])]))
+    write(MAPS, last['ebr'], boot_sector([own, link(p)])); save_layout(parts + [p]); keep(); attach()
 
 def attach():
-    """put the unit's state on top of the maps layer, keeping it (run.py would start anew otherwise)"""
+    """put the unit's state on top of the new layer, keeping it (run.py would start anew otherwise)"""
     if not os.path.exists(STATE): return False
     size = size_of(STATE); dps = read(STATE, size - MiB, MiB) if size != DISK else None
     # grow first: grown on top of the larger maps layer, qemu-img would fill the new part with zeros and hide the maps
@@ -135,8 +174,8 @@ def attach():
     mbr = read(MAPS, 0, SECT)
     if read(STATE, 0, SECT) != mbr: write(STATE, 0, mbr)
     import disk; disk.relayout(STATE)                                         # a larger /fs/images (tools/disk.py)
-    with open(LAYOUT) as f: first = json.load(f)['parts'][0]
-    if read(STATE, first['off'] + 0x2000, SECT)[:4] != b'\x22\x11\x19\x68': raise Problem('the maps are not visible to the unit (bug in emmc_grow.py)')
+    for p in layout():
+        if read(STATE, p['off'] + 0x2000, SECT)[:4] != b'\x22\x11\x19\x68': raise Problem(f'{p["name"]} is not visible to the unit (bug in emmc_grow.py)')
     os.utime(STATE)                                                           # newer than its base (run.py checks)
     return True
 
