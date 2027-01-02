@@ -171,8 +171,7 @@ class Host:
     """Serves the chips to one QEMU at a time."""
     def __init__(self, chips):
         self.chips = chips; self.conn = None; self.lock = threading.Lock(); self.table = None
-        self.left = {}                            # chips just switched off: a request can still be on its way, and SYNC stops
-                                                  # reading both motion sensors after one that is not acknowledged
+        self.left = {}                            # chips just switched off: a request can still be on its way
         self.busy = threading.Lock()              # a transfer or a change of a value: one at a time
         for chip in chips.values(): chip.host = self
 

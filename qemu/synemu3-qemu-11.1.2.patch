@@ -291,7 +291,7 @@
          /* XXX: using gettimeofday leads to problems if the date
 --- a/hw/arm/omap5-uevm.c
 +++ b/hw/arm/omap5-uevm.c
-@@ -0,0 +1,1295 @@
+@@ -0,0 +1,1297 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + *
@@ -986,11 +986,13 @@
 +            s->raw &= ~(IS_RRDY | IS_XRDY | IS_RDR | IS_XDR);
 +            s->raw |= IS_ARDY;
 +            s->active = false;
-+            s->reg[I2C_CON / 4] &= ~3u;          /* STT/STP self-clear */
 +        }
 +    }
 +    if (!s->active) {
 +        s->raw &= ~IS_BB;
++        /* STT/STP clear themselves, also after a NACK: the driver then adds STP to what it reads here, and with STT
++         * still set that would start a transfer nobody serves, with an interrupt that never ends */
++        s->reg[I2C_CON / 4] &= ~3u;
 +    }
 +    qemu_set_irq(s->irq, (s->raw & s->ie) != 0);
 +}

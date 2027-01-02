@@ -16,8 +16,8 @@ Switch a chip on and change its values while SYNC runs; no restart is needed. *U
 | Accelerometer (ADXL312 type) | force on three axes | reads it all the time, for the navigation |
 | Power chip (TI Palmas family) | why the unit last switched off | reads it once at each start, so restart the unit to see it |
 
-*Does not answer* makes a sensor fail, to see how SYNC copes: after one failed request it stops reading both motion
-sensors until the unit restarts.
+*Does not answer* makes a sensor fail, to see how SYNC copes: it keeps asking, and goes on reading when the sensor answers
+again.
 
 Not known yet: whether a positive gyro value is a left or a right turn, and whether the accelerometer shows 1 or -1 g at
 rest. The sensors do not follow the GPS position.

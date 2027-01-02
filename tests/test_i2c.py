@@ -353,6 +353,14 @@ class Board(unittest.TestCase):
         while time.time() < stop: self.assertIsNotNone(self.xfer(5, 0x53, 1, b'\x32')); self.assertIsNotNone(self.xfer(5, 0x53, 6)); n += 1
         t.join(); self.assertGreater(n, 100)
 
+    def test_stop_after_a_refusal(self):
+        self.chips[5, 0x53].set('fail', True)
+        for bus, addr in (5, 0x53), (4, 0x10):                                  # 4:10 is asleep: refuses the first access
+            self.assertIsNone(self.xfer(bus, addr, 1, b'\x32')); con = self.get(bus, CON); self.assertEqual(con & 1, 0)
+            self.put(bus, STAT, 0xffff); self.put(bus, IE, 0x601f); self.put(bus, CON, con | 2)      # as QNX's driver does
+            self.assertEqual(self.get(bus, STAT) & (XRDY | RRDY | BB), 0)        # no new transfer
+        self.assertEqual(self.table()[5, 0x53, 0x32, True]['failed'], 1)
+
     def test_gpio(self):
         datain = 0x48051000 + 0x138                                             # GPIO7
         before = int(self.cmd(f'readl {datain:#x}')[1], 16)
