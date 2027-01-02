@@ -36,6 +36,12 @@
   body.portrait #unit { aspect-ratio: 1000 / 1312; height: max(560px, calc(100vh - 80px)); max-width: 100%; }
   body.portrait #glass { left:18.6%!important;top:3.963%!important;width:62.8%!important;height:76.585%!important; border-radius: 0; }
   body.portrait #console { width: 100%; min-width: 0; height: 320px; }
+  /* the voice button is on the steering wheel: it stands beside the unit, in the corner the faceplate leaves free */
+  #voice { right: 0; top: 2.5%; width: 46px; height: 46px; padding: 9px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--fg);
+           cursor: pointer; touch-action: none; }
+  #voice:hover, #voice:focus-visible { border-color: var(--acc); outline: none; } #voice.down { background: var(--acc); border-color: var(--acc); color: #fff; }
+  @media (max-width: 600px) { #voice { width: 32px; height: 32px; padding: 6px; } }
+  #voice svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .hot.off { cursor: not-allowed; } .hot.off:hover { box-shadow: inset 0 0 0 2px rgba(160,160,160,.35); }
   /* climate panel */
   #clim { width: 0; min-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: none; }
@@ -172,6 +178,9 @@
       <canvas id="screen" width="1280" height="800"></canvas>
       <div id="nosignal">waiting for the emulator…</div>
     </div>
+    <button class="at hot" id="voice" data-key="voice" title="Voice control: the button on the steering wheel" aria-label="Voice control">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="15.5" cy="8" r="3.8"/><path d="M8.7 20.5v-1.2a4.8 4.8 0 0 1 4.8-4.8h4a4.8 4.8 0 0 1 4.8 4.8v1.2"/><path d="M8.6 5.4a5.6 5.6 0 0 0 0 5.2M5.4 3.6a9.4 9.4 0 0 0 0 8.8M2.2 1.8a13.2 13.2 0 0 0 0 12.4"/></svg>
+    </button>
     <div class="wide">
     <div class="at knob" id="vol"  data-rot="vol"  data-push="power" style="left:10.4%;top:75.3%;width:11.1%;height:16.6%" title="VOL: drag/scroll to turn, click to push (power)"><div class="mark"></div></div>
     <div class="at knob" id="tune" data-rot="tune" style="left:79.6%;top:74.2%;width:10.6%;height:15.9%" title="TUNE: drag/scroll to turn"><div class="mark"></div></div>
@@ -350,9 +359,12 @@ cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 /* ---------- buttons ---------- */
 document.querySelectorAll('.hot[data-key]').forEach(b => {
   const k = b.dataset.key;
-  b.addEventListener('pointerdown', e => { b.classList.add('down'); b.setPointerCapture(e.pointerId); post('/key', { k, down: 1 }); log('key ' + k); });
+  const press = () => { b.classList.add('down'); post('/key', { k, down: 1 }); log('key ' + k); };
+  b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); press(); });
   const rel = () => { if (!b.classList.contains('down')) return; b.classList.remove('down'); post('/key', { k, down: 0 }); };
   b.addEventListener('pointerup', rel); b.addEventListener('pointercancel', rel);
+  b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) press(); } });
+  b.addEventListener('keyup', rel); b.addEventListener('blur', rel);
 });
 
 /* ---------- knobs: drag around the centre (15 deg = 1 detent) or scroll; VOL click = push ----------

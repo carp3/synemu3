@@ -5059,3 +5059,211 @@
      } else {
          uint32_t h = tb_jmp_cache_hash_func(tb->pc);
  
+--- a/meson.build	2027-01-02 12:33:29
++++ b/meson.build	2027-01-02 12:33:29
+@@ -1764,7 +1764,7 @@
+ 
+ coreaudio = not_found
+ if not get_option('coreaudio').auto() or (host_os == 'darwin' and have_system)
+-  coreaudio = dependency('appleframeworks', modules: 'CoreAudio',
++  coreaudio = dependency('appleframeworks', modules: ['CoreAudio', 'AudioToolbox'],
+                          required: get_option('coreaudio'))
+ endif
+ 
+--- a/audio/coreaudio.m	2027-01-02 12:33:29
++++ b/audio/coreaudio.m	2027-01-02 12:33:29
+@@ -24,6 +24,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include <CoreAudio/CoreAudio.h>
++#include <AudioToolbox/AudioToolbox.h>
+ #include <pthread.h>            /* pthread_X */
+ 
+ #include "qemu/main-loop.h"
+@@ -648,16 +649,172 @@
+ 
+     core->enabled = enable;
+     update_out_device_playback_state(core);
++}
++
++/*
++ * Capture (synemu3): an audio queue on the default input device. It exists only while the guest records, so macOS
++ * shows the microphone as in use only then, and each recording takes the device that is the default at that moment.
++ * The queue converts to the rate asked for. Starting a device can take long (Bluetooth): that runs on "work", in order.
++ */
++#define IN_BUFFERS 4
++
++typedef struct coreaudioVoiceIn {
++    HWVoiceIn hw;
++    pthread_mutex_t mutex;          /* ring, pos, len: the queue's callback runs on a thread of its own */
++    uint8_t *ring;
++    size_t size, pos, len;
++    dispatch_queue_t work;
++    AudioQueueRef queue;            /* used on "work" only */
++    bool enabled;
++} CoreaudioVoiceIn;
++
++static void in_queue_cb(void *opaque, AudioQueueRef queue, AudioQueueBufferRef buf, const AudioTimeStamp *start,
++                        UInt32 npackets, const AudioStreamPacketDescription *desc)
++{
++    CoreaudioVoiceIn *core = opaque;
++    const uint8_t *src = buf->mAudioData;
++    size_t n = buf->mAudioDataByteSize;
++
++    pthread_mutex_lock(&core->mutex);
++    if (core->enabled) {
++        for (size_t i = 0; i < n; ) {
++            size_t to = (core->pos + core->len) % core->size;
++            size_t part = MIN(n - i, core->size - to);
++
++            memcpy(core->ring + to, src + i, part);
++            core->len += part;
++            i += part;
++            if (core->len > core->size) {                   /* nobody reads: the oldest sound goes */
++                core->pos = (core->pos + core->len - core->size) % core->size;
++                core->len = core->size;
++            }
++        }
++    }
++    pthread_mutex_unlock(&core->mutex);
++    AudioQueueEnqueueBuffer(queue, buf, 0, NULL);           /* fails once the queue stops */
++}
++
++static void in_queue_stop(CoreaudioVoiceIn *core)
++{
++    if (core->queue) {
++        AudioQueueDispose(core->queue, true);
++        core->queue = NULL;
++    }
++}
++
++static void in_queue_start(CoreaudioVoiceIn *core)
++{
++    AudioStreamBasicDescription format = {
++        .mFormatID = kAudioFormatLinearPCM,
++        .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
++        .mSampleRate = core->hw.info.freq,
++        .mBitsPerChannel = 16,
++        .mChannelsPerFrame = core->hw.info.nchannels,
++        .mBytesPerFrame = core->hw.info.bytes_per_frame,
++        .mBytesPerPacket = core->hw.info.bytes_per_frame,
++        .mFramesPerPacket = 1,
++    };
++    UInt32 bytes = core->hw.info.freq / 100 * core->hw.info.bytes_per_frame;        /* 10 ms */
++    OSStatus status;
++
++    in_queue_stop(core);
++    status = AudioQueueNewInput(&format, in_queue_cb, core, NULL, NULL, 0, &core->queue);
++    if (status != noErr) {
++        core->queue = NULL;
++        coreaudio_logerr2(status, "capture", "Could not open the microphone");
++        return;
++    }
++    for (int i = 0; i < IN_BUFFERS && status == noErr; i++) {
++        AudioQueueBufferRef buf;
++
++        status = AudioQueueAllocateBuffer(core->queue, bytes, &buf);
++        if (status == noErr) {
++            status = AudioQueueEnqueueBuffer(core->queue, buf, 0, NULL);
++        }
++    }
++    if (status == noErr) {
++        status = AudioQueueStart(core->queue, NULL);
++    }
++    if (status != noErr) {
++        coreaudio_logerr2(status, "capture", "Could not start the microphone");
++        in_queue_stop(core);
++    }
+ }
+ 
++static int coreaudio_init_in(HWVoiceIn *hw, struct audsettings *as)
++{
++    CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
++    struct audsettings obt_as = *as;
++
++    obt_as.fmt = AUDIO_FORMAT_S16;
++    obt_as.nchannels = 1;                                   /* the mixer gives both sides the same */
++    obt_as.big_endian = HOST_BIG_ENDIAN;
++    audio_pcm_init_info(&hw->info, &obt_as);
++    hw->samples = obt_as.freq / 10;
++    core->size = (size_t)obt_as.freq / 2 * hw->info.bytes_per_frame;                /* half a second */
++    core->ring = g_malloc(core->size);
++    core->pos = core->len = 0;
++    core->queue = NULL;
++    core->enabled = false;
++    pthread_mutex_init(&core->mutex, NULL);
++    core->work = dispatch_queue_create("synemu3.microphone", DISPATCH_QUEUE_SERIAL);
++    return 0;
++}
++
++static void coreaudio_enable_in(HWVoiceIn *hw, bool enable)
++{
++    CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
++
++    pthread_mutex_lock(&core->mutex);
++    core->enabled = enable;
++    core->pos = core->len = 0;
++    pthread_mutex_unlock(&core->mutex);
++    dispatch_async(core->work, ^{
++        if (enable) {
++            in_queue_start(core);
++        } else {
++            in_queue_stop(core);
++        }
++    });
++}
++
++static void coreaudio_fini_in(HWVoiceIn *hw)
++{
++    CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
++
++    dispatch_sync(core->work, ^{ in_queue_stop(core); });
++    dispatch_release(core->work);
++    pthread_mutex_destroy(&core->mutex);
++    g_free(core->ring);
++}
++
++static size_t coreaudio_read(HWVoiceIn *hw, void *buf, size_t size)
++{
++    CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
++    size_t done = 0;
++
++    pthread_mutex_lock(&core->mutex);
++    size = MIN(size, core->len);
++    while (done < size) {
++        size_t part = MIN(size - done, core->size - core->pos);
++
++        memcpy((uint8_t *)buf + done, core->ring + core->pos, part);
++        core->pos = (core->pos + part) % core->size;
++        core->len -= part;
++        done += part;
++    }
++    pthread_mutex_unlock(&core->mutex);
++    return done;
++}
++
+ static void audio_coreaudio_class_init(ObjectClass *klass, const void *data)
+ {
+     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_CLASS(klass);
+ 
+     k->max_voices_out = 1;
+-    k->max_voices_in = 0;
++    k->max_voices_in = 1;
+     k->voice_size_out = sizeof(CoreaudioVoiceOut);
+-    k->voice_size_in = 0;
++    k->voice_size_in = sizeof(CoreaudioVoiceIn);
+ 
+     k->init_out = coreaudio_init_out;
+     k->fini_out = coreaudio_fini_out;
+@@ -670,6 +827,11 @@
+     /* wrapper for audio_generic_put_buffer_out */
+     k->put_buffer_out = coreaudio_put_buffer_out;
+     k->enable_out = coreaudio_enable_out;
++    k->init_in = coreaudio_init_in;
++    k->fini_in = coreaudio_fini_in;
++    k->read = coreaudio_read;
++    k->run_buffer_in = audio_generic_run_buffer_in;
++    k->enable_in = coreaudio_enable_in;
+ }
+ 
+ static const TypeInfo audio_types[] = {

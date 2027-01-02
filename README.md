@@ -93,6 +93,9 @@ appears after about half a minute on a fast Mac, and after about 5 minutes on a 
 stop it and delete `out/state.qcow2`.
 
 Sound plays through your computer's speakers and the unit hears your microphone (`SYNEMU_MIC=0` gives it silence).
+The microphone is only on while SYNC listens. macOS asks once whether the program you started the unit from may use it.
+The round button beside the unit is the voice button of the steering wheel. SYNC's own voice control needs Ford's voice
+package (`5U5T-14G391-...`), which the setup cannot add yet; without it the button does nothing in SYNC.
 On a Linux computer without a sound server (a server, a container) the unit runs without sound.
 SYNC's volume control acts on the car's amplifier, which isn't emulated: set the level on your computer.
 
@@ -210,6 +213,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | AsBuilt configuration | ✅ | Answered from `config/asbuilt.json`: the values SYNC asks for at its start; which one is which was found by testing (`vmcu_oidmap.json`) |
 | GPS, gyro, accelerometer | ✅ | Position from the web interface; speed and heading follow from how it moves (or `"speed"`, `"course"` in `out/glctl/gps.json`); the motion sensors report the car at rest, or the values you set on the I2C page |
 | I2C chips of your own | ⚠️ experimental | Written in Python, or a real chip on a USB adapter (CH341A) or a Linux I2C bus; real chips are not tested yet. See the [guide](docs/i2c.md) |
+| Voice button (steering wheel) | ⚠️ needs Ford's voice data | Sent over CAN as the instrument cluster does it. Speech recognition is SYNC's own and worked with the voice package, which the setup cannot add yet |
 | Sound and microphone | ✅ | Board model of the three audio ports; the stock QNX driver runs unchanged |
 | USB flash drive | ✅ | QEMU's USB controller in the OMAP5 layout; a zip becomes a FAT32 stick |
 | Navigation | ⚠️ with maps | The original app, once maps are added; route guidance works when the position moves along the route |
@@ -222,7 +226,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 | Bluetooth | ⚠️ experimental | A Bluetooth chip for SYNC's own Bluetooth software. Off by default: switch it on under Features in the web interface. By itself it finds no phone; on Linux it can use your computer's adapter: stop the system's Bluetooth service, start the unit with `SYNEMU_BT=own ./start.sh` and run `sudo python3 bluetooth.py --adapter 0`. Calls have no sound |
 | CarPlay | ❌ | |
 
-Also missing: the steering wheel's voice button, so voice commands can't be started; on the camera screen,
+Also missing: the other buttons of the steering wheel; the beep at a touch (the car's radio makes it); on the camera screen,
 cross-traffic alert, guide lines and zoom (they come from modules that aren't emulated). The emulated unit starts more
 slowly than a real one.
 

@@ -20,7 +20,7 @@ class PerformanceMode(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in ('features.py', 'hostipc.py', 'run.py'):
+        for name in ('features.py', 'hostipc.py', 'ports.py', 'run.py'):
             shutil.copyfile(ROOT / name, self.root / name)
         (self.root / 'config').mkdir()
         (self.root / 'out').mkdir()
@@ -75,14 +75,14 @@ class PerformanceMode(unittest.TestCase):
             self.config.write_text(json.dumps({'lite': lite}))
             args = ['run.py', '--disk', 'unused.raw', '--qemu', 'unused']
             with self.subTest(platform=platform, lite=lite, legacy=legacy), \
-                 patch.dict(sys.modules), patch.object(sys, 'path', sys.path.copy()), \
+                 patch.dict(sys.modules, camera=Mock()), patch.object(sys, 'path', sys.path.copy()), \
                  patch.object(sys, 'platform', platform), patch.object(sys, 'argv', args), \
                  patch.dict(os.environ, SYNEMU_WINDOWS_PACED=str(int(legacy))), \
                  patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'', b'')), \
                  patch('subprocess.Popen', side_effect=SystemExit) as popen, \
                  patch('os.execvpe', side_effect=SystemExit) as execute, patch('sys.stdout', new=io.StringIO()):
                 os.environ.pop('SYNC3_SMP', None)
-                for name in ('features', 'hostipc'): sys.modules.pop(name, None)
+                for name in ('features', 'hostipc', 'ports'): sys.modules.pop(name, None)
                 with self.assertRaises(SystemExit): runpy.run_path(str(self.root / 'run.py'))
                 cmd = popen.call_args[0][0] if os.name == 'nt' else execute.call_args[0][1]
                 self.assertEqual(cmd[cmd.index('-smp') + 1], '1' if shift else '2')

@@ -305,6 +305,23 @@ Pick the lowest layer that is still simple, in this order:
   took 0.6 s on a slow PC, and the assistant's voice in Android Auto, which comes in many pieces, was mostly silence.
 - Not modelled: the codec on I²C (a register file), the McBSP FIFO and its interrupts, volume (the car's amplifier).
 
+- QEMU's CoreAudio backend has no input; our patch adds it (`audio/coreaudio.m`, an AudioQueue, mono or as the guest asks).
+  It exists only while SYNC records. Start and stop run on a serial dispatch queue: the first start waits for the user's
+  answer to macOS's microphone question, which must not hold up QEMU. To check it: `waverec` on the unit (needs
+  `LD_LIBRARY_PATH` with `/fs/mp/lib`), and `pmset -g assertions` shows when the Mac's microphone is in use.
+- The beep at a touch is not SYNC's: it sends 0x120 = 1, then 0, and the car's radio beeps. We ignore it on
+  purpose: a beep of our own was tried and sounded bad (2027-01-02). Do not use 0x120 as a sign for a tuner key either.
+
+### Voice button (`vmcu.py` `wheel_frame()`, `/key` with `voice`)
+
+- AsBuilt DE00 byte 1 bits 2-0 (OID 160,1) says how the steering wheel's buttons reach SYNC; `HMI_AL` ignores the other ways.
+  2 = through the instrument cluster (a Fiesta): 0x2A1, decoded b0..b3 = four button numbers, b4/b5 = their state, a nibble each,
+  the high one first (1 pressed, 0 released; the number stays in the release). Voice is 48 (the table is in `HMI_AL`'s memory).
+  1 = directly: 0x081, one bit per button plus one "exists" bit each. We send both; only the first was tried to the end.
+- `VCA_Manager` starts the recogniser (`VCA_APP`) only when `/fs/Nuance` has its data: Ford's package 5U5T-14G391 (one QNX6
+  image, `voice_new.img`, 2 GB), mounted by hand as partition type 184 for the test. `tools/emmc_grow.py` does not know it yet.
+  It is ready about a minute after the start; a press before that does nothing. A second press ends the session.
+
 ### eMMC (MMC2)
 
 - The QNX driver uses DMA only if CAPA bit 22 (SDMA) is set, and ADMA2 if HL_HWINFO bit 0 (wrapper register at
@@ -596,7 +613,7 @@ Pick the lowest layer that is still simple, in this order:
 - Sound from the phone was heard on Linux (a Galaxy S25). The assistant hears the host's microphone since PR #8 (see
   "Sound": capture used to be three quarters silence; and `vmcu.py`'s audio head unit hands the sound back afterwards).
   The host microphone is in use only while SYNC records: at idle no sDMA channel reads a McBSP receive register (checked
-  after boot, 2026-12-23). QEMU's CoreAudio backend has no input, so on macOS the unit always hears silence.
+  after boot, 2026-12-23).
 - `MM_GalService` gives the assistant's voice (16 kHz) a buffer of 1 to 2 fragments of 40 ms and all other sound 7 to 8,
   and after every gap it fills that buffer with silence. Under emulation the voice came in dozens of pieces.
   `emmc_patch.py` gives both the larger buffer (same file in NU5T-14G381-AD and -AE); the voice starts 0.25 s later.

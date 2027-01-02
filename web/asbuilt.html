@@ -14,7 +14,6 @@
   header a { color: var(--acc); text-decoration: none; }
   .sp { flex: 1; }
   .meta { color: var(--dim); font-size: 12px; }
-  .meta b { color: var(--fg); font-weight: 500; }
   button, select, input { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
   button { cursor: pointer; }
   button.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
@@ -58,8 +57,6 @@
 </header>
 <header>
   <h1>AsBuilt · APIM (7D0)</h1>
-  <select id="model" title="Target vehicle"></select>
-  <span class="meta">saved <b id="saved">–</b> · from <b id="source">–</b></span>
   <span class="sp"></span>
   <button id="import">Import .ab…</button>
   <a href="/api/asbuilt/export"><button>Export .ab</button></a>
@@ -98,9 +95,6 @@ async function api(path, body) {
 }
 function setState(st) {
   ST = st; saved = { ...st.blocks }; cur = { ...st.blocks };
-  $('#saved').textContent = st.saved ? st.saved.replace('T', ' ') : 'never';
-  $('#source').textContent = st.source || '–';
-  $('#model').innerHTML = Object.entries(st.models).map(([k, v]) => `<option value="${k}" ${v === st.model ? 'selected' : ''}>${v}</option>`).join('');
   $('#banner').classList.toggle('show', !!st.restart_needed);
   render();
 }
@@ -138,10 +132,9 @@ function msg(t, bad) { $('#msg').textContent = t; $('#msg').style.color = bad ? 
 $('#revert').onclick = () => { cur = { ...saved }; msg(''); render(); };
 $('#save').onclick = async () => {
   const blocks = {}; Object.keys(cur).filter(changed).forEach(a => blocks[a] = cur[a]);
-  try { setState(await api('/api/asbuilt', { blocks, model: $('#model').value })); msg('Saved to config/asbuilt.json.'); }
+  try { setState(await api('/api/asbuilt', { blocks })); msg('Saved to config/asbuilt.json.'); }
   catch (e) { msg(e.message, true); }
 };
-$('#model').onchange = async () => { try { setState(await api('/api/asbuilt', { blocks: {}, model: $('#model').value })); } catch (e) { msg(e.message, true); } };
 $('#restart').onclick = async () => { await api('/api/restart', {}); $('#banner').classList.remove('show'); msg('Applying: SYNC restarts, stores the new AsBuilt, then restarts once more (about 4 minutes)…'); pollApply(); };
 async function pollApply() {            // server reports 'restarting (1/2)' / 'storing AsBuilt' / 'restarting (2/2)'
   for (;;) {

@@ -678,9 +678,8 @@ def gps_get():
 
 def asbuilt_state():
     cfg = asbuilt.load()
-    return {'model': cfg.get('model'), 'saved': cfg.get('saved', ''), 'source': cfg.get('source', ''),
-            'blocks': cfg['blocks'], 'checksums': {a: '%02X' % c for a, _, c in asbuilt.lines(cfg)},
-            'layout': asbuilt.LAYOUT, 'models': asbuilt.MODELS, 'restart_needed': ASB_DIRTY[0], 'applying': APPLYING[0]}
+    return {'blocks': cfg['blocks'], 'checksums': {a: '%02X' % c for a, _, c in asbuilt.lines(cfg)},
+            'layout': asbuilt.LAYOUT, 'restart_needed': ASB_DIRTY[0], 'applying': APPLYING[0]}
 
 def features_state():
     run = features.running() if get_state()['vm'] else features.load()
@@ -1152,7 +1151,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/key':
             # the Fiesta faceplate is a LIN node (ICP, frame 0x002): vmcu.py builds the frame (see ICP there)
             line = None
-            if req.get('k') in ICP_KEYS: line = 'icp %d %s' % (ICP_KEYS[req['k']], 'down' if req.get('down') else 'up')
+            if req.get('k') == 'voice': line = 'icp voice %s' % ('down' if req.get('down') else 'up')      # steering wheel (CAN)
+            elif req.get('k') in ICP_KEYS: line = 'icp %d %s' % (ICP_KEYS[req['k']], 'down' if req.get('down') else 'up')
             elif req.get('rot') in ('vol', 'tune') and int(req.get('n', 0)):
                 line = 'knob %s %d' % (req['rot'], max(-7, min(8, int(req['n']))))
             if line:
@@ -1165,7 +1165,6 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/asbuilt':                      # save edited blocks (data bytes; checksums are computed)
             try:
                 cfg = asbuilt.load(); cfg['blocks'].update(asbuilt.normalize(req.get('blocks', {})))
-                if req.get('model') in asbuilt.MODELS: cfg['model'] = asbuilt.MODELS[req['model']]
                 asbuilt.save(cfg); ASB_DIRTY[0] = True
             except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
             return self.send(200, json.dumps(asbuilt_state()).encode())

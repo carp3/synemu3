@@ -2,7 +2,7 @@
 """APIM (7D0) AsBuilt store for synemu3.
 
 config/asbuilt.json keeps the unit's AsBuilt between restarts:
-    {"model": "Ford Fiesta 8\"", "saved": "<iso time>", "source": "...",
+    {"saved": "<iso time>", "source": "...",
      "blocks": {"7D0-01-01": "8A6A049A50", ...}}          data bytes only, hex, no checksum
 A line's checksum is (0x07 + 0xD0 + block + line + data bytes) & 0xFF (Forscan / UCDS .ab format).
 DE block n (DE00..DE08) = AsBuilt block n+1, its lines' data bytes concatenated.
@@ -17,7 +17,6 @@ import features, hostipc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF = os.path.join(ROOT, 'config')
 PATH = os.path.join(CONF, 'asbuilt.json')
-MODELS = {'fiesta8': 'Ford Fiesta 8"'}
 VIN_PLACEHOLDER = '00000000000000000'
 
 def scrub(name):
@@ -35,7 +34,7 @@ def checksum(addr, data):
     return (0x07 + 0xD0 + int(b, 16) + int(l, 16) + sum(data)) & 0xFF
 
 def blank():
-    return {'model': MODELS['fiesta8'], 'saved': '', 'source': 'blank',
+    return {'saved': '', 'source': 'blank',
             'blocks': {a: 'FF' * n for a, n in LAYOUT.items()}}
 
 def load():

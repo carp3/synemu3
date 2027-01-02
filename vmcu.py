@@ -277,8 +277,9 @@ def ahu_tx(cid, data):
     if cid in UNIT_RQ: units_tx(cid)
     if cid == 0x365 and data and CLIMATE and CLIMATE.signal(data[0]): climate_frames()
     if 0xC0 <= cid <= 0xC3 and data: AHU['req'][cid] = data[0]
-    if cid in (0xFA, 0xFB, 0xFC, 0xFE) and data: AHU.setdefault('tu', {})[cid] = data[0]
-    if cid == 0x120 and data and data[0] == 1: tuner_cmd(AHU.get('tu', {}))
+    if cid == 0xFE and data:
+        if data[0] not in (0, AHU.get('band')): tuner_cmd(data[0])
+        AHU['band'] = data[0]
     if data and RADIO.stations and TUNER['band'] == 'FM': RADIO.request(cid, data[0])
 def ahu_answer():
     r = AHU['req']; op = r.get(0xC3, 0)
@@ -317,8 +318,8 @@ def ahu_answer():
     if src >= 12: src = 0
     ahu_send([ahu_1e6(op_field, resp, src, sysb, prio, st, src, prio)])
     print(f'[vmcu] AHU: op {op} src {src} prio {prio} -> response {resp}', flush=True)
-# Tuner. The HMI's band/preset keys come as CCPU TX signals 0xFE (band: 1 FM, 5 AM, 7 DAB), 0xFA/0xFB/0xFC (preset),
-# latched by a 0x120 pulse; it switches its page only when the radio reports a change. Status frames (decoded order):
+# Tuner. The HMI's band/preset keys come as CCPU TX signals 0xFE (band: 1 FM, 5 AM, 7 DAB, back to 0 after 30 ms) and
+# 0xFA/0xFB/0xFC (preset); it switches its page only when the radio reports a change. Status frames (decoded order):
 # 0x2D5 ACU_Send_Signals: b0 CurrentRadioBand (1/2 = FM bank 1/2, 4+ = AM), b1 bits 2-3 InfotainmentAudio_St (1 = on),
 # b4 bits 0-2 + b5 = frequency (FM: 76 MHz + n * 50 kHz); 0x1E9 = PS name (8 chars); 0x2DE = DAB tuner (b0
 # CurrTURadioBand, SID b1..b3, b4 bit 7 SID valid); 0x2F5 b0 bits 4-7 CurrTUBand. Two demo stations, no AM. FM stations
@@ -341,8 +342,7 @@ def tuner_frames():
         CAN_DATA[0x1E9] = dec8(list(b'DEMO DAB'))
         CAN_DATA[0x2F5] = dec8([0x10, 0, 0, 0, 0, 0, 0, 0])
     EMU.update((0x2D5, 0x1E9, 0x2DE, 0x2F5)); AHU['push'] = True
-def tuner_cmd(sig):
-    band = sig.get(0xFE, 0)
+def tuner_cmd(band):
     if band in (1, 7):
         TUNER['band'] = 'FM' if band == 1 else 'DAB'
         TUNER['fmbank'] = 3 - TUNER['fmbank']           # 1 <-> 2: the HMI acts on a change of CurrentRadioBand
@@ -363,14 +363,22 @@ ICP = {'id': 0, 'cod': 0, 'vol': 0, 'rot': 0, 'idle_at': 0.0, 'knob_at': 0.0, 'n
 # Key events wait here and go out one by one, 0.1 s apart: a quick click brings "down" and "up" in one go, and the frame
 # would only ever show the release, so SYNC never saw the key.
 ICP_KEYS = []                                          # (time, id, 1 down / 0 up)
+# Voice button on the steering wheel. AsBuilt DE00 byte 1 bits 2-0 says how the wheel buttons reach SYNC (HMI_AL takes only
+# that way): 2 = through the instrument cluster (Fiesta, the default), message 0x2A1 with up to four button numbers, 48 is
+# voice; 1 = directly, 0x081 with one bit per button. Both are sent. Decoded order, 0x2A1: b0 BtnID_A, b4 high nibble its
+# coding (1 pressed; a release keeps the number). 0x081: b1 bit 5 pressed, b3 bit 5 "exists"; the others stay "not reported".
+def wheel_frame(voice, num=48):
+    CAN_DATA[0x2A1] = dec8([num, 0, 0, 0, voice << 4, 0, 0, 0]); CAN_DATA[0x081] = dec8([0, 0x20 * voice, 0, 0x20, 0, 0, 0, 0])
+    EMU.update((0x2A1, 0x081)); AHU['push'] = True
+wheel_frame(0, 0)
 def icp_due(): return bool(ICP_KEYS) and time.time() >= ICP['next_at']
 def icp_frame():
     v = max(-7, min(8, ICP['vol'])) + 7; r = max(-7, min(8, ICP['rot'])) + 7
     CAN_DATA[0x002] = dec8([0, ICP['id'], 0, 0, 0, ICP['cod'], 0, r << 4 | v]); AHU['push'] = True
 def icp_cmd(k, v):
     a = v.split()
-    if k == 'icp':                                     # "icp 24 down" / "icp 24 up"
-        ICP_KEYS.append((time.time(), int(a[0]), 1 if a[1] == 'down' else 0)); return
+    if k == 'icp':                                     # "icp 24 down" / "icp 24 up" / "icp voice down"
+        ICP_KEYS.append((time.time(), a[0] if a[0] == 'voice' else int(a[0]), 1 if a[1] == 'down' else 0)); return
     else:                                              # "knob vol 2" / "knob tune -1"
         ICP['vol' if a[0] == 'vol' else 'rot'] = int(a[1]); ICP['knob_at'] = time.time() + 0.3
     icp_frame()
@@ -378,8 +386,9 @@ def icp_tick():
     now = time.time()
     while ICP_KEYS and now - ICP_KEYS[0][0] > 3: ICP_KEYS.pop(0)      # nobody listened (the unit was off or asleep)
     if icp_due():
-        _, ICP['id'], ICP['cod'] = ICP_KEYS.pop(0); ICP['next_at'] = now + 0.1
-        ICP['idle_at'] = 0 if ICP['cod'] else now + 0.4; icp_frame()
+        _, key, cod = ICP_KEYS.pop(0); ICP['next_at'] = now + 0.1
+        if key == 'voice': wheel_frame(cod)
+        else: ICP['id'], ICP['cod'], ICP['idle_at'] = key, cod, 0 if cod else now + 0.4; icp_frame()
     if ICP['idle_at'] and now >= ICP['idle_at']: ICP['id'] = 0; ICP['idle_at'] = 0; icp_frame()
     if ICP['knob_at'] and now >= ICP['knob_at']: ICP['vol'] = ICP['rot'] = 0; ICP['knob_at'] = 0; icp_frame()
 def ahu_tick():
