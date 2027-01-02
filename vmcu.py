@@ -254,14 +254,16 @@ def car_clock(t):
 # RURequesterSystem (2,0,1), RUResRequestStatus (2,1,3: 1 deallocated, 2 allocated, 3 stacked, 4 granted), ARRequesterPriority (2,4,4),
 # RURequesterPriority (3,0,4), RUAudioSource (3,4,4). Enums from AudioModeResrcServer strings (e_AmfmRadio = 0 ...).
 # An interrupting source (voice 4, phone 6, ...: priority below the radio's 7) sits on top of the one that played before.
-# A car's head unit answers with four frames each: request = accepted, new source allocated, previous source stacked,
-# new source granted; release = accepted, previous source allocated, released source deallocated, previous source
-# granted. Without "stacked" the APIM forgets which app to resume, without the last "granted" it waits for ever: Android
+# A car's head unit answers step by step: request = accepted, new source allocated, previous source stacked (deallocated when
+# the new one replaces it), new source granted; release = accepted, previous source allocated, released source
+# deallocated, previous source granted; release all = accepted, each source deallocated, "none" (12) deallocated.
+# Without "stacked" the APIM forgets which app to resume, without the last "granted" it waits for ever: Android
 # Auto's music does not come back after the assistant, and MM_GalService asks again with every piece of sound until it
 # runs out of file descriptors and crashes.
 # With nothing left underneath (a USB stick removed while it plays, media replaced the radio) a car goes back to the radio,
 # with the same four frames. One frame with everything in it leaves the APIM in AUDIO_ST_CONN_WAIT_RELEASEAUDIOSRC_RSP: it
-# refuses every other source, and Android Auto plays silence.
+# refuses every other source, and Android Auto plays silence. "Release all" in one frame (up to v0.21.1) never finished either:
+# when an Android Auto session ended and came back, SYNC stayed in "Audio off" until the radio's power button was pressed.
 AHU = {'req': {}, 'clear_at': 0.0, 'stack': [], 'steps': []}    # stack: (source, priority); steps: frames still to send
 AHU_NONE = 12                                      # e_NotReqSrcType
 def ahu_1e6(op, resp, src, sysb, prio, st, rsrc, rprio):
@@ -291,9 +293,9 @@ def ahu_answer():
     # never requests a source, and the HMI's Audio tile stays "Loading".
     op_field = 0 if op in (4, 5) else op
     st = 4 if op == 1 else 1                       # granted / deallocated
-    stack = AHU['stack']; back = under = None
+    stack = AHU['stack']; back = under = None; gone = []
     if op == 1:
-        if prio >= 7: stack.clear()                # radio, media: replaces what played before
+        if prio >= 7: gone = [e for e in reversed(stack) if e[0] != src]; stack.clear()      # radio, media: replaces what played before
         stack[:] = [e for e in stack if e[0] != src] + [(src, prio)]
         if len(stack) > 1: under = stack[-2]
     elif op == 2:
@@ -301,7 +303,7 @@ def ahu_answer():
         stack[:] = [e for e in stack if e[0] != src]
         if top and not stack and src not in (0, 2): stack.append((0, 7))
         if top and stack: back = stack[-1]
-    elif op == 3: stack.clear()
+    elif op == 3: gone = stack[::-1]; stack.clear()
     if op == 1 and src in (0, 2): AHU['on'] = True         # radio (AM/FM/DAB) playing
     elif back: AHU['on'] = back[0] in (0, 2)
     elif op in (2, 3): AHU['on'] = False
@@ -314,6 +316,13 @@ def ahu_answer():
     if back:
         ahu_send([ahu_1e6(2, 1, src, sysb, prio, 0, AHU_NONE, 14), upd(2, back), upd(1, (src, prio)), upd(4, back)])
         print(f'[vmcu] AHU: op 2 src {src} prio {prio} -> released, back to src {back[0]}', flush=True); return
+    if op == 1:
+        me = (src, prio)
+        ahu_send([ahu_1e6(1, 1, src, sysb, prio, 0, AHU_NONE, 14), upd(2, me)] + [upd(1, e) for e in gone] + [upd(4, me)])
+        print(f'[vmcu] AHU: op 1 src {src} prio {prio} -> granted', flush=True); return
+    if op == 3:
+        ahu_send([ahu_1e6(3, 1, AHU_NONE, sysb, 14, 0, AHU_NONE, 14)] + [upd(1, e) for e in gone] + [upd(1, (AHU_NONE, 14))])
+        print(f'[vmcu] AHU: op 3 -> released {[e[0] for e in gone]}', flush=True); return
     if src >= 12: src = 0
     ahu_send([ahu_1e6(op_field, resp, src, sysb, prio, st, src, prio)])
     print(f'[vmcu] AHU: op {op} src {src} prio {prio} -> response {resp}', flush=True)
