@@ -56,6 +56,7 @@ extend it. Keep `README.md` user-facing; put developer notes here or in code com
 | `web/` | web interface (`server.py`, standard library only); every page starts with the same top bar (`#top`), copied into each HTML file |
 | `tools/fmods.py` | FMods installer and FMods Tools on the unit (Mods page) |
 | `tools/disk.py` | a larger `/fs/images` (room for apps and mods), Features page and new units |
+| `tools/snapshots.py`, `web/snapshots.html` | snapshots of the unit: copies of `state.qcow2` with what belongs to it |
 | `sh.py`, `mon.py`, `door.py` | root shell in the guest, QEMU monitor, door GPIO |
 | `web/files.html`, `tools/qfiles.py`, `src/shim/files.c` | Files page: the board model's file pipe and the unit's helper `/proc/boot/synemu-files` |
 | `web/terminal.html`, `web/vendor/xterm/` | Terminal page: xterm.js 6.0.0 and its fit add-on 0.11.0 (MIT, from npm, unchanged but for the source-map line) |
@@ -650,6 +651,19 @@ Pick the lowest layer that is still simple, in this order:
   the superblock root (one block holds 256 pointers). `chkqnx6fs` on a mounted filesystem only says "potentially
   unstable"; check an unmounted one (on the slow Windows PC it never finished, so the grow checks by mounting).
   `qemu-io` writes at most 2 GiB per command. QNX `wc` pads its numbers.
+
+### Snapshots (`tools/snapshots.py`, Snapshots page)
+
+- A snapshot is a copy of `out/state.qcow2` with `out/images.json`, `config/asbuilt.json` and the features that change the AsBuilt
+  (screen, climate, navigation: SYNC has stored what follows from them). The layers below are not copied, so `restore()` checks
+  or adapts them: see the top of the file. `out/ford-emmc.raw` is compared by samples, because a state only fits the exact image it was made on.
+- A restored state must be newer than its base (`os.utime`), or `run.py` deletes it at the next start. When the patch list changed since,
+  `restore()` removes `out/emmc.qcow2.patches`, and `run.py` then patches the clusters the state holds copies of, too.
+- `snap_job()` in `web/server.py` shuts the unit down normally to take one, and cuts the power (QEMU `quit`) to go back: what the unit
+  has not saved is lost anyway. Whatever fails, the unit is started again as it was.
+- No snapshots of the running unit (`savevm`): the board model has no migration state for its devices, and glhost, `vmcu.py` and the other
+  programs beside QEMU would have to save theirs at the same moment.
+- Tests without a unit: `python3 -m unittest tests.test_snapshots`.
 
 ### Screen types (`features.py` `SCREENS`)
 

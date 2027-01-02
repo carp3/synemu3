@@ -13,7 +13,7 @@ Serves web/index.html and:
 Only the Python standard library is used (portable to Windows; there glhost's input socket is replaced by
 its glinput.cmd file fallback).
 """
-import argparse, base64, json, mmap, os, posixpath, re, socket, struct, subprocess, sys, threading, time, zipfile, zlib
+import argparse, base64, json, mmap, os, posixpath, re, shutil, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import asbuilt, chips
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,7 @@ START = ([sys.executable, os.path.join(ROOT, 'synemu.py'), 'start'] if hostipc.W
          else ['bash', os.path.join(ROOT, 'start.sh')])
 from wifi_ap import AccessPoint, load_access_points, save_access_points
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import usbdisk, fmods, disk, qfiles, phone_driver
+import usbdisk, fmods, disk, qfiles, phone_driver, snapshots
 
 OUT = os.path.join(ROOT, 'out')
 CTL = os.path.join(OUT, 'glctl')
@@ -443,6 +443,52 @@ def disk_grow(gib):
     DISK['error'] = DISK['done'] = ''
     say('Starting'); threading.Thread(target=run, daemon=True).start()
 
+# Snapshots page (tools/snapshots.py). The unit is off for the copy, and started again if it was on.
+SNAP = {'step': '', 'error': '', 'done': ''}
+SNAP_LOCK = threading.Lock()
+def snap_state():
+    return {**SNAP, 'snapshots': snapshots.entries(), 'on': get_state()['vm'], 'free': shutil.disk_usage(OUT).free,
+            'size': os.path.getsize(snapshots.path('state.qcow2')) if os.path.exists(snapshots.path('state.qcow2')) else 0,
+            'busy': bool(SNAP['step'] or DISK['step'] or MODS['step'] or APPLYING[0])}
+def snap_job(req):
+    """{"save": name} | {"restore": id}: checked here, done in a thread"""
+    with SNAP_LOCK:
+        if SNAP['step'] or DISK['step'] or MODS['step'] or APPLYING[0]: raise ValueError('The unit is busy. Wait until it is done.')
+        on, saving = get_state()['vm'], 'save' in req
+        if get_state()['power'] == 'booting': raise ValueError('The unit is starting. Wait until its screen shows.')
+        if saving:
+            name = snapshots.clean_name(req['save']); snapshots.check_save()
+            if on and not link_up(): raise ValueError('The unit cannot be shut down yet. Wait until its screen shows.')
+        else: sid = req['restore']; name = snapshots.info(sid)['name']; snapshots.check_restore(sid)
+        SNAP.update(error='', done='', step='Starting'); APPLYING[0] = 'snapshot'
+    def say(t): SNAP['step'] = APPLYING[0] = t
+    def run():
+        try:
+            if on and saving: say('Shutting the unit down (it saves its settings first)'); unit_off()
+            elif on:                                       # what it has not saved goes anyway: cut the power
+                say('Switching the unit off'); set_state({'battery': 'off'}); unit_off(60)
+            failed = None
+            try:
+                if saving: snapshots.save(name, lambda p: say(f'Copying ({p} %)'))
+                else: snapshots.restore(sid, lambda p: say(f'Copying ({p} %)')); ASB_DIRTY[0] = False
+            except Exception as e: failed = e              # the unit is as it was: start it all the same
+            try:
+                if on: say('Starting the unit'); unit_on()
+            finally:
+                if failed: raise failed
+            SNAP['done'] = f'Saved: {name}' if saving else f'The unit is back at: {name}'
+        except Exception as e: SNAP['error'] = str(e) or e.__class__.__name__
+        finally: SNAP['step'] = APPLYING[0] = ''
+    threading.Thread(target=run, daemon=True).start()
+def snap_change(req):
+    """{"rename": id, "name": ...} | {"delete": id} | see snap_job"""
+    if not isinstance(req, dict): raise ValueError('Nothing to do.')
+    if 'save' in req or 'restore' in req: snap_job(req)
+    elif SNAP['step']: raise ValueError('The unit is busy. Wait until it is done.')
+    elif 'rename' in req: snapshots.rename(req['rename'], req.get('name'))
+    elif 'delete' in req: snapshots.delete(req['delete'])
+    else: raise ValueError('Nothing to do.')
+
 WAKING = [0.0]                  # time of the last wake request (cold boot in progress)
 def read(name):
     try: return open(os.path.join(OUT, name)).read().strip()
@@ -461,7 +507,7 @@ LAST_DOOR = ['closed']
 def wake(ign):
     """unlock / ignition while the unit is off: the VMCU powers the CCPU -> cold boot (start.sh restarts QEMU,
     glhost and vmcu.py; this server keeps running)"""
-    if time.time() - WAKING[0] < 20: return
+    if time.time() - WAKING[0] < 20 or SNAP['step']: return      # (a snapshot needs the unit off, and starts it itself)
     WAKING[0] = time.time()
     with open(os.path.join(OUT, 'vmcu_power'), 'w') as f: f.write('booting')
     with open(os.path.join(OUT, 'logs', 'wake.log'), 'ab') as log:
@@ -986,6 +1032,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(load_state()).encode())
         if u.path == '/api/disk':
             return self.send(200, json.dumps(disk_state()).encode())
+        if u.path in ('/snapshots', '/snapshots.html'):
+            return self.send(200, open(os.path.join(HERE, 'snapshots.html'), 'rb').read(), 'text/html; charset=utf-8')
+        if u.path == '/api/snapshots':
+            return self.send(200, json.dumps(snap_state()).encode())
         if u.path == '/api/mods':
             return self.send(200, json.dumps(mods_state(check='check' in parse_qs(u.query, keep_blank_values=True))).encode())
         if u.path in ('/features', '/features.html'):
@@ -1118,6 +1168,12 @@ class H(BaseHTTPRequestHandler):
             except ValueError as e: return self.send(400, json.dumps({'error': str(e)}).encode())
             except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
             return self.send(200, b'{}')
+        if u.path == '/api/snapshots':                    # see snap_change()
+            if not self.same_site(): return self.send(403, b'{"error":"Open the Snapshots page on this computer."}')
+            try: snap_change(req)
+            except (ValueError, disk.Problem) as e: return self.send(409, json.dumps({'error': str(e)}).encode())
+            except OSError as e: return self.send(500, json.dumps({'error': str(e)}).encode())
+            return self.send(200, json.dumps(snap_state()).encode())
         if u.path == '/api/disk/grow':                    # {"gib": 4|8|16}: a larger /fs/images for this unit
             try: disk_grow(int(req.get('gib') or 0))
             except ValueError as e: return self.send(409, json.dumps({'error': str(e)}).encode())
@@ -1243,7 +1299,8 @@ class H(BaseHTTPRequestHandler):
                 except OSError: pass
             return self.send(200, json.dumps(mods_state()).encode())
         if u.path == '/api/restart':                      # apply: full restart of the unit (AsBuilt is read at boot)
-            restart(); return self.send(200, json.dumps({'ok': True}).encode())
+            if not SNAP['step']: restart()
+            return self.send(200, json.dumps({'ok': True}).encode())
         if u.path == '/state':
             try: set_state(req)
             except OSError as e: return self.send(503, json.dumps({'error': str(e)}).encode())

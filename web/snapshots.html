@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synemu3 · Snapshots</title>
+<style>
+  :root { color-scheme: dark; --bg: #15171a; --panel: #1f2226; --line: #33373d; --fg: #e8eaed; --dim: #9aa0a6; --accent: #3b8eea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; }
+  main { max-width: 700px; margin: auto; padding: 24px 20px; }
+  p { color: var(--dim); }
+  ul { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 0; list-style: none; margin: 0 0 20px; }
+  ul:empty { display: none; }
+  li { padding: 12px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  li + li { border-top: 1px solid var(--line); }
+  li > div { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+  li small { display: block; color: var(--dim); }
+  form { display: flex; gap: 10px; flex-wrap: wrap; }
+  input { flex: 1 1 260px; font: inherit; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  button.del { background: transparent; color: #ff9a94; border-color: #7a4a47; }
+  code { background: var(--bg); border-radius: 4px; padding: 1px 5px; }
+  button { font: inherit; border: 1px solid var(--accent); border-radius: 6px; padding: 5px 12px; color: #fff; background: var(--accent); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  [role=status] { min-height: 1.5em; }
+  [data-error=true] { color: #ff9a94; }
+  button.alt { background: transparent; color: var(--accent); }
+  .spin::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: r 1s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  /* top bar, the same on every page */
+  #top { position: sticky; top: 0; z-index: 6; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #33373d; background: #191b1e; flex-wrap: wrap; }
+  #top .brand { font-weight: 650; letter-spacing: .02em; margin-right: 6px; color: #e8eaed; }
+  #top nav { margin-left: auto; display: flex; gap: 2px; flex-wrap: wrap; }
+  #top nav a { color: #9aa0a6; text-decoration: none; padding: 6px 11px; border-radius: 7px; font-size: 13px; }
+  #top nav a:hover { color: #e8eaed; background: #1f2226; }
+  #top nav a.on { color: #e8eaed; background: #1f2226; box-shadow: inset 0 -2px 0 #3b8eea; }
+  @media (max-width: 700px) { #top { height: auto; padding: 8px 12px; } #top nav { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <span class="brand">synemu3</span>
+  <nav><a href="/">Unit</a><a href="/features">Features</a><a href="/network">Network</a><a href="/radio">Radio</a><a href="/can">CAN / car</a><a href="/i2c">I2C</a><a href="/asbuilt">AsBuilt</a><a href="/snapshots" class="on">Snapshots</a><a href="/mods">Mods</a><a href="/files">Files</a><a href="/terminal">Terminal</a></nav>
+</header>
+<main>
+  <p>A snapshot keeps the unit as it is now: installed apps and mods, settings, paired phones, AsBuilt and screen type. Take one before you
+    try something, and go back to it if it goes wrong.</p>
+  <form id="new"><input id="name" maxlength="80" placeholder="Name, for example: before the new mod" aria-label="Name of the snapshot" required>
+    <button id="save">Take a snapshot</button></form>
+  <p id="hint"></p>
+  <p id="status" role="status"></p>
+  <ul id="list"></ul>
+  <p>Maps, demo media and the switches for sound, Wi-Fi and Bluetooth are not part of a snapshot. A phone you pair after a
+    snapshot has to be paired again when you go back to it.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const gb = n => (n / 1e9).toFixed(n < 1e10 ? 2 : 0) + ' GB';
+let shown = '';
+function button(text, cls, click) {
+  const b = document.createElement('button'); b.textContent = text; b.className = cls; b.onclick = click; return b;
+}
+function show(d) {
+  $('#save').disabled = d.busy || !d.size;
+  $('#hint').textContent = (d.on ? 'The unit shuts down for the copy and starts again by itself (a few minutes). ' : '') +
+    (d.size ? `Needs ${gb(d.size)}; ${gb(d.free)} free.` : 'There is no unit yet: start it once first.');
+  const st = $('#status'); st.dataset.error = d.error ? 'true' : 'false'; st.className = d.step ? 'spin' : '';
+  st.textContent = d.step || d.error || d.done || (d.busy ? 'The unit is busy.' : '');
+  const now = JSON.stringify([d.snapshots, d.busy, d.on]); if (now === shown) return; shown = now;       // keeps the focus
+  $('#list').replaceChildren(...d.snapshots.map(s => {
+    const li = document.createElement('li'), t = document.createElement('div'), b = document.createElement('b'), i = document.createElement('small');
+    b.textContent = s.name;
+    i.textContent = [new Date(s.time * 1000).toLocaleString(), gb(s.size), s.firmware, s.images_gib + ' GB for apps', s.maps ? 'with maps' : ''].filter(Boolean).join(' · ');
+    t.append(b, i);
+    const act = [button('Go back to it', 'alt', () => { if (confirm(`Go back to "${s.name}"? What the unit has now is lost; take a snapshot first if you want to keep it.` +
+        (d.on ? ' The unit is switched off and starts again.' : ''))) call({ restore: s.id }); }),
+      button('Rename', 'alt', () => { const n = prompt('New name', s.name); if (n && n.trim()) call({ rename: s.id, name: n }); }),
+      button('Delete', 'del', () => { if (confirm(`Delete the snapshot "${s.name}"? This cannot be undone.`)) call({ delete: s.id }); })];
+    for (const x of act) x.disabled = d.busy;
+    li.append(t, ...act); return li;
+  }));
+}
+let failed = 0;                                       // an error of a click stays for a while
+async function call(body) {
+  try {
+    const r = await fetch('/api/snapshots', body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Not done.');
+    if (body) failed = 0;
+    if (body || Date.now() - failed > 8000) show(d);
+    return true;
+  } catch (e) { if (body) failed = Date.now(); $('#status').dataset.error = 'true'; $('#status').className = ''; $('#status').textContent = e.message; }
+}
+$('#new').addEventListener('submit', async e => { e.preventDefault(); if (await call({ save: $('#name').value })) $('#name').value = ''; });
+call(); setInterval(() => call(), 2000);
+</script>
+</body>
+</html>

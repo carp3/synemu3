@@ -147,6 +147,8 @@ SYNC's volume control acts on the car's amplifier, which isn't emulated: set the
   a new unit gets.
 - **I2C:** change what the gyro, the accelerometer and the power chip report. You can also add chips of your own, even real ones on a USB adapter
   (experimental). See the [I2C guide](docs/i2c.md).
+- **Snapshots**: keep the unit as it is now (apps, mods, settings, AsBuilt) and go back to it later. The unit shuts down for the
+  copy and starts again by itself.
 - **Screen** (on the Features page): 8", 6.5", 10" portrait (800 × 1280) or 10" landscape (1280 × 800). SYNC then shows its own
   design for that screen. The AsBuilt values this needs (brand, visual design, welcome animation) are set by themselves when the
   unit starts; your saved AsBuilt is not changed and counts again with the 8" screen. SYNC has the 10" portrait design for
@@ -197,6 +199,7 @@ installs the licence and switches navigation on. Then set a position under Locat
 |---|---|---|
 | CPU, memory, timers, boot | ✅ | QEMU board model (2 × Cortex-A15, 2 GB); original QNX boot image with small patches |
 | eMMC storage | ✅ | Board model; your firmware image with a patch layer and the unit's own writes on top; `/fs/images` up to 16 GB |
+| Snapshots | ✅ | Snapshots page of the web interface, or `tools/snapshots.py`: copies of the unit's own writes, AsBuilt and screen type; the unit is off while one is taken or brought back |
 | FMods | ✅ | Installer written straight to the unit; mods from the virtual USB stick; the unit's own reboot request restarts it |
 | Root shell | ✅ | Terminal page of the web interface (xterm.js), or `sh.py` |
 | Gamepad | ✅ | A USB HID pad in the board model (it presents itself as a Logitech Dual Action); the Unit page maps keys to it |
